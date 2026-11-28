@@ -645,13 +645,15 @@ describe('MOB-086 Local Agent mail privacy', () => {
     const offered: string[][] = [];
     const gateway: ToolGatewayClient = {
       listTools: async () => tools,
-      callTool: async request => {
+      callTool: async (request, options) => {
         calls.push({ name: request.name, arguments: request.arguments });
         if (request.name === 'whoyou_mail_search' ||
             request.name === 'whoyou_mail_message_get') {
           throw new ToolApprovalRequiredError({
             invocationId: `inv-${calls.length}`, callId: request.callId,
             name: request.name, arguments: request.arguments, message: 'Disclosure requested',
+            dataDisclosure: tools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'remote-result' };
@@ -731,12 +733,14 @@ describe('MOB-086 Local Agent mail privacy', () => {
     const called: string[] = [];
     const gateway: ToolGatewayClient = {
       listTools: async () => tools,
-      callTool: async request => {
+      callTool: async (request, options) => {
         called.push(request.name);
         if (request.name === 'whoyou_mail_search') {
           throw new ToolApprovalRequiredError({
             invocationId: 'inv-batch', callId: request.callId,
             name: request.name, arguments: request.arguments, message: 'Disclosure requested',
+            dataDisclosure: tools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'remote-result' };

@@ -141,11 +141,15 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
     }
 
     const args = parseArguments(request.arguments);
+    const disclosure = validateSensitiveResultPolicy(tool.manifest);
+    if (disclosure && !tool.disclosure) {
+      throw new ToolGatewayError(
+        'TOOL_DISCLOSURE_REQUIRED',
+        'Protected tool result requires an explicit disclosure approval',
+      );
+    }
     if (tool.disclosure) {
-      // A per-call disclosure gate must always be bound to a trusted service
-      // instance. An adapter that only promises consent in prose would let its
-      // result bypass history/memory protection.
-      const disclosure = validateSensitiveResultPolicy(tool.manifest);
+      // A per-call gate and the trusted result policy must agree in both directions.
       if (!disclosure) {
         throw new ToolGatewayError(
           'TOOL_DISCLOSURE_POLICY_MISSING',
@@ -199,7 +203,8 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
         pending.approval.name !== approval.name ||
         pending.approval.arguments !== approval.arguments ||
         pending.disclosureIdentity !== suppliedIdentity ||
-        pending.recipient !== suppliedRecipient) {
+        pending.recipient !== suppliedRecipient ||
+        pending.recipient !== (options?.disclosureRecipient?.trim() || null)) {
       throw new ToolGatewayError('TOOL_APPROVAL_STALE', '本次数据披露授权已失效，请重新请求。');
     }
     if (decision === 'rejected') return { status: 'rejected' };

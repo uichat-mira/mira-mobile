@@ -46,7 +46,11 @@ import {
   hostSelectionPrompt,
   validateToolBatch,
 } from '../tools/agentToolPolicies';
-import { validateSensitiveResultPolicies } from '../tools/dataDisclosure';
+import {
+  isSensitiveResultPolicy,
+  sensitiveResultIdentity,
+  validateSensitiveResultPolicies,
+} from '../tools/dataDisclosure';
 import {
   DEFAULT_AGENT_EXECUTION_STRENGTH,
   getAgentExecutionStrength,
@@ -733,7 +737,16 @@ export class PiCoreAgentLoop {
           ...(disclosureRecipient ? { disclosureRecipient } : {}),
         };
         try {
-          return await gateway.callTool(request, callOptions);
+          const result = await gateway.callTool(request, callOptions);
+          if (manifest.sensitiveResult) {
+            // A declaration is a data boundary, not an optional adapter hint.
+            // Never return a protected result that bypassed explicit approval.
+            throw new RecoverableToolCallError(
+              'TOOL_DISCLOSURE_REQUIRED',
+              'Protected tool result withheld: explicit disclosure approval is required',
+            );
+          }
+          return result;
         } catch (error) {
           if (signal?.aborted) throw error;
           if (
@@ -742,14 +755,19 @@ export class PiCoreAgentLoop {
             gateway.resolveApproval
           ) {
             const approval = error.approval;
-            if (disclosureRecipient &&
-                approval.recipient !== undefined &&
-                approval.recipient !== disclosureRecipient) {
-              const mismatch = new ToolGatewayError(
-                'TOOL_DISCLOSURE_RECIPIENT_MISMATCH',
-                'The disclosure approval targets a different model recipient',
+            if (manifest.sensitiveResult &&
+                (!isSensitiveResultPolicy(approval.dataDisclosure) ||
+                 sensitiveResultIdentity(approval.dataDisclosure) !==
+                   sensitiveResultIdentity(manifest.sensitiveResult) ||
+                 approval.callId !== request.callId ||
+                 approval.name !== request.name ||
+                 approval.arguments !== request.arguments ||
+                 approval.recipient !== disclosureRecipient)) {
+              const mismatch = new RecoverableToolCallError(
+                'TOOL_DISCLOSURE_APPROVAL_MISMATCH',
+                'Protected tool result withheld: disclosure approval does not match the current call and recipient',
               );
-              recordError(mismatch);
+              recoverableFailures.set(request.callId, mismatch);
               throw mismatch;
             }
             const boundApproval = disclosureRecipient

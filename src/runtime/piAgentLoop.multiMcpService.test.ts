@@ -181,6 +181,7 @@ const execution = (
   runtime: FixtureRuntime,
   client: McpProtocolClient,
   protectedTools: ReadonlySet<string>,
+  manifests: readonly ToolManifest[],
 ): ToolGatewayClient => {
   const execute = async (request: ToolCallRequest): Promise<ToolCallResult> => {
     const result = await client.callTool(
@@ -191,7 +192,7 @@ const execution = (
   };
   return {
     listTools: async () => [],
-    callTool: async (request) => {
+    callTool: async (request, options) => {
       if (protectedTools.has(request.name)) {
         throw new ToolApprovalRequiredError({
           invocationId: `inv-${runtime.fixture.id}-${request.callId}`,
@@ -199,6 +200,8 @@ const execution = (
           name: request.name,
           arguments: request.arguments,
           message: `send ${runtime.fixture.id} result to the model`,
+          dataDisclosure: manifests.find(tool => tool.name === request.name)?.sensitiveResult,
+          recipient: options?.disclosureRecipient,
         });
       }
       return execute(request);
@@ -261,6 +264,7 @@ const snapshotFor = async (options: {
       runtime,
       client,
       options.protectedTools ?? new Set(),
+      projection.tools,
     ),
     assertCurrent: runtime.assertCurrent,
   };

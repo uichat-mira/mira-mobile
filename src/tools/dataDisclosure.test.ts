@@ -117,6 +117,18 @@ describe('generic sensitive-result disclosure policies', () => {
     }));
   });
 
+  it('does not execute a declared private tool with no disclosure gate', async () => {
+    const call = jest.fn(async () => ({ content: 'must-not-run' }));
+    const gateway = new LocalToolGatewayClient([{
+      manifest: manifestFor('service-a'),
+      call,
+    }]);
+    await expect(gateway.callTool({
+      callId: 'one', name: 'lookup', arguments: '{}',
+    })).rejects.toMatchObject({ code: 'TOOL_DISCLOSURE_REQUIRED' });
+    expect(call).not.toHaveBeenCalled();
+  });
+
   it('fails closed when a consent-gated local tool has no trusted policy', async () => {
     const gateway = new LocalToolGatewayClient([{
       manifest: { name: 'unclassified', parameters: { type: 'object' } },
@@ -175,6 +187,22 @@ describe('per-call approval is bound to the trusted service and canonical call',
       recipient: undefined,
     }, 'approved')).rejects.toMatchObject({ code: 'TOOL_APPROVAL_STALE' });
     expect(a.calls).toHaveLength(0);
+
+    const next = await requestApproval(
+      a.gateway, 'a_lookup', 'next', {}, 'provider-a',
+    );
+    await expect(a.gateway.resolveApproval(next, 'approved', {
+      disclosureRecipient: 'provider-b',
+    })).rejects.toMatchObject({ code: 'TOOL_APPROVAL_STALE' });
+    expect(a.calls).toHaveLength(0);
+
+    const valid = await requestApproval(
+      a.gateway, 'a_lookup', 'valid', {}, 'provider-a',
+    );
+    await expect(a.gateway.resolveApproval(valid, 'approved', {
+      disclosureRecipient: 'provider-a',
+    })).resolves.toMatchObject({ status: 'completed' });
+    expect(a.calls).toHaveLength(1);
   });
 
   it('rejects a rewritten service identity, call identity, expiry and revocation', async () => {
