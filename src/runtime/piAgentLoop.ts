@@ -44,9 +44,9 @@ import {
 } from '../tools/toolDisclosure';
 import {
   hostSelectionPrompt,
-  validateMailManifests,
   validateToolBatch,
 } from '../tools/agentToolPolicies';
+import { validateSensitiveResultPolicies } from '../tools/dataDisclosure';
 import {
   DEFAULT_AGENT_EXECUTION_STRENGTH,
   getAgentExecutionStrength,
@@ -664,7 +664,7 @@ export class PiCoreAgentLoop {
       );
     }
     manifests = buildRuntimeManifests(manifests);
-    validateMailManifests(manifests);
+    validateSensitiveResultPolicies(manifests, services);
     const serviceContext = services.length > 0 ? toolServiceContext(services) : null;
     return (async function* () {
       if (externalSignal?.aborted) {
@@ -723,8 +723,17 @@ export class PiCoreAgentLoop {
         request: { callId: string; name: string; arguments: string },
         signal?: AbortSignal,
       ): Promise<ToolCallResult> => {
+        // The recipient is part of a sensitive-data disclosure permit. It is
+        // taken from trusted run configuration, never from model text.
+        const disclosureRecipient = manifest.sensitiveResult
+          ? options.approvalRecipient?.trim() || '当前 Local Provider'
+          : null;
+        const callOptions = {
+          ...(signal ? { signal } : {}),
+          ...(disclosureRecipient ? { disclosureRecipient } : {}),
+        };
         try {
-          return await gateway.callTool(request, { signal });
+          return await gateway.callTool(request, callOptions);
         } catch (error) {
           if (signal?.aborted) throw error;
           if (
@@ -733,15 +742,28 @@ export class PiCoreAgentLoop {
             gateway.resolveApproval
           ) {
             const approval = error.approval;
+            if (disclosureRecipient &&
+                approval.recipient !== undefined &&
+                approval.recipient !== disclosureRecipient) {
+              const mismatch = new ToolGatewayError(
+                'TOOL_DISCLOSURE_RECIPIENT_MISMATCH',
+                'The disclosure approval targets a different model recipient',
+              );
+              recordError(mismatch);
+              throw mismatch;
+            }
+            const boundApproval = disclosureRecipient
+              ? { ...approval, recipient: disclosureRecipient }
+              : approval;
             queue.push({
               type: 'approval-required',
-              invocationId: approval.invocationId,
-              callId: approval.callId,
-              name: approval.name,
+              invocationId: boundApproval.invocationId,
+              callId: boundApproval.callId,
+              name: boundApproval.name,
               message: manifest.sensitiveResult
-                ? `${approval.message}\n接收方：${options.approvalRecipient ?? '当前 Local Provider'}。仅在本次明确批准后发送结果给模型；回复保留在手机聊天记录，后续不会自动再次传给模型。`
-                : approval.message,
-              ...(approval.scope ? { scope: approval.scope } : {}),
+                ? `${boundApproval.message}\n接收方：${disclosureRecipient ?? '当前 Local Provider'}。仅在本次明确批准后发送结果给模型；回复保留在手机聊天记录，后续不会自动再次传给模型。`
+                : boundApproval.message,
+              ...(boundApproval.scope ? { scope: boundApproval.scope } : {}),
             });
             let decision: ToolApprovalDecision;
             try {
@@ -752,7 +774,7 @@ export class PiCoreAgentLoop {
                 }
                 const onAbort = () => reject(abortError());
                 signal?.addEventListener('abort', onAbort, { once: true });
-                requestApproval(approval).then(
+                requestApproval(boundApproval).then(
                   (value) => {
                     signal?.removeEventListener('abort', onAbort);
                     resolve(value);
@@ -770,9 +792,9 @@ export class PiCoreAgentLoop {
             let resolution;
             try {
               resolution = await gateway.resolveApproval(
-                approval,
+                boundApproval,
                 decision,
-                { signal },
+                callOptions,
               );
             } catch (resolveError) {
               // The Host may already have executed the approved side effect.
@@ -838,7 +860,7 @@ export class PiCoreAgentLoop {
               'The trusted tool catalog changed during schema disclosure',
             );
           }
-          validateMailManifests(disclosure.tools);
+          validateSensitiveResultPolicies(disclosure.tools, services);
           const merged = mergeDisclosedTools({
             current: manifests.filter(item => item.name !== TOOL_DISCLOSURE_TOOL),
             services,
@@ -896,7 +918,7 @@ export class PiCoreAgentLoop {
           if (result.refreshedCatalogRevision !== undefined) {
             catalogRevision = result.refreshedCatalogRevision;
           }
-          validateMailManifests(refreshedTools);
+          validateSensitiveResultPolicies(refreshedTools, nextServices);
           // A trusted gateway result may add schemas only through this internal
           // field. Plain ToolCallResult.content never changes the tool set.
           manifests = buildRuntimeManifests(refreshedTools);
@@ -960,6 +982,9 @@ export class PiCoreAgentLoop {
         recordError,
       );
 
+      const disclosureFor = (toolName: string) =>
+        manifests.find(item => item.name === toolName)?.sensitiveResult ?? null;
+
       const handleEvent = (event: AgentEvent): void => {
         if (event.type === 'message_update') {
           const update: AssistantMessageEvent = event.assistantMessageEvent;
@@ -989,12 +1014,14 @@ export class PiCoreAgentLoop {
             const failure = recoverableFailures.get(event.toolCallId);
             if (failure) {
               recoverableFailures.delete(event.toolCallId);
+              const dataDisclosure = disclosureFor(event.toolName);
               queue.push({
                 type: 'tool-result',
                 callId: event.toolCallId,
                 name: event.toolName,
                 content: `${failure.code}: ${failure.message}`,
                 failed: true,
+                ...(dataDisclosure ? { dataDisclosure } : {}),
               });
               return;
             }
@@ -1008,12 +1035,14 @@ export class PiCoreAgentLoop {
             typeof event.result?.details === 'object' &&
             event.result.details !== null &&
             event.result.details.truncated === true;
+          const dataDisclosure = disclosureFor(event.toolName);
           queue.push({
             type: 'tool-result',
             callId: event.toolCallId,
             name: event.toolName,
             content: resultText(event.result),
             ...(truncated ? { truncated: true } : {}),
+            ...(dataDisclosure ? { dataDisclosure } : {}),
           });
           return;
         }

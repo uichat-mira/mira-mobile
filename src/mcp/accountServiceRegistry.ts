@@ -18,9 +18,8 @@ import {
   type McpResourceContent,
 } from './mcpProtocolClient';
 import { projectMcpService } from './mcpServiceCapabilities';
-import { createWhoYouMcpReadExecutor } from './whoYouMcpReadTools';
+import { createWhoYouMcpReadExecutor, isWhoYouServiceTool, whoYouSensitiveDataKind } from './whoYouMcpReadTools';
 import { parseToolStructuredContent, parseIdentity } from '../whoYou/whoYouReadContract';
-import { requiredMailRole } from '../tools/agentToolPolicies';
 import {
   McpServiceBinding,
   type McpServiceDiscovery,
@@ -1085,11 +1084,11 @@ export const discoverAccountMcpService = async (
   const capabilityResource = serverInfo.resources
     ? await readCapabilityResource(client, entry.definition.serviceId, input.signal)
     : undefined;
-  // Bind the existing sensitive mail contract to real tool declarations, not
-  // the application/project name. Retain the account/consumer check before
-  // exposing these privileged readers.
-  const mailPolicy = toolDescriptors.some(tool => tool.name.startsWith('whoyou_'));
-  if (toolDescriptors.some(tool => requiredMailRole(tool.name) !== null)) {
+  // Bind the existing sensitive read contract to the exact tools this trusted
+  // Who-You adapter owns; no other service is classified by a name prefix.
+  const serviceIdentity = accountServiceIdentity(entry.definition);
+  const mailPolicy = toolDescriptors.some(tool => isWhoYouServiceTool(tool.name));
+  if (mailPolicy) {
     if (!toolDescriptors.some(tool => tool.name === 'whoyou_whoami')) {
       throw invalidCredential('SERVICE_MAIL_IDENTITY_REQUIRED');
     }
@@ -1099,9 +1098,10 @@ export const discoverAccountMcpService = async (
     ), accountId, credential.claims.scopes);
     await assertCurrent();
   }
-  const permittedToolNames = mailPolicy ? toolDescriptors.filter(tool => requiredMailRole(tool.name) !== null).map(tool => tool.name) : toolDescriptors.map(tool => tool.name);
+  const permittedToolNames = mailPolicy ? toolDescriptors.filter(tool => whoYouSensitiveDataKind(tool.name) !== null).map(tool => tool.name) : toolDescriptors.map(tool => tool.name);
   const projection = projectMcpService({
     serviceId: entry.definition.serviceId,
+    sensitiveServiceId: serviceIdentity,
     serviceName: entry.definition.displayName,
     serviceDescription: mailPolicy
       ? 'Mira ID 已授权的只读邮件服务；逐页和正文发送给模型前须单独同意。'
@@ -1112,7 +1112,7 @@ export const discoverAccountMcpService = async (
     requiredScopes: entry.definition.scopes,
     permittedAccess: mailPolicy ? ['read'] : ['read', 'write', 'send', 'destructive'],
     permittedToolNames,
-    ...(mailPolicy ? { sensitiveResultFor: (name: string) => requiredMailRole(name) ?? undefined } : {}),
+    ...(mailPolicy ? { sensitiveResultFor: (name: string) => whoYouSensitiveDataKind(name) ?? undefined } : {}),
     serverInfo,
   });
   const executionGateway: ToolGatewayClient = mailPolicy

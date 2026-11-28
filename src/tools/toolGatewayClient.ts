@@ -1,3 +1,19 @@
+/**
+ * Trusted declaration that a tool result contains data owned by a real service
+ * instance. It binds the existing per-call disclosure approval and history
+ * protection to that trusted origin plus the canonical service tool, so a
+ * Mobile alias cannot change the protection. It is never derived from model
+ * text, tool-name prefixes or result content.
+ */
+export interface ToolSensitiveResultPolicy {
+  /** Opaque identity of the trusted service instance that owns the result. */
+  serviceId: string;
+  /** Canonical service tool name; a model-visible alias never replaces it. */
+  toolName: string;
+  /** Display-only data kind used in approval copy, never for access decisions. */
+  kind: string;
+}
+
 export interface ToolManifest {
   name: string;
   description?: string;
@@ -6,9 +22,10 @@ export interface ToolManifest {
   requiresApproval?: boolean;
   /**
    * Private data that requires the existing explicit disclosure approval before
-   * results reach a model. It never filters tools or authorizes later calls.
+   * results reach a model or persistent memory. It never filters tools or
+   * authorizes later calls.
    */
-  sensitiveResult?: 'mail-search' | 'mail-body';
+  sensitiveResult?: ToolSensitiveResultPolicy;
 }
 
 /**
@@ -82,6 +99,16 @@ export interface ToolDisclosureResult {
   catalogRevision?: string;
 }
 
+export interface ToolCallOptions {
+  signal?: AbortSignal;
+  /**
+   * Trusted model recipient for a sensitive-result disclosure. It comes from
+   * run configuration, never from the model, and is part of the per-call
+   * disclosure permit.
+   */
+  disclosureRecipient?: string;
+}
+
 export interface ToolApprovalRequest {
   invocationId: string;
   callId: string;
@@ -89,6 +116,13 @@ export interface ToolApprovalRequest {
   arguments: string;
   message: string;
   scope?: string;
+  /**
+   * Present only for per-call sensitive-data disclosure. Approval resolution
+   * must match this exact trusted service/canonical-tool identity.
+   */
+  dataDisclosure?: ToolSensitiveResultPolicy;
+  /** Trusted recipient shown in the approval copy; never model text. */
+  recipient?: string;
 }
 
 export type ToolApprovalDecision = 'approved' | 'rejected';
@@ -181,15 +215,15 @@ export interface ToolGatewayClient {
    */
   discloseTools?(
     request: ToolDisclosureRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolDisclosureResult>;
   callTool(
     request: ToolCallRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolCallResult>;
   resolveApproval?(
     approval: ToolApprovalRequest,
     decision: ToolApprovalDecision,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolApprovalResolution>;
 }

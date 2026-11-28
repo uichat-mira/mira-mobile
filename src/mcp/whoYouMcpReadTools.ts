@@ -11,6 +11,30 @@ import type { McpProtocolClient } from './mcpProtocolClient';
 const READ_SEARCH = 'whoyou_mail_search';
 const READ_MESSAGE = 'whoyou_mail_message_get';
 
+/**
+ * Who-You-owned disclosure classification. The generic runtime never knows
+ * these names; only this trusted service adapter declares which of its real
+ * tools return private data.
+ */
+export const whoYouSensitiveDataKind = (toolName: string): string | null =>
+  toolName === READ_SEARCH ? 'mailbox-search'
+    : toolName === READ_MESSAGE ? 'mailbox-message' : null;
+
+// Exact canonical Who-You tools. This adapter-level identity check replaces a
+// business-name prefix guess and keeps a partially declared service fail-closed
+// instead of exposing unrelated write/send tools.
+const WHO_YOU_TOOL_NAMES = new Set([
+  READ_SEARCH,
+  READ_MESSAGE,
+  'whoyou_whoami',
+  'whoyou_mailbox_list',
+  'whoyou_mail_send',
+  'whoyou_mailbox_delete',
+]);
+
+export const isWhoYouServiceTool = (toolName: string): boolean =>
+  WHO_YOU_TOOL_NAMES.has(toolName);
+
 const badArguments = (message: string): never => {
   throw new ToolGatewayError('WHOYOU_ARGUMENT_INVALID', message);
 };

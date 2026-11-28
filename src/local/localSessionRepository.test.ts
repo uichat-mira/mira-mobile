@@ -49,7 +49,7 @@ describe('LocalSessionRepository', () => {
     ]);
   });
 
-  it('persists private mail-derived answer visibility without losing its no-reupload marker', async () => {
+  it('persists private result visibility without losing its no-reupload marker', async () => {
     const repository = new LocalSessionRepository(new MemoryLocalKeyValueStore());
     const session = await repository.create('provider-a', 'Private mail');
     await repository.appendMessages(session.id, [
@@ -58,7 +58,7 @@ describe('LocalSessionRepository', () => {
         role: 'assistant',
         content: 'PRIVATE MAIL DETAILS for local display only',
         timestamp: new Date('2026-11-22T00:00:00Z'),
-        metadata: { localMailPrivate: true },
+        metadata: { localSensitiveData: true },
       },
       {
         id: 'normal-answer',
@@ -70,9 +70,29 @@ describe('LocalSessionRepository', () => {
     const messages = await repository.getMessages(session.id);
     expect(messages[0]).toMatchObject({
       content: 'PRIVATE MAIL DETAILS for local display only',
-      metadata: { localMailPrivate: true },
+      metadata: { localSensitiveData: true },
     });
     expect(messages[1].metadata).toBeUndefined();
+  });
+
+  it('keeps legacy mail-private records protected after the marker migration', async () => {
+    const store = new MemoryLocalKeyValueStore();
+    await store.set('mira.local-provider.sessions.v1', JSON.stringify([{
+      id: 'legacy-session',
+      providerId: 'provider-a',
+      title: 'Legacy private mail',
+      updatedAt: '2026-11-22T00:00:00.000Z',
+      messages: [{
+        id: 'legacy-answer',
+        role: 'assistant',
+        content: 'LEGACY PRIVATE MAIL',
+        timestamp: '2026-11-22T00:00:00.000Z',
+        mailPrivate: true,
+      }],
+    }]));
+    const repository = new LocalSessionRepository(store);
+    const messages = await repository.getMessages('legacy-session');
+    expect(messages[0].metadata).toEqual({ localSensitiveData: true });
   });
 
   it('filters sessions by provider and rejects unknown sessions', async () => {

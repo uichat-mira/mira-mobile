@@ -69,6 +69,11 @@ export interface McpServiceProjection {
 export interface ProjectMcpServiceOptions {
   /** Trusted stable service identity owned by the caller, never model text. */
   serviceId: string;
+  /**
+   * Trusted instance identity for data-disclosure policies. Defaults to
+   * `serviceId` but may be a fuller APP_ID + serviceId + resource identity.
+   */
+  sensitiveServiceId?: string;
   serviceName: string;
   serviceDescription?: string;
   toolDescriptors: readonly McpToolDescriptor[];
@@ -93,8 +98,12 @@ export interface ProjectMcpServiceOptions {
    * `access` / `confirmation` in the resource are hints, not permission.
    */
   permittedToolNames: readonly string[];
-  /** Trusted local privacy role, never derived from the remote declaration. */
-  sensitiveResultFor?: (name: string) => ToolManifest['sensitiveResult'];
+  /**
+   * Trusted local disclosure policy: canonical tool name -> display-only data
+   * kind. The trusted service instance identity is attached by this projector,
+   * never by a remote declaration.
+   */
+  sensitiveResultFor?: (name: string) => string | undefined;
   serverInfo?: McpServerInfo;
 }
 
@@ -281,14 +290,23 @@ const revisionHash = (input: string): string => {
 
 const manifestOf = (
   tool: McpToolDescriptor,
-  sensitiveResultFor?: (name: string) => ToolManifest['sensitiveResult'],
+  sensitiveServiceId: string,
+  sensitiveResultFor?: (name: string) => string | undefined,
 ): ToolManifest => {
-  const sensitiveResult = sensitiveResultFor?.(tool.name);
+  const kind = sensitiveResultFor?.(tool.name);
   return {
     name: tool.name,
     ...(tool.description ? { description: tool.description } : {}),
     parameters: tool.inputSchema,
-    ...(sensitiveResult ? { sensitiveResult } : {}),
+    ...(kind
+      ? {
+          sensitiveResult: {
+            serviceId: sensitiveServiceId,
+            toolName: tool.name,
+            kind,
+          },
+        }
+      : {}),
   };
 };
 
@@ -316,13 +334,14 @@ export const projectMcpService = (
   }
   const permittedAccess = new Set(options.permittedAccess);
   const permitted = new Set(options.permittedToolNames);
+  const sensitiveServiceId = options.sensitiveServiceId ?? options.serviceId;
   const realTools = new Map<string, McpToolDescriptor>();
   for (const tool of options.toolDescriptors) {
     if (!permitted.has(tool.name) || realTools.has(tool.name)) continue;
     realTools.set(tool.name, tool);
   }
   const manifests = [...realTools.values()].map((tool) =>
-    manifestOf(tool, options.sensitiveResultFor),
+    manifestOf(tool, sensitiveServiceId, options.sensitiveResultFor),
   );
   const exposedNames = new Set(manifests.map((tool) => tool.name));
   const baseService: ToolServiceDescriptor = {

@@ -15,8 +15,8 @@ describe('Who You registry read projection and consent boundary', () => {
     ? {messages:[message],nextCursor:'opaque-page'}
     : {...message,bodyKind:'text',untrusted:true}}));
   const executor = createWhoYouMcpReadExecutor({callTool},[
-    {name:'whoyou_mail_search',description:'search',parameters:{type:'object'},sensitiveResult:'mail-search',requiresApproval:true},
-    {name:'whoyou_mail_message_get',description:'read',parameters:{type:'object'},sensitiveResult:'mail-body',requiresApproval:true},
+    {name:'whoyou_mail_search',description:'search',parameters:{type:'object'},sensitiveResult:{serviceId:'who-you',toolName:'whoyou_mail_search',kind:'mailbox-search'},requiresApproval:true},
+    {name:'whoyou_mail_message_get',description:'read',parameters:{type:'object'},sensitiveResult:{serviceId:'who-you',toolName:'whoyou_mail_message_get',kind:'mailbox-message'},requiresApproval:true},
   ]);
   beforeEach(()=>jest.clearAllMocks());
   const approval = async (name:string,args:string):Promise<ToolApprovalRequest>=>{

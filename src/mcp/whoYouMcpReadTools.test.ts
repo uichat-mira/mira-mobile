@@ -16,7 +16,11 @@ const manifests: ToolManifest[] = [
         direction: { type: 'string', enum: ['inbound', 'outbound'] },
       },
     },
-    sensitiveResult: 'mail-search',
+    sensitiveResult: {
+      serviceId: 'who-you',
+      toolName: 'whoyou_mail_search',
+      kind: 'mailbox-search',
+    },
   },
   {
     name: 'whoyou_mail_message_get',
@@ -29,7 +33,11 @@ const manifests: ToolManifest[] = [
       },
       required: ['messageId'],
     },
-    sensitiveResult: 'mail-body',
+    sensitiveResult: {
+      serviceId: 'who-you',
+      toolName: 'whoyou_mail_message_get',
+      kind: 'mailbox-message',
+    },
   },
 ];
 

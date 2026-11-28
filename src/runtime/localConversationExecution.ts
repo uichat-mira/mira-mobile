@@ -3,6 +3,7 @@ import {
   DEFAULT_LOCAL_SESSION_TITLE,
   LocalSessionRepository,
 } from '../local/localSessionRepository';
+import { localSensitiveDataMetadata } from '../local/localDataProtection';
 import type { LocalMemoryService } from '../memory';
 import type { LocalProviderConfig } from '../provider/providerConfigStore';
 import type { RuntimeEvent } from './conversationRuntime';
@@ -150,17 +151,17 @@ export async function executeLocalConversationTurn(
     let paused = false;
     let finished = false;
     let finishReason: string | null = null;
-    let usedPrivateMail = false;
+    let usedPrivateData = false;
     let completedTurn = false;
 
     try {
       for await (const event of stream) {
         if (event.type === 'text-delta') content += event.delta;
         if (event.type === 'error') sawError = true;
-        if (event.type === 'tool-result' &&
-            (event.name === 'whoyou_mail_search' ||
-             event.name === 'whoyou_mail_message_get')) {
-          usedPrivateMail = true;
+        // A trusted gateway marks private results by service instance and
+        // canonical tool identity; the runtime never recognizes business names.
+        if (event.type === 'tool-result' && event.dataDisclosure) {
+          usedPrivateData = true;
         }
         if (event.type === 'run-paused') paused = true;
         if (event.type === 'finish') {
@@ -179,8 +180,8 @@ export async function executeLocalConversationTurn(
             timestamp: new Date(),
             // Retain the answer for on-device viewing, never silently
             // re-disclose it to a Provider in a later conversation turn.
-            ...(usedPrivateMail
-              ? { metadata: { localMailPrivate: true } }
+            ...(usedPrivateData
+              ? { metadata: localSensitiveDataMetadata() }
               : {}),
           },
         ]);
@@ -201,8 +202,8 @@ export async function executeLocalConversationTurn(
     }
 
     // The explicit per-call model disclosure is not a grant to also store
-    // mailbox-derived answers in persistent memory summaries.
-    if (completedTurn && !usedPrivateMail) {
+    // private service data in persistent memory summaries.
+    if (completedTurn && !usedPrivateData) {
       consolidateLocalTurn(
         {
           threadId,

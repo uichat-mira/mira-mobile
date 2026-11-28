@@ -350,7 +350,11 @@ describe('PiCoreAgentLoop', () => {
           name: 'whoyou_mail_search',
           description: 'Search mail',
           parameters: { type: 'object' },
-          sensitiveResult: 'mail-search',
+          sensitiveResult: {
+            serviceId: 'who-you',
+            toolName: 'whoyou_mail_search',
+            kind: 'mailbox-search',
+          },
         },
         {
           name: 'web',

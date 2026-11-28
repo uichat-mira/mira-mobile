@@ -1,5 +1,5 @@
 import type { ChatMessage, Session } from '../types';
-import type { ToolApprovalDecision } from '../tools/toolGatewayClient';
+import type { ToolApprovalDecision, ToolSensitiveResultPolicy } from '../tools/toolGatewayClient';
 import type { LocalProviderModelOption } from './localProviderModelSelection';
 
 export type RuntimeKind = 'remote-host' | 'local-provider';
@@ -21,6 +21,11 @@ export type RuntimeEvent =
       content: string;
       truncated?: boolean;
       failed?: boolean;
+      /**
+       * Trusted service/canonical-tool identity for a private result. Consumers
+       * must use this marker instead of recognizing business tool names.
+       */
+      dataDisclosure?: ToolSensitiveResultPolicy;
     }
   | {
       type: 'approval-required';

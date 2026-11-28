@@ -83,7 +83,7 @@ describe('LocalToolGatewayClient', () => {
 
 describe('Local Tool consent and one-shot lifecycle', () => {
   const privateTool: LocalToolDefinition = {
-    manifest: { name: 'private_search', parameters: { type: 'object' }, requiresApproval: true, sensitiveResult: 'mail-search' },
+    manifest: { name: 'private_search', parameters: { type: 'object' }, requiresApproval: true, sensitiveResult: { serviceId: 'test-service', toolName: 'private_search', kind: 'synthetic' } },
     disclosure: { message: 'Disclose only this result', scope: 'one message' },
     call: jest.fn(async () => ({ content: 'UNTRUSTED_EMAIL_CONTENT fixture' })),
   };
@@ -123,7 +123,7 @@ describe('Local Tool consent and one-shot lifecycle', () => {
 describe('MOB-086 privacy consent arguments cannot spoof the approval UI', () => {
   const search = jest.fn(async () => ({ content: 'safe fixture' }));
   const gateway = new LocalToolGatewayClient([{
-    manifest: { name: 'whoyou_mail_search', parameters: { type: 'object' }, sensitiveResult: 'mail-search' },
+    manifest: { name: 'whoyou_mail_search', parameters: { type: 'object' }, sensitiveResult: { serviceId: 'who-you', toolName: 'whoyou_mail_search', kind: 'mailbox-search' } },
     disclosure: { message: 'Your model will receive the result.', scope: 'one search' },
     call: search,
   }]);

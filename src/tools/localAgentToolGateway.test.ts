@@ -1370,7 +1370,11 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
         properties: { query: { type: 'string' } },
         additionalProperties: false,
       },
-      sensitiveResult: 'mail-search',
+      sensitiveResult: {
+        serviceId: 'who-you',
+        toolName: 'whoyou_mail_search',
+        kind: 'mailbox-search',
+      },
     },
     {
       name: 'whoyou_mail_message_get',
@@ -1381,7 +1385,11 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
         required: ['messageId'],
         additionalProperties: false,
       },
-      sensitiveResult: 'mail-body',
+      sensitiveResult: {
+        serviceId: 'who-you',
+        toolName: 'whoyou_mail_message_get',
+        kind: 'mailbox-message',
+      },
     },
   ];
   const approval: ToolApprovalRequest = {

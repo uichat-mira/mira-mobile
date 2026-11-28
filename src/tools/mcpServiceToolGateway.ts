@@ -6,6 +6,7 @@ import {
   type ToolApprovalResolution,
   type ToolCallRequest,
   type ToolCallResult,
+  type ToolCallOptions,
   type ToolDiscoveryResult,
   type ToolDisclosureRequest,
   type ToolDisclosureResult,
@@ -41,12 +42,12 @@ export interface McpServiceToolGatewayOptions {
    */
   executeTool(
     request: ToolCallRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolCallResult>;
   resolveToolApproval?(
     approval: ToolApprovalRequest,
     decision: ToolApprovalDecision,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolApprovalResolution>;
   /**
    * Canonical service tool name -> deterministic model-safe alias. The alias
@@ -232,7 +233,7 @@ export class McpServiceToolGateway implements ToolGatewayClient {
 
   async discloseTools(
     request: ToolDisclosureRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolDisclosureResult> {
     try {
       await this.assertCurrent();
@@ -265,7 +266,7 @@ export class McpServiceToolGateway implements ToolGatewayClient {
 
   async callTool(
     request: ToolCallRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolCallResult> {
     try {
       await this.assertCurrent();
@@ -302,7 +303,7 @@ export class McpServiceToolGateway implements ToolGatewayClient {
   async resolveApproval(
     approval: ToolApprovalRequest,
     decision: ToolApprovalDecision,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolApprovalResolution> {
     try {
       await this.assertCurrent();
