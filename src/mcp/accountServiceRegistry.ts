@@ -10,6 +10,10 @@ import {
   cloudSessionStore,
   type StoredCloudSession,
 } from '../cloud/cloudSessionStore';
+import {
+  LocalToolGatewayClient,
+  type LocalToolDefinition,
+} from '../tools/localToolGatewayClient';
 import type { ToolGatewayClient, ToolManifest } from '../tools/toolGatewayClient';
 import {
   McpProtocolClient,
@@ -18,8 +22,7 @@ import {
   type McpResourceContent,
 } from './mcpProtocolClient';
 import { projectMcpService } from './mcpServiceCapabilities';
-import { createWhoYouMcpReadExecutor, isWhoYouServiceTool, whoYouSensitiveDataKind } from './whoYouMcpReadTools';
-import { parseToolStructuredContent, parseIdentity } from '../whoYou/whoYouReadContract';
+import { isWhoYouServiceTool, whoYouSensitiveDataKind } from './whoYouServicePolicy';
 import {
   McpServiceBinding,
   type McpServiceDiscovery,
@@ -765,25 +768,20 @@ const isCompatibleCatalogEntry = (entry: AccountServiceEntry): boolean =>
 const capabilityResourceUri = (serviceId: string): string =>
   `mira://service/${serviceId}/capabilities`;
 
-const parseMcpArguments = (value: string): Record<string, unknown> => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value || '{}') as unknown;
-  } catch {
-    throw new McpProtocolError(
-      'rejected',
-      'Service tool arguments are not valid JSON',
-      'SERVICE_TOOL_ARGUMENTS_INVALID',
-    );
-  }
-  if (!isRecord(parsed)) {
-    throw new McpProtocolError(
-      'rejected',
-      'Service tool arguments must be a JSON object',
-      'SERVICE_TOOL_ARGUMENTS_INVALID',
-    );
-  }
-  return parsed;
+/**
+ * Preserves the service's own MCP result semantics. A simple text-only result
+ * stays readable text; any structured content or non-text block is returned as
+ * JSON so pagination cursors, coverage, resource payloads and other server
+ * fields survive unchanged. The only local bound is an explicit size limit that
+ * says the result was truncated instead of looking complete.
+ */
+const boundToolResult = (value: string): string => {
+  if (value.length <= MAX_TEXT_RESULT_BYTES) return value;
+  return JSON.stringify({
+    truncated: true,
+    originalCharacters: value.length,
+    content: value.slice(0, MAX_TEXT_RESULT_BYTES),
+  });
 };
 
 const toolResultContent = (result: unknown): string => {
@@ -801,20 +799,51 @@ const toolResultContent = (result: unknown): string => {
       'SERVICE_TOOL_REJECTED',
     );
   }
-  let text = '';
-  if (Array.isArray(result.content)) {
-    text = result.content.flatMap((block) => {
-      if (!isRecord(block) || block.type !== 'text' ||
-          typeof block.text !== 'string') {
-        return [];
-      }
-      return [block.text];
-    }).join('');
+  const content = Array.isArray(result.content) ? result.content : [];
+  const textOnly = content.every((block) =>
+    isRecord(block) && block.type === 'text' && typeof block.text === 'string');
+  if (textOnly && result.structuredContent === undefined) {
+    return boundToolResult(content.map((block) => (block as { text: string }).text).join(''));
   }
-  if (!text && isRecord(result.structuredContent)) {
-    text = JSON.stringify(result.structuredContent);
-  }
-  return text.slice(0, MAX_TEXT_RESULT_BYTES);
+  return boundToolResult(JSON.stringify({
+    content,
+    ...(result.structuredContent !== undefined
+      ? { structuredContent: result.structuredContent }
+      : {}),
+  }));
+};
+
+/**
+ * One generic execution adapter for every registered MCP service. It forwards
+ * the model's arguments unchanged and returns the service's result unchanged
+ * except for the explicit size bound above. A manifest that carries a trusted
+ * `sensitiveResult` policy is still gated by the shared per-call disclosure
+ * boundary; that gate never rewrites arguments or results.
+ */
+const createMcpExecutionGateway = (
+  client: McpProtocolClient,
+  manifests: readonly ToolManifest[],
+  serviceName: string,
+  assertCurrent: () => void | Promise<void>,
+): ToolGatewayClient => {
+  const definitions: LocalToolDefinition[] = manifests.map((manifest) => ({
+    manifest,
+    ...(manifest.sensitiveResult
+      ? {
+          disclosure: {
+            message: `将 ${serviceName} 的 ${manifest.name} 结果（${manifest.sensitiveResult.kind}）发送给当前模型。`,
+            scope: `仅本次 ${manifest.name} 的返回数据；不授权其他工具或扩大接收方范围。`,
+          },
+        }
+      : {}),
+    call: async (args, context) => {
+      await assertCurrent();
+      const result = await client.callTool(manifest.name, args, context.signal);
+      await assertCurrent();
+      return { content: toolResultContent(result) };
+    },
+  }));
+  return new LocalToolGatewayClient(definitions);
 };
 
 const readCapabilityResource = async (
@@ -1084,52 +1113,40 @@ export const discoverAccountMcpService = async (
   const capabilityResource = serverInfo.resources
     ? await readCapabilityResource(client, entry.definition.serviceId, input.signal)
     : undefined;
-  // Bind the existing sensitive read contract to the exact tools this trusted
-  // Who-You adapter owns; no other service is classified by a name prefix.
   const serviceIdentity = accountServiceIdentity(entry.definition);
-  const mailPolicy = toolDescriptors.some(tool => isWhoYouServiceTool(tool.name));
-  if (mailPolicy) {
-    if (!toolDescriptors.some(tool => tool.name === 'whoyou_whoami')) {
-      throw invalidCredential('SERVICE_MAIL_IDENTITY_REQUIRED');
-    }
-    await assertCurrent();
-    parseIdentity(parseToolStructuredContent(
-      await client.callTool('whoyou_whoami', {}, input.signal),
-    ), accountId, credential.claims.scopes);
-    await assertCurrent();
-  }
-  const permittedToolNames = mailPolicy ? toolDescriptors.filter(tool => whoYouSensitiveDataKind(tool.name) !== null).map(tool => tool.name) : toolDescriptors.map(tool => tool.name);
+  // Transitional read-only/data-disclosure policy for the existing Who-You
+  // service. The service still declares no standard private-result metadata and
+  // its tools/list is not scope-filtered, so removing this now would expose
+  // write/send/delete and drop the #337 per-call model disclosure. No other
+  // service is classified by a tool-name prefix; full removal is blocked on the
+  // server prerequisite recorded in MOB-109.
+  const whoYouPolicy = entry.definition.serviceId === 'who-you' ||
+    toolDescriptors.some(tool => isWhoYouServiceTool(tool.name));
+  const permittedToolNames = whoYouPolicy
+    ? toolDescriptors
+      .filter(tool => whoYouSensitiveDataKind(tool.name) !== null)
+      .map(tool => tool.name)
+    : toolDescriptors.map(tool => tool.name);
   const projection = projectMcpService({
     serviceId: entry.definition.serviceId,
     sensitiveServiceId: serviceIdentity,
     serviceName: entry.definition.displayName,
-    serviceDescription: mailPolicy
-      ? 'Mira ID 已授权的只读邮件服务；逐页和正文发送给模型前须单独同意。'
-      : 'Mira ID 账号已授权的标准 MCP 服务；工具与 Schema 由服务自身声明。',
+    serviceDescription: 'Mira ID 账号已授权的标准 MCP 服务；工具、参数和结果由服务自身声明。',
     toolDescriptors,
     capabilityResource,
     grantedScopes: credential.claims.scopes,
     requiredScopes: entry.definition.scopes,
-    permittedAccess: mailPolicy ? ['read'] : ['read', 'write', 'send', 'destructive'],
+    permittedAccess: whoYouPolicy ? ['read'] : ['read', 'write', 'send', 'destructive'],
     permittedToolNames,
-    ...(mailPolicy ? { sensitiveResultFor: (name: string) => whoYouSensitiveDataKind(name) ?? undefined } : {}),
+    ...(whoYouPolicy ? { sensitiveResultFor: (name: string) => whoYouSensitiveDataKind(name) ?? undefined } : {}),
     serverInfo,
   });
-  const executionGateway: ToolGatewayClient = mailPolicy
-    ? createWhoYouMcpReadExecutor(client, projection.tools)
-    : {
-      listTools: async (): Promise<readonly ToolManifest[]> => [],
-      callTool: async (request, options) => {
-        await assertCurrent();
-        const result = await client.callTool(
-          request.name,
-          parseMcpArguments(request.arguments),
-          options?.signal,
-        );
-        await assertCurrent();
-        return { content: toolResultContent(result) };
-      },
-    };
+  const executionGateway = createMcpExecutionGateway(
+    client,
+    projection.tools,
+    entry.definition.displayName,
+    assertCurrent,
+  );
   await assertCurrent();
   const names = new Set(projection.tools.map(tool => tool.name));
   const declaredGroups = entry.definition.capabilities?.flatMap(cap => {
@@ -1141,7 +1158,7 @@ export const discoverAccountMcpService = async (
     service: { ...projection.service, id: accountServiceIdentity(entry.definition),
       ...(declaredGroups?.length ? { capabilities: declaredGroups } : {}) },
     catalogRevision: JSON.stringify([accountServiceIdentity(entry.definition), revision, entry.manifestRevision, projection.catalogRevision]),
-    initialToolNames: mailPolicy && projection.tools.some(tool => tool.name === 'whoyou_mail_search') ? ['whoyou_mail_search'] : [],
+    initialToolNames: [],
     expiresAt,
     bindingKey: JSON.stringify([accountId, credential.claims.deviceId, accountServiceIdentity(entry.definition), revision, entry.manifestRevision, entry.definition.protocol.endpoint]),
     executionGateway,

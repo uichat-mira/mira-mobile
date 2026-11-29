@@ -142,6 +142,11 @@ const fetchFixture = (input: {
   toolsFor: (serviceId: string) => Array<Record<string, unknown>>;
   credential?: (serviceId: string, expectedRevision: number) => Response;
   tokenScopes?: (serviceId: string) => string[];
+  resultFor?: (
+    serviceId: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ) => Record<string, unknown> | undefined;
 }): FetchFixture => {
   let catalogCount = 0;
   const credentialCalls: FetchFixture['credentialCalls'] = [];
@@ -194,13 +199,21 @@ const fetchFixture = (input: {
         arguments: request.params?.arguments ?? {},
       });
       if (serviceId === 'who-you') {
-        const structuredContent = request.params?.name === 'whoyou_whoami'
-          ? { accountId: ACCOUNT_ID, consumerId: ACCOUNT_ID, scopes: ['whoyou.read'] }
-          : request.params?.name === 'whoyou_mailbox_list'
-          ? { identities: [] }
-          : { messages: [], nextCursor: 'page-two-fixture' };
-        return mcpRpc(request.id, { content: [], structuredContent });
+        return mcpRpc(request.id, {
+          content: [{ type: 'text', text: '# Who You · mail search\n- coverage: fixture' }],
+          structuredContent: {
+            messages: [],
+            nextCursor: 'page-two-fixture',
+            coverage: { mailboxes: [], partial: false },
+          },
+        });
       }
+      const custom = input.resultFor?.(
+        serviceId,
+        request.params?.name ?? '',
+        request.params?.arguments ?? {},
+      );
+      if (custom) return mcpRpc(request.id, custom);
       return mcpRpc(request.id, {
         content: [{ type: 'text', text: `${serviceId}:${request.params?.name}` }],
       });
@@ -421,6 +434,52 @@ describe('Mira ID service registry catalog', () => {
     }]);
   });
 
+  it('forwards raw arguments and preserves structured and non-text results for an unclassified service', async () => {
+    const result = {
+      content: [
+        { type: 'text', text: 'first page' },
+        { type: 'resource', resource: { uri: 'fixture://next', text: 'resource payload' } },
+      ],
+      structuredContent: {
+        nextCursor: 'cursor-2',
+        coverage: { partial: true },
+      },
+    };
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{ serviceId: 'notes', revision: 2 }]),
+      toolsFor: () => [{
+        name: 'notes_page',
+        description: 'notes page',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            limit: { type: 'integer' },
+            folder: { type: 'string' },
+            cursor: { type: 'string' },
+          },
+        },
+      }],
+      resultFor: () => result,
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const ready = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(ready.status).toBe('ready');
+    if (ready.status !== 'ready') return;
+    const raw = { limit: 50, folder: 'all', cursor: 'cursor-1' };
+    const called = await ready.gateway.callTool({
+      callId: 'raw-page',
+      name: 'notes_page',
+      arguments: JSON.stringify(raw),
+    });
+    expect(JSON.parse(called.content)).toEqual(result);
+    expect(fixture.mcpCalls).toEqual([{
+      endpoint: 'https://notes.example/mcp',
+      tool: 'notes_page',
+      arguments: raw,
+    }]);
+  });
+
   it('isolates identical tool names and service IDs belonging to different application instances', async () => {
     let now = NOW;
     const a = { serviceId: 'notes', appId: 'app-fixture-one', endpoint: 'https://one.example/mcp' };
@@ -449,7 +508,7 @@ describe('Mira ID service registry catalog', () => {
     expect(fixture.mcpCalls.map(item => item.endpoint)).toEqual([a.endpoint, b.endpoint, b.endpoint]);
   });
 
-  it('uses one registered Who You binding, only approved mail schemas, and one-shot consent for each page', async () => {
+  it('routes raw Who You arguments and preserves server pagination with one-shot consent per page', async () => {
     let active = true;
     let now = NOW;
     const fixture = fetchFixture({
@@ -466,19 +525,33 @@ describe('Mira ID service registry catalog', () => {
     if (ready.status !== 'ready') return;
     expect(ready.snapshot.tools.map(t => t.name).sort()).toEqual(['whoyou_mail_message_get', 'whoyou_mail_search']);
     expect(ready.snapshot.tools.every(t => Boolean(t.sensitiveResult))).toBe(true);
-    const search = { callId: 'page-one', name: 'whoyou_mail_search', arguments: '{}' };
+    // Discovery no longer probes service identity or pre-fetches mail.
+    expect(fixture.mcpCalls).toEqual([]);
+    const rawArguments = { query: 'mira', folder: 'archive', limit: 50 };
+    const search = { callId: 'page-one', name: 'whoyou_mail_search', arguments: JSON.stringify(rawArguments) };
     let approval;
     try { await ready.gateway.callTool(search); } catch (error) {
       if (error instanceof ToolApprovalRequiredError) approval = error.approval;
       else throw error;
     }
     expect(approval).toBeDefined();
-    expect(fixture.mcpCalls.map(c => c.tool)).toEqual(['whoyou_whoami']);
+    expect(fixture.mcpCalls).toEqual([]);
     if (!approval) throw new Error('missing approval');
     const approved = await ready.gateway.resolveApproval(approval, 'approved');
     expect(approved.status).toBe('completed');
-    if (approved.status === 'completed') expect(JSON.parse(approved.result.content).nextCursor).toBe('page-two-fixture');
-    await expect(ready.gateway.callTool({ ...search, callId: 'page-two', arguments: '{"cursor":"page-two-fixture"}' })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    if (approved.status === 'completed') {
+      const result = JSON.parse(approved.result.content) as {
+        structuredContent?: { nextCursor?: string; coverage?: unknown };
+      };
+      expect(result.structuredContent?.nextCursor).toBe('page-two-fixture');
+      expect(result.structuredContent?.coverage).toEqual({ mailboxes: [], partial: false });
+    }
+    expect(fixture.mcpCalls).toEqual([{
+      endpoint: 'https://who-you.example/mcp',
+      tool: 'whoyou_mail_search',
+      arguments: rawArguments,
+    }]);
+    await expect(ready.gateway.callTool({ ...search, callId: 'page-two', arguments: '{"cursor":"page-two-fixture","limit":50}' })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
     await expect(ready.gateway.callTool({ ...search, name: 'whoyou_mail_send' })).rejects.toMatchObject({ code: 'TOOL_NOT_DECLARED' });
     expect(fixture.credentialCalls.every(c => c.serviceId === 'who-you')).toBe(true);
     const previousCalls = fixture.mcpCalls.length;

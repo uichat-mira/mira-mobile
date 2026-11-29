@@ -9,7 +9,6 @@ import { McpServiceToolGateway } from '../tools/mcpServiceToolGateway';
 import { McpProtocolError } from './mcpProtocolClient';
 import { ServiceCapabilitiesUnsupportedError } from './mcpServiceCapabilities';
 import type { McpServiceDegradation } from './mcpServiceCapabilities';
-import { WhoYouError } from '../whoYou/whoYouError';
 
 /**
  * A trusted discovery adapter returns one account/credential-scoped snapshot.
@@ -118,11 +117,6 @@ interface CachedBinding {
 }
 
 const degradedNotice = (error: unknown): ToolDiscoveryNoticeCode | null => {
-  if (error instanceof WhoYouError) {
-    // Session/network unavailability keeps the binding's authorized fallback;
-    // a malformed catalog is a real degradation worth surfacing.
-    return error.kind === 'invalid_response' ? 'mcp-service-degraded' : null;
-  }
   if (error instanceof McpProtocolError) {
     const catalogDefect = error.kind === 'invalid_response' ||
       error.kind === 'unsupported' ||
@@ -339,7 +333,6 @@ export class McpServiceBinding {
 }
 
 const isKnownBindingError = (error: unknown): boolean =>
-  error instanceof WhoYouError ||
   error instanceof McpProtocolError ||
   error instanceof ServiceCapabilitiesUnsupportedError ||
   (error instanceof ToolGatewayError &&

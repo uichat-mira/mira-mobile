@@ -145,48 +145,50 @@ tools already covered by the existing MOB-086 mail disclosure approval.
   unmatched JSON-RPC ids, duplicate tool/resource names, oversized schemas,
   non-`2026-07-28` servers and legacy `initialize` handshakes. The bearer only
   travels in the Authorization header; there is no MCP session.
-- `src/mcp/whoYouMcpService.ts` reuses the existing RFC 9728 resource check,
-  short-lived `whoyou.read` Cloud Auth credential, `whoyou_whoami` identity
-  confirmation and `tools/list`. It then reads the optional
-  `mira://service/who-you/capabilities` v1 resource. Only the real
-  `whoyou_mail_search` and `whoyou_mail_message_get` definitions may enter the
-  Mobile catalog; every other read/write/send/destructive tool stays
-  unavailable despite being listed by the service.
+- `src/mcp/accountServiceRegistry.ts` consumes the Mira ID instance catalog and
+  each real service's `tools/list` directly. It no longer probes service
+  identity with a dedicated tool, rewrites or defaults tool arguments, filters
+  results through a service-specific result contract, or formats a custom mail
+  projection. Raw model arguments go to the authenticated MCP `tools/call`, and
+  the service's text, structured content, coverage and cursors are preserved
+  (only an explicit generic size bound may mark a result truncated).
 - `src/mcp/mcpServiceCapabilities.ts` keeps `tools/list` as the only schema and
-  tool authority. The v1 resource may add semantic `read` capabilities whose
-  declared scopes were actually granted, but their tool lists are reduced to the
-  locally permitted real tools. Missing, unknown, malformed or cross-service
-  declarations fall back to a flat real-tool catalog instead of invented
-  groups. The catalog revision covers real schemas and capability mapping.
+  tool authority. The v1 resource may add semantic capability groups whose
+  declared scopes were actually granted. Missing, unknown, malformed or
+  cross-service declarations fall back to a flat real-tool catalog instead of
+  invented groups. The catalog revision covers real schemas and capability
+  mapping.
 - The `McpServiceToolGateway` exposes deferred authoritative `tools/list`
-  schemas through `mira_tools_disclose`. The two approved read tools execute
-  via the authenticated MCP request path behind a per-run
-  `LocalToolGatewayClient` one-shot consent adapter. Search honors real MCP
-  filters within the Mobile inbox/10-message scope; body reads permit plain
-  text only. Existing bounded
-  untrusted-data result projections are reused, with no unapproved mail sent
-  to Pi. The Cloud account, exact session-token identity and read credential
-  are revalidated before and after approval or execution. A mail result may
-  subsequently drive the body reader, another authorized service or a repeated
-  search in the same run; disclosure and every call still revalidate identity,
-  authorization and the owning service's approval.
-- A signed-in Local Agent run now starts with the real `web` tool, the
-  existing `whoyou_mail_search` entry and the disclosure entry.
-  `who-you.mail.read` is disclosed on demand to reveal the remaining real
-  schemas (for example message-body retrieval), then tools can be called and
-  reused without another discovery round. If the network,
-  Cloud session or MCP service is unavailable, the compiled-in static read tools
-  remain visible. An account change, expired credential, catalog revision change
-  or `401` prevents further use of the old binding.
+  schemas through `mira_tools_disclose`. Execution uses one generic MCP adapter
+  behind the shared `LocalToolGatewayClient` per-call disclosure gate. A
+  manifest carrying a trusted `sensitiveResult` policy is approved once per
+  call without rewriting arguments or results; no unapproved protected result
+  reaches Pi. The Cloud account, exact session-token identity and service
+  credential are revalidated before and after approval or execution.
+- A signed-in Local Agent run starts with the real `web` tool and the schema
+  disclosure entry; cloud service schemas are disclosed on demand. If the
+  network, Cloud session or MCP service is unavailable, the compiled-in static
+  read tools remain visible. An account change, expired credential, catalog
+  revision change or `401` prevents further use of the old binding.
+- **MOB-109 transitional boundary:** the existing Who-You service is still
+  mapped by its exact canonical tool names to the pre-existing read-only scope
+  and the two protected mail results. The service currently returns an
+  unfiltered `tools/list` and has no standard wire field for private-result
+  disclosure, so removing that policy would expose write/send/delete or drop
+  the #337 per-call model disclosure. `src/mcp/whoYouServicePolicy.ts` records
+  only that policy; there is no parameter/result execution proxy. Full
+  removal is blocked on a service prerequisite: scope-filtered tool exposure or
+  equivalent standard metadata for read-only and private-result semantics.
 - This does **not** prove the OPS-046 resource is deployed in production, that a
   real mailbox/account passed T4, or that write/send/delete are integrated.
   Verification below uses protocol fixtures with only the external
   network/credential boundary faked.
 - Focused regression coverage lives in `src/mcp/mcpProtocolClient.test.ts`,
   `src/mcp/mcpServiceCapabilities.test.ts`,
-  `src/mcp/whoYouMcpService.test.ts`,
-  `src/runtime/piAgentLoop.mcpService.test.ts` and the trusted-MCP section of
-  `src/tools/localAgentToolGateway.test.ts`. The last two execute the real Pi
+  `src/mcp/accountServiceRegistry.test.ts`,
+  `src/mcp/accountWhoYouService.test.ts`,
+  `src/runtime/piAgentLoop.multiMcpService.test.ts` and the trusted-MCP section
+  of `src/tools/localAgentToolGateway.test.ts`. The last two execute the real Pi
   Agent, the real Mobile Tool Gateway and the MCP adapter; only the external
   model stream, Cloud credential issuer and MCP HTTP fixture are substituted.
 
@@ -213,9 +215,8 @@ switch:
 - `initialize`, `notifications/initialized`, `Mcp-Session-Id`, the
   2025-06-18 / 2025-11-25 constants and all legacy negotiation are removed.
 
-`accountServiceRegistry.ts`, `whoYouMcpService.ts` and `desktopMcpService.ts`
-were updated at their direct `McpProtocolClient` call sites to use
-`discover()`. The Desktop Direct/Relay fetches forward the MCP routing headers
+`accountServiceRegistry.ts` and `desktopMcpService.ts` were updated at their
+direct `McpProtocolClient` call sites to use `discover()`. The Desktop Direct/Relay fetches forward the MCP routing headers
 (`MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`) to
 `POST /mcp` while continuing to own the transport credential; the client's
 placeholder Authorization header is never forwarded. Both Direct and Relay forward

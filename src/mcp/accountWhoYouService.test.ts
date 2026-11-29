@@ -1,6 +1,7 @@
 import { cloudSessionStore } from '../cloud/cloudSessionStore';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import { AccountServiceCatalogCache, accountServiceIdentity, discoverAccountMcpService, type IssuedAccountServiceCredential } from './accountServiceRegistry';
+import { ToolApprovalRequiredError } from '../tools/toolGatewayClient';
 const WHO_YOU_MCP_RESOURCE_URI = 'mira://service/who-you/capabilities';
 const APP_ID = 'app-whoyou-fixture';
 const MCP_URL = 'https://who-you.example.test/mcp';
@@ -106,7 +107,6 @@ const rpc = (id: unknown, result: unknown): Response =>
 
 const fixtureFetch = (options: {
   resource?: unknown | null;
-  whoami?: unknown;
   tools?: unknown[];
 } = {}) =>
   jest.fn(async (url: string, init?: RequestInit): Promise<Response> => {
@@ -146,13 +146,13 @@ const fixtureFetch = (options: {
         }],
       });
     }
-    if (body.method === 'tools/call' && body.params?.name === 'whoyou_whoami') {
+    if (body.method === 'tools/call') {
       return rpc(body.id, {
-        content: [{ type: 'text', text: 'identity' }],
-        structuredContent: options.whoami ?? {
-          accountId: ACCOUNT,
-          consumerId: ACCOUNT,
-          scopes: ['whoyou.read'],
+        content: [{ type: 'text', text: '# Who You · mail search\n- coverage: fixture' }],
+        structuredContent: {
+          messages: [],
+          nextCursor: 'page-two-fixture',
+          coverage: { mailboxes: [], partial: false },
         },
       });
     }
@@ -204,7 +204,7 @@ describe('Who You trusted MCP service discovery', () => {
       toolNames: ['whoyou_mail_search', 'whoyou_mail_message_get'],
     }]);
     expect(snapshot.degradation).toBe('none');
-    expect(snapshot.initialToolNames).toEqual(['whoyou_mail_search']);
+    expect(snapshot.initialToolNames).toEqual([]);
     expect(snapshot.expiresAt).toBe(Date.parse(credential.expiresAt));
 
     // The manifest is only read on the authenticated MCP surface; the session
@@ -219,6 +219,8 @@ describe('Who You trusted MCP service discovery', () => {
       expect(String(init.body)).not.toContain(SESSION);
       expect(String(init.body)).not.toContain('who-you-read-token');
     }
+    expect(mcpCalls.some(([, init]) => String(init?.body).includes('whoyou_whoami')))
+      .toBe(false);
     expect(snapshot.tools.map((entry) => entry.name))
       .not.toContain('whoyou_mail_send');
     expect(snapshot.tools.map((entry) => entry.name))
@@ -241,15 +243,7 @@ describe('Who You trusted MCP service discovery', () => {
     }
   });
 
-  it('rejects an identity or credential bound to another Cloud account', async () => {
-    await expect(discover(fixtureFetch({
-      whoami: {
-        accountId: 'another',
-        consumerId: 'another',
-        scopes: ['whoyou.read'],
-      },
-    }))).rejects.toMatchObject({ kind: 'invalid_response' });
-
+  it('rejects a credential bound to another Cloud account or scope', async () => {
     await expect(discover(fixtureFetch(), {
       credential: {
         ...credential,
@@ -276,10 +270,44 @@ describe('Who You trusted MCP service discovery', () => {
     expect(snapshot.tools).toEqual([]);
   });
 
-  it('fails closed when the declared mail readers lack the identity proof tool', async () => {
-    await expect(discover(fixtureFetch({
-      tools: tools.filter(entry => entry.name !== 'whoyou_whoami'),
-    }))).rejects.toMatchObject({ code: 'SERVICE_MAIL_IDENTITY_REQUIRED' });
+  it('forwards raw arguments and preserves the service result structure', async () => {
+    const fetchImpl = fixtureFetch();
+    const snapshot = await discover(fetchImpl);
+    const raw = { query: 'mira', folder: 'all', limit: 50, cursor: 'opaque-cursor' };
+    let approval: import('../tools/toolGatewayClient').ToolApprovalRequest | null = null;
+    try {
+      await snapshot.executionGateway?.callTool({
+        callId: 'raw-call',
+        name: 'whoyou_mail_search',
+        arguments: JSON.stringify(raw),
+      });
+    } catch (error) {
+      if (error instanceof ToolApprovalRequiredError) approval = error.approval;
+      else throw error;
+    }
+    expect(approval).not.toBeNull();
+    // The disclosure gate does not execute or rewrite the call before approval.
+    expect(fetchImpl.mock.calls.some(([, init]) =>
+      String(init?.body).includes('"method":"tools/call"'))).toBe(false);
+    if (!approval) throw new Error('missing approval');
+    const approved = await snapshot.executionGateway?.resolveApproval?.(approval, 'approved');
+    expect(approved?.status).toBe('completed');
+    if (approved?.status === 'completed') {
+      const result = JSON.parse(approved.result.content) as {
+        structuredContent?: { nextCursor?: string; coverage?: unknown };
+      };
+      expect(result.structuredContent?.nextCursor).toBe('page-two-fixture');
+      expect(result.structuredContent?.coverage).toEqual({ mailboxes: [], partial: false });
+    }
+    const call = fetchImpl.mock.calls.find(([, init]) => {
+      const body = JSON.parse(String(init?.body)) as { method?: string };
+      return body.method === 'tools/call';
+    });
+    expect(call).toBeDefined();
+    const body = JSON.parse(String(call?.[1]?.body)) as {
+      params?: { arguments?: Record<string, unknown> };
+    };
+    expect(body.params?.arguments).toEqual(raw);
   });
 
   it('omits permitted tools that the real tools/list no longer declares', async () => {
