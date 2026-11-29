@@ -46,105 +46,105 @@ export function PairingAuthorizationSheet({
   onClose,
 }: PairingAuthorizationSheetProps) {
   return (
-        <Modal
-          visible={visible}
-          transparent
-          animationType="slide"
-          statusBarTranslucent
-          onRequestClose={onClose}
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <View style={styles.sheetRoot}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="关闭 Mira 授权"
+          disabled={busy}
+          onPress={onClose}
+          style={[
+            StyleSheet.absoluteFill,
+            { backgroundColor: colors.overlay },
+          ]}
+        />
+        <SafeAreaView
+          edges={['bottom']}
+          style={[
+            styles.authorizationSheet,
+            { backgroundColor: colors.bg.elevated },
+          ]}
         >
-          <View style={styles.sheetRoot}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="关闭 Mira 授权"
-              disabled={busy}
-              onPress={onClose}
+          <View style={[styles.sheetHandle, { backgroundColor: colors.border.default }]} />
+          <View style={styles.sheetHeading}>
+            <View
               style={[
-                StyleSheet.absoluteFill,
-                { backgroundColor: colors.overlay },
-              ]}
-            />
-            <SafeAreaView
-              edges={['bottom']}
-              style={[
-                styles.authorizationSheet,
-                { backgroundColor: colors.bg.elevated },
+                styles.sheetIcon,
+                { backgroundColor: colors.bg.soft },
               ]}
             >
-              <View style={[styles.sheetHandle, { backgroundColor: colors.border.default }]} />
-              <View style={styles.sheetHeading}>
-                <View
-                  style={[
-                    styles.sheetIcon,
-                    { backgroundColor: colors.bg.soft },
-                  ]}
-                >
-                  <ShieldCheck size={22} color={colors.primary} />
-                </View>
-                <View style={styles.sheetHeadingText}>
-                  <Text style={[styles.sheetTitle, { color: colors.text.ink }]}>Mira 授权</Text>
-                  <Text style={[styles.sheetStatus, { color: colors.text.muted }]}> 
-                    {title}
-                  </Text>
-                </View>
-              </View>
-  
-              <Text style={[styles.sheetMessage, { color: colors.text.base }]}> 
-                {message}
+              <ShieldCheck size={22} color={colors.primary} />
+            </View>
+            <View style={styles.sheetHeadingText}>
+              <Text style={[styles.sheetTitle, { color: colors.text.ink }]}>Mira 授权</Text>
+              <Text style={[styles.sheetStatus, { color: colors.text.muted }]}> 
+                {title}
               </Text>
-  
-              {primaryVisible ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={primaryLabel}
-                  disabled={primaryDisabled}
-                  onPress={onStart}
-                  style={({ pressed }) => [
-                    styles.authorizationPrimaryBtn,
-                    {
-                      backgroundColor: primaryDisabled
-                        ? colors.primaryDisabled
-                        : colors.primary,
-                    },
-                    pressed && !primaryDisabled
-                      ? { backgroundColor: colors.primaryActive }
-                      : null,
-                  ]}
-                >
-                  {busy ? (
-                    <ActivityIndicator size="small" color={colors.onPrimary} />
-                  ) : (
-                    <KeyRound size={18} color={colors.onPrimary} />
-                  )}
-                  <Text
-                    style={[
-                      styles.authorizationPrimaryText,
-                      { color: colors.onPrimary },
-                    ]}
-                  >
-                    {primaryLabel}
-                  </Text>
-                </Pressable>
-              ) : null}
-  
-              {!busy ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={dismissAccessibilityLabel}
-                  onPress={onClose}
-                  style={({ pressed }) => [
-                    styles.authorizationCancelBtn,
-                    pressed && { backgroundColor: colors.bg.soft },
-                  ]}
-                >
-                  <Text style={[styles.authorizationCancelText, { color: colors.text.muted }]}> 
-                    {dismissText}
-                  </Text>
-                </Pressable>
-              ) : null}
-            </SafeAreaView>
+            </View>
           </View>
-        </Modal>
+  
+          <Text style={[styles.sheetMessage, { color: colors.text.base }]}> 
+            {message}
+          </Text>
+  
+          {primaryVisible ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={primaryLabel}
+              disabled={primaryDisabled}
+              onPress={onStart}
+              style={({ pressed }) => [
+                styles.authorizationPrimaryBtn,
+                {
+                  backgroundColor: primaryDisabled
+                    ? colors.primaryDisabled
+                    : colors.primary,
+                },
+                pressed && !primaryDisabled
+                  ? { backgroundColor: colors.primaryActive }
+                  : null,
+              ]}
+            >
+              {busy ? (
+                <ActivityIndicator size="small" color={colors.onPrimary} />
+              ) : (
+                <KeyRound size={18} color={colors.onPrimary} />
+              )}
+              <Text
+                style={[
+                  styles.authorizationPrimaryText,
+                  { color: colors.onPrimary },
+                ]}
+              >
+                {primaryLabel}
+              </Text>
+            </Pressable>
+          ) : null}
+  
+          {!busy ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={dismissAccessibilityLabel}
+              onPress={onClose}
+              style={({ pressed }) => [
+                styles.authorizationCancelBtn,
+                pressed && { backgroundColor: colors.bg.soft },
+              ]}
+            >
+              <Text style={[styles.authorizationCancelText, { color: colors.text.muted }]}> 
+                {dismissText}
+              </Text>
+            </Pressable>
+          ) : null}
+        </SafeAreaView>
+      </View>
+    </Modal>
   );
 }
 
