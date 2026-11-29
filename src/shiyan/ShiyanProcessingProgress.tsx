@@ -70,7 +70,7 @@ export function ShiyanProcessingProgress({
                 </Text>
                 {failed && stageFailureText(stage) ? <Text style={[styles.failureText, { color: colors.status.error }]}>{stageFailureText(stage)}</Text> : null}
                 {retryAction === 'transcribe' || retryAction === 'organize' ? (
-                  <Pressable accessibilityRole="button" disabled={retryBusy} onPress={() => onRetryStage(stage)} style={styles.compactButton}>
+                  <Pressable accessibilityRole="button" disabled={retryBusy} accessibilityState={{ disabled: retryBusy }} onPress={() => onRetryStage(stage)} style={styles.compactButton}>
                     <Text style={[styles.buttonText, { color: colors.primary }]}>{retryAction === 'transcribe' ? '重试转写' : '重试整理'}</Text>
                   </Pressable>
                 ) : null}

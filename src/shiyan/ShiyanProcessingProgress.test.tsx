@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { Pressable, Text } from 'react-native';
+import { Text } from 'react-native';
 import type { ShiyanCaptureStageView, ShiyanCaptureTaskView } from './client/contracts';
 import { ShiyanProcessingProgress } from './ShiyanProcessingProgress';
 import { themePresets } from '../theme/palette';
@@ -58,7 +58,7 @@ describe('Shiyan processing stage presentation', () => {
       view = ReactTestRenderer.create(renderProgress({ onToggle, onRetryStage }));
     });
     expect(view.root.findAllByType(Text).some(t => t.props.children === '处理进度')).toBe(true);
-    const pressables = view.root.findAllByType(Pressable);
+    const pressables = view.root.findAll(node => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function');
     expect(pressables).toHaveLength(1);
     await act(async () => {
       pressables[0].props.onPress();
@@ -82,8 +82,8 @@ describe('Shiyan processing stage presentation', () => {
       view = ReactTestRenderer.create(render(false));
     });
     expect(view.root.findAllByType(Text).some(t => t.props.children === '重试转写')).toBe(true);
-    const retry = view.root.findAllByType(Pressable)[1];
-    expect(retry.props.disabled).toBe(false);
+    const retry = view.root.findAll(node => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function')[1];
+    expect(retry.props.accessibilityState?.disabled).toBe(false);
     await act(async () => {
       retry.props.onPress();
     });
@@ -92,7 +92,7 @@ describe('Shiyan processing stage presentation', () => {
     await act(async () => {
       view.update(render(true));
     });
-    expect(view.root.findAllByType(Pressable)[1].props.disabled).toBe(true);
+    expect(view.root.findAll(node => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function')[1].props.accessibilityState?.disabled).toBe(true);
     await act(async () => {
       view.unmount();
     });
@@ -106,7 +106,7 @@ describe('Shiyan processing stage presentation', () => {
         expanded: true,
       }));
     });
-    expect(view.root.findAllByType(Pressable)).toHaveLength(1);
+    expect(view.root.findAll(node => node.props.accessibilityRole === 'button' && typeof node.props.onPress === 'function')).toHaveLength(1);
     await act(async () => {
       view.unmount();
     });
