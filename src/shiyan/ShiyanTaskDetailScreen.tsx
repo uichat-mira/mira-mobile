@@ -44,6 +44,8 @@ import { ShiyanProcessingProgress } from './ShiyanProcessingProgress';
 import { AudioPlayer } from './playback/AudioPlayer';
 import { shiyanSceneNameForId } from './scenes';
 import { selectShiyanReviewResult } from './taskReviewPresentation';
+import { ShiyanReviewResultPanel } from './ShiyanReviewResultPanel';
+import { ShiyanFinalDraftEditor } from './ShiyanFinalDraftEditor';
 import {
   currentShiyanStage,
   shiyanStageRecoveryPresentation,
@@ -427,44 +429,13 @@ export function ShiyanTaskDetailScreen({
             />
           ) : null}
 
-          <View style={[styles.tabBar, { borderBottomColor: colors.border.default }]}>
-            {(['organized', 'transcript'] as const).map((tab) => (
-              <Pressable key={tab} onPress={() => setContentTab(tab)} style={[styles.tab, contentTab === tab && { borderBottomColor: colors.primary }]}>
-                <Text style={[styles.tabText, { color: contentTab === tab ? colors.primary : colors.text.soft }]}>{tab === 'organized' ? '整理稿' : '原文'}</Text>
-              </Pressable>
-            ))}
-          </View>
-
-          {contentTab === 'organized' && reviewResult ? (
-            <View
-              style={[
-                styles.resultCard,
-                { backgroundColor: colors.bg.card, borderColor: colors.border.default },
-              ]}
-            >
-              <Text selectable style={[styles.resultText, { color: colors.text.base }]}>
-                {reviewResult.markdown}
-              </Text>
-              <Text style={[styles.resultMeta, { color: colors.text.soft }]}>
-                {reviewResult.supportingText}
-              </Text>
-            </View>
-          ) : contentTab === 'organized' ? (
-            <View
-              style={[
-                styles.pendingResult,
-                { backgroundColor: colors.bg.card, borderColor: colors.border.default },
-              ]}
-            >
-              <Text style={[styles.stageTitle, { color: colors.text.ink }]}>整理稿尚未生成</Text>
-              <Text style={[styles.muted, { color: colors.text.soft }]}>
-                {contentUnavailable
-                  ? '整理内容暂时读取失败；已有原文和任务状态仍可继续查看。'
-                  : '处理完成后会在这里显示整理结果。'}
-              </Text>
-            </View>
-          ) : null}
-
+          <ShiyanReviewResultPanel
+            contentTab={contentTab}
+            reviewResult={reviewResult}
+            contentUnavailable={contentUnavailable}
+            colors={colors}
+            onSelectTab={setContentTab}
+          />
 
           {adjustOpen ? (
             <View
@@ -543,54 +514,14 @@ export function ShiyanTaskDetailScreen({
           ) : null}
 
           {finalEditorOpen ? (
-            <View
-              style={[
-                styles.editorPanel,
-                { backgroundColor: colors.bg.card, borderColor: colors.border.default },
-              ]}
-            >
-              <View style={styles.sectionHeaderRow}>
-                <View>
-                  <Text style={[styles.sectionTitle, { color: colors.text.ink }]}>最终编辑</Text>
-                  <Text style={[styles.muted, { color: colors.text.soft }]}>保存后立即成为当前最终稿</Text>
-                </View>
-                <Pressable accessibilityRole="button" onPress={closeFinalEditor} style={styles.compactButton}>
-                  <Text style={[styles.buttonText, { color: colors.text.soft }]}>关闭</Text>
-                </Pressable>
-              </View>
-              <TextInput
-                value={finalMarkdown}
-                onChangeText={setFinalMarkdown}
-                multiline
-                textAlignVertical="top"
-                placeholder="在这里完成最终人工编辑"
-                placeholderTextColor={colors.text.soft}
-                style={[
-                  styles.finalInput,
-                  {
-                    color: colors.text.ink,
-                    backgroundColor: colors.bg.canvas,
-                    borderColor: colors.border.default,
-                  },
-                ]}
-              />
-              <Pressable
-                accessibilityRole="button"
-                disabled={finalDraftSaving}
-                onPress={() => void saveFinalDraft()}
-                style={({ pressed }) => [
-                  styles.primaryButton,
-                  {
-                    backgroundColor: pressed ? colors.primaryActive : colors.primary,
-                    opacity: finalDraftSaving ? 0.6 : 1,
-                  },
-                ]}
-              >
-                <Text style={[styles.buttonText, { color: colors.onPrimary }]}>
-                  {finalDraftSaving ? '正在保存' : '保存最终稿'}
-                </Text>
-              </Pressable>
-            </View>
+            <ShiyanFinalDraftEditor
+              markdown={finalMarkdown}
+              saving={finalDraftSaving}
+              colors={colors}
+              onChangeMarkdown={setFinalMarkdown}
+              onClose={closeFinalEditor}
+              onSave={() => void saveFinalDraft()}
+            />
           ) : null}
 
           {contentTab === 'transcript' ? (
@@ -700,25 +631,8 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   sceneValue: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
-  tabBar: { flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth },
-  tab: { flex: 1, alignItems: 'center', paddingVertical: spacing.sm, borderBottomWidth: 2, borderBottomColor: 'transparent' },
-  tabText: { fontSize: fontSize.button, fontWeight: '600' },
   editEntry: { alignSelf: 'flex-end', paddingVertical: spacing.sm, paddingHorizontal: spacing.md },
   statusDot: { fontSize: fontSize.caption },
-  resultCard: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.lg,
-    padding: spacing.lg,
-    gap: spacing.md,
-  },
-  resultText: { fontSize: fontSize.md, lineHeight: 24 },
-  resultMeta: { fontSize: fontSize.captionUppercase, lineHeight: 18 },
-  pendingResult: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.lg,
-    padding: spacing.lg,
-    gap: spacing.xs,
-  },
   secondaryAction: {
     minHeight: sizing.touchTarget,
     flex: 1,
@@ -729,12 +643,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: spacing.xs,
     paddingHorizontal: spacing.md,
-  },
-  sectionTitle: { fontSize: fontSize.bodyMd, fontWeight: '700' },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
   },
   stageTitle: { fontSize: fontSize.button, fontWeight: '600' },
   smallButton: {
@@ -786,20 +694,6 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     textAlignVertical: 'top',
   },
-  editorPanel: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.lg,
-    padding: spacing.md,
-    gap: spacing.md,
-  },
-  finalInput: {
-    minHeight: 240,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    fontSize: fontSize.button,
-    lineHeight: 22,
-  },
   outlineButton: {
     minHeight: sizing.touchTarget,
     borderWidth: StyleSheet.hairlineWidth,
@@ -810,11 +704,5 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     paddingHorizontal: spacing.md,
   },
-  primaryButton: {
-    minHeight: 48,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.lg,
-  },
+
 });
