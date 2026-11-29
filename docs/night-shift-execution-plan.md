@@ -1,5 +1,7 @@
 # Mira Mobile 夜间并行施工计划
 
+> **历史档案，不再执行：** 以下仅保留当时的施工安排。旧 work-ledger 路径、派工权限、状态回写和时间窗口均不再适用。当前任务合同与状态以 [GitHub Issues](https://github.com/uichat-mira/mira-mobile/issues) 及组织现行规则为准。
+
 状态：2026-08-29 夜间执行计划
 
 有效期：至 2026-08-29 12:00（Asia/Shanghai）

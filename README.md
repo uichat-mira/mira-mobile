@@ -8,6 +8,8 @@ Mira 官方移动端工程，基于 React Native 构建。
 
 当前重点是两条路径的可靠连接、跨端工具授权、错误恢复与 Android / iOS 真实验收。具体实现边界见 [Pi Core Local Agent 工程说明](docs/engineering/pi-core-mobile-bridge.md)，不能把已合并代码等同于所有设备、Provider 或远程工具都已验收。
 
+产品方向、当前实现与历史证据的阅读入口见 [文档索引](docs/README.md)。具体实现是可演进的样例，不是附加产品合同；代码与配置决定现状。
+
 ## 技术栈
 
 - **React Native 0.86** - 跨平台移动端框架
