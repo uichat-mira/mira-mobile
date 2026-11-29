@@ -40,7 +40,7 @@ export interface McpServiceSnapshot {
 }
 
 export interface McpServiceDiscovery {
-  /** Stable service type expected from this binding, e.g. `who-you`. */
+  /** Stable service type expected from this binding, e.g. `notes`. */
   readonly serviceTypeId?: string;
   discover(input: {
     accountId: string | null;
