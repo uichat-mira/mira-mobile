@@ -37,7 +37,7 @@ import {
   McpServiceBinding,
   type McpServiceDiscovery,
 } from '../mcp/mcpServiceBinding';
-import { WhoYouError } from '../whoYou/whoYouError';
+import { McpProtocolError } from '../mcp/mcpProtocolClient';
 
 const localTool: ToolManifest = {
   name: 'web',
@@ -1558,7 +1558,7 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
       local: mcpLocal(),
       mcp: {
         discover: jest.fn(async () => {
-          throw new WhoYouError('session_rejected', 'signed out');
+          throw new McpProtocolError('unavailable', 'signed out');
         }),
       },
     });
@@ -1577,7 +1577,7 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
     const selected = gateway(discoveryFixture(), {
       local: localGateway(),
       mcp: [
-        { discover: jest.fn(async () => { throw new WhoYouError('unavailable', 'offline'); }) },
+        { discover: jest.fn(async () => { throw new McpProtocolError('unavailable', 'offline'); }) },
         mcpDiscovery({
           service: mcpService, tools: mcpTools, catalogRevision: 'sibling-rev',
           degradation: 'none', accountId: 'account-a',
