@@ -61,7 +61,7 @@ describe('DrawerSessionGroups presentation', () => {
     await act(async () => {
       tree = renderer.create(renderGroups(onOpenSession));
     });
-    const textNodes = tree.root.findAll(node => node.type === 'Text');
+    const textNodes = tree.root.findAll(node => String(node.type) === 'Text');
     const text = textNodes.flatMap(node => node.children.filter(child => typeof child === 'string'));
     expect(text.indexOf('置顶')).toBeLessThan(text.indexOf('最近'));
     expect(text).toContain('置顶任务');

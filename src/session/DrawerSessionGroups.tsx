@@ -134,7 +134,6 @@ export function DrawerSessionGroups({
           />
         </>
       ) : null}
-
     </>
   );
 }
