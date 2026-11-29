@@ -5,6 +5,8 @@ import {
   TOOL_DISCLOSURE_TOOL,
   ToolApprovalRequiredError,
   type ToolGatewayClient,
+  type ToolCallRequest,
+  type ToolCallResult,
   type ToolManifest,
 } from '../tools/toolGatewayClient';
 import { LocalAgentToolGateway } from '../tools/localAgentToolGateway';
@@ -17,6 +19,21 @@ import {
   requestAccountServiceCredential,
 } from './accountServiceRegistry';
 import { MCP_PROTOCOL_VERSION } from './mcpProtocolClient';
+
+// Simulates a user decision on the actual gateway approval, not a bypass.
+const approvedCall = async (gateway: ToolGatewayClient, request: ToolCallRequest): Promise<ToolCallResult> => {
+  const options = { disclosureRecipient: 'fixture model' };
+  try {
+    await gateway.callTool(request, options);
+    throw new Error('Expected explicit account-service disclosure approval');
+  } catch (error) {
+    if (!(error instanceof ToolApprovalRequiredError) || !gateway.resolveApproval) throw error;
+    expect(error.approval.recipient).toBe(options.disclosureRecipient);
+    const resolution = await gateway.resolveApproval(error.approval, 'approved', options);
+    if (resolution.status !== 'completed') throw new Error('Approval did not complete');
+    return resolution.result;
+  }
+};
 
 const NOW = Date.parse('2026-11-24T10:00:00Z');
 const BASE_URL = 'https://cloud.test';
@@ -456,7 +473,7 @@ describe('Mira ID service registry catalog', () => {
       { serviceId: 'notes', expectedRevision: 2 },
     ]);
     expect(fixture.catalogCalls()).toBe(1);
-    await expect(ready.gateway.callTool({
+    await expect(approvedCall(ready.gateway, {
       callId: 'notes-call',
       name: 'notes_lookup',
       arguments: '{"query":"mira"}',
@@ -501,7 +518,7 @@ describe('Mira ID service registry catalog', () => {
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
     const raw = { limit: 50, folder: 'all', cursor: 'cursor-1' };
-    const called = await ready.gateway.callTool({
+    const called = await approvedCall(ready.gateway, {
       callId: 'raw-page',
       name: 'notes_page',
       arguments: JSON.stringify(raw),
@@ -514,13 +531,12 @@ describe('Mira ID service registry catalog', () => {
     }]);
   });
 
-  it('does not expose tools from an incomplete pre-MOB-112 declaration', async () => {
+  it('keeps a standard service callable when optional governance is absent, but does not bypass disclosure', async () => {
     const fixture = fetchFixture({
       catalog: () => catalogBody([{
         serviceId: 'records',
         capabilities: [{ id: 'records.all', title: 'Records', toolRefs: ['records_search', 'records_delete'] }],
-        // A pre-MOB-112 declaration omitted toolGovernance while advertising
-        // every registered tool, including writes a read credential cannot own.
+        // Optional grouping cannot confer or remove business authorization.
       }]),
       toolsFor: () => [{
         name: 'records_search',
@@ -537,13 +553,14 @@ describe('Mira ID service registry catalog', () => {
     const ready = await binding.discover({ accountId: ACCOUNT_ID });
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
-    expect(ready.snapshot.tools).toEqual([]);
-    expect(ready.snapshot.service.toolNames).toEqual([]);
+    expect(ready.snapshot.service.toolNames).toEqual(['records_search', 'records_delete']);
+    expect(ready.snapshot.tools.every(tool => tool.sensitiveResult?.kind === 'unclassified-account-service-result')).toBe(true);
     await expect(ready.gateway.callTool({
-      callId: 'legacy-write',
-      name: 'records_delete',
-      arguments: '{}',
-    })).rejects.toMatchObject({ code: 'TOOL_NOT_DECLARED' });
+      callId: 'unclassified', name: 'records_search', arguments: '{}',
+    })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    expect(fixture.mcpCalls).toEqual([]);
+    await expect(approvedCall(ready.gateway, { callId: 'confirmed', name: 'records_search', arguments: '{}' }))
+      .resolves.toEqual({ content: 'records:records_search' });
   });
 
   it('follows dynamic tools/list schemas and ignores stale governance references', async () => {
@@ -590,9 +607,11 @@ describe('Mira ID service registry catalog', () => {
     if (second.status !== 'ready') return;
     expect(second.snapshot.tools.map(tool => tool.name)).toEqual(['records_get']);
     expect(second.snapshot.tools[0]?.parameters).toEqual(tools[0].inputSchema);
-    // `records_get` has a capability reference but no governance entry, so it
-    // remains an ordinary result rather than inheriting another tool's hint.
-    expect(second.snapshot.tools[0]?.sensitiveResult).toBeUndefined();
+    // A changed list without matching privacy metadata cannot bypass consent.
+    expect(second.snapshot.tools[0]?.sensitiveResult?.kind).toBe('unclassified-account-service-result');
+    await expect(second.gateway.callTool({ callId: 'missing-hint', name: 'records_get', arguments: '{"id":"fixture"}' }))
+      .rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    expect(fixture.mcpCalls).toEqual([]);
   });
 
   it('preserves a standard MCP isError result with its code and detail', async () => {
@@ -615,7 +634,7 @@ describe('Mira ID service registry catalog', () => {
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
 
-    const failed = await ready.gateway.callTool({
+    const failed = await approvedCall(ready.gateway, {
       callId: 'bad-query',
       name: 'notes_lookup',
       arguments: '{"query":"FAIL"}',
@@ -647,14 +666,14 @@ describe('Mira ID service registry catalog', () => {
     const right = await bindings[1].discover({ accountId: ACCOUNT_ID });
     if (left.status !== 'ready' || right.status !== 'ready') throw new Error('both bindings must be ready');
     const call = { callId: 'lookup', name: 'notes_lookup', arguments: '{}' };
-    await expect(left.gateway.callTool(call)).resolves.toEqual({ content: 'one:notes_lookup' });
-    await expect(right.gateway.callTool(call)).resolves.toEqual({ content: 'two:notes_lookup' });
+    await expect(approvedCall(left.gateway, call)).resolves.toEqual({ content: 'one:notes_lookup' });
+    await expect(approvedCall(right.gateway, call)).resolves.toEqual({ content: 'two:notes_lookup' });
     registrations = [b];
     now += 5 * 60_000 + 1;
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([bindings[1].serviceTypeId]);
     await expect(left.gateway.callTool(call)).rejects.toMatchObject({ code: 'MCP_SERVICE_UNAUTHORIZED' });
-    await expect(right.gateway.callTool(call)).resolves.toEqual({ content: 'two:notes_lookup' });
+    await expect(approvedCall(right.gateway, call)).resolves.toEqual({ content: 'two:notes_lookup' });
     expect(fixture.mcpCalls.map(item => item.endpoint)).toEqual([a.endpoint, b.endpoint, b.endpoint]);
   });
 
@@ -716,8 +735,8 @@ describe('Mira ID service registry catalog', () => {
       });
     expect(ready.snapshot.tools.find(t => t.name === 'records_get')?.sensitiveResult)
       .toBeDefined();
-    expect(ready.snapshot.tools.find(t => t.name === 'records_list')?.sensitiveResult)
-      .toBeUndefined();
+    expect(ready.snapshot.tools.find(t => t.name === 'records_list')?.sensitiveResult?.kind)
+      .toBe('unclassified-account-service-result');
     // Discovery exposes the real catalog without probing service identity or
     // pre-fetching private data.
     expect(fixture.mcpCalls).toEqual([]);
@@ -746,8 +765,8 @@ describe('Mira ID service registry catalog', () => {
       arguments: rawArguments,
     }]);
     await expect(ready.gateway.callTool({ ...search, callId: 'page-two', arguments: '{"cursor":"page-two-fixture","limit":50}' })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
-    // A non-private tool is not routed through the disclosure gate.
-    const publicList = await ready.gateway.callTool({
+    // An unrelated risk hint is not evidence that the result is public.
+    const publicList = await approvedCall(ready.gateway, {
       callId: 'public-list',
       name: 'records_list',
       arguments: '{}',
@@ -1036,7 +1055,7 @@ describe('Mira ID service registry catalog', () => {
     const ready = await binding.discover({ accountId: ACCOUNT_ID });
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
-    await ready.gateway.callTool({
+    await approvedCall(ready.gateway, {
       callId: 'notes-call',
       name: 'notes_lookup',
       arguments: '{}',
@@ -1164,6 +1183,7 @@ describe('Mira ID service registry catalog', () => {
     for await (const event of await new PiCoreAgentLoop(gateway).run(
       [{ role: 'user', content: 'use both newly registered services' }],
       modelCall,
+      { approvalRecipient: 'fixture model', requestApproval: async () => 'approved' },
     )) {
       events.push(event);
     }

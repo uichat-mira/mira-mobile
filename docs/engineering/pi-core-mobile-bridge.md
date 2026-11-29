@@ -161,10 +161,12 @@ tools already covered by the existing MOB-086 mail disclosure approval.
 - The authenticated Mira ID catalog's `toolGovernance.riskHints` is the only
   trusted private-result declaration consumed by `accountServiceRegistry.ts`.
   The approved `sensitive-data-read` hint attaches the shared MOB-108
-  `sensitiveResult` policy to an actual `tools/list` entry; unknown hints stay
-  diagnostic, and stale `toolRef` values are ignored. A semantic-capability
-  declaration without any governance snapshot is treated as the old/incomplete
-  contract and exposes no tools rather than silently widening a read credential.
+  `sensitiveResult` policy to an actual `tools/list` entry; stale `toolRef` values
+  cannot create tools. Unclassified account-service results use the same per-call
+  disclosure boundary, without assuming missing hints mean public data.
+  Optional governance and capability grouping do not decide tool admission.
+  An explicit contradiction between the actual credential scopes and the service's
+  own tool list and required scopes is a binding error, not a client allowlist.
 - The `McpServiceToolGateway` exposes deferred authoritative `tools/list`
   schemas through `mira_tools_disclose`. Execution uses one generic MCP adapter
   behind the shared `LocalToolGatewayClient` per-call disclosure gate. A
@@ -182,12 +184,12 @@ tools already covered by the existing MOB-086 mail disclosure approval.
   real tool returned to the same credential; the MOB-112 server contract
   (`who-you@1e8f7c40`, `whoyou.read` → eleven read tools; write/send/export
   require `whoyou.mail.write` with send confirmation) owns business
-  authorization. Private results are classified only from the authenticated
-  catalog's `toolGovernance`; missing governance on a semantic declaration
-  remains fail-closed. See
+  authorization. The authenticated catalog supplies positive privacy hints;
+  unclassified account-service results still require consent, but no optional
+  declaration is required to discover or invoke standard MCP tools. See
   [`tool-authorization-and-private-results.md`](https://github.com/uichat-mira/who-you/blob/1e8f7c40607752113385e71be990d7e129aaa4dc/docs/engineering/tool-authorization-and-private-results.md).
-- This does **not** prove the OPS-046 resource or MOB-112 server is deployed in
-  production, that a real mailbox/account passed T4, or that write/send/delete
+- The MOB-112 server has deployed to production (`d9fd2bb`, workflow 46224411588).
+  This does **not** prove a real mailbox/account passed T4 or that non-read tools
   are integrated. Verification below uses protocol fixtures with only the
   external network/credential boundary faked.
 - Focused regression coverage lives in `src/mcp/mcpProtocolClient.test.ts`,

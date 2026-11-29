@@ -245,7 +245,7 @@ describe('Trusted MCP service discovery contract', () => {
     ]);
     expect(snapshot.tools[1].parameters).toEqual(tools[1].inputSchema);
     expect(snapshot.tools[2].parameters).toEqual(tools[2].inputSchema);
-    expect(snapshot.tools[0].sensitiveResult).toBeUndefined();
+    expect(snapshot.tools[0].sensitiveResult?.kind).toBe('unclassified-account-service-result');
     expect(snapshot.tools[1].sensitiveResult).toEqual({
       serviceId: accountServiceIdentity({ appId: APP_ID, serviceId: SERVICE_ID, resource: MCP_URL }),
       toolName: 'member_search',
@@ -318,19 +318,29 @@ describe('Trusted MCP service discovery contract', () => {
     })).rejects.toMatchObject({ code: 'SERVICE_CREDENTIAL_SCOPE_MISMATCH' });
   });
 
-  it('does not expose tools when a semantic declaration omits governance', async () => {
+  it('does not remove authorized tools when optional governance is absent', async () => {
     for (const toolGovernance of [undefined, []]) {
-      const snapshot = await discover(fixtureFetch({ tools: toolsWithWrite }), {
-        catalogEntry: { toolGovernance },
-      });
-      expect(snapshot.tools).toEqual([]);
-      expect(snapshot.service.toolNames).toEqual([]);
+      const fetchImpl = fixtureFetch();
+      const snapshot = await discover(fetchImpl, { catalogEntry: { toolGovernance } });
+      expect(snapshot.service.toolNames).toEqual(tools.map(entry => entry.name));
+      expect(snapshot.tools.every(entry => entry.sensitiveResult?.kind === 'unclassified-account-service-result')).toBe(true);
       await expect(snapshot.executionGateway?.callTool({
-        callId: 'legacy-write',
-        name: 'member_send',
-        arguments: '{}',
-      })).rejects.toMatchObject({ code: 'TOOL_NOT_FOUND' });
+        callId: 'unknown', name: 'member_search', arguments: '{}',
+      })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
+      expect(fetchImpl.mock.calls.some(([, init]) =>
+        String(init?.body).includes('"method":"tools/call"'))).toBe(false);
     }
+  });
+
+  it('rejects a legacy service whose real list contradicts its explicit scope contract', async () => {
+    const resource = {
+      ...manifest,
+      capabilities: [...manifest.capabilities, capability('member-mail.send', 'send', ['member_send'])],
+    };
+    const fetchImpl = fixtureFetch({ resource, tools: toolsWithWrite });
+    await expect(discover(fetchImpl)).rejects.toMatchObject({ code: 'SERVICE_TOOL_SCOPE_CONTRADICTION' });
+    expect(fetchImpl.mock.calls.some(([, init]) =>
+      String(init?.body).includes('"method":"tools/call"'))).toBe(false);
   });
 
   it('forwards raw arguments and preserves the service result structure', async () => {
@@ -375,8 +385,8 @@ describe('Trusted MCP service discovery contract', () => {
     expect(body.params?.arguments).toEqual(raw);
   });
 
-  it('does not add a disclosure gate to an ordinary standard service', async () => {
-    const snapshot = await discover(fixtureFetch(), {
+  it('keeps an ordinary standard service available without optional metadata', async () => {
+    const snapshot = await discover(fixtureFetch({ resource: null }), {
       catalogEntry: { capabilities: undefined, toolGovernance: undefined },
     });
     expect(snapshot.tools.map((entry) => entry.name)).toEqual([
@@ -384,14 +394,19 @@ describe('Trusted MCP service discovery contract', () => {
       'member_search',
       'member_get',
     ]);
-    expect(snapshot.tools.every((entry) => !entry.sensitiveResult)).toBe(true);
-    const ordinary = await snapshot.executionGateway?.callTool({
-      callId: 'ordinary',
-      name: 'member_search',
-      arguments: '{"query":"mira"}',
-    });
-    expect(ordinary?.isError).toBeUndefined();
-    expect(ordinary?.content).toEqual(expect.any(String));
+    expect(snapshot.tools.every(entry => entry.sensitiveResult?.kind === 'unclassified-account-service-result')).toBe(true);
+    const request = { callId: 'ordinary', name: 'member_search', arguments: '{"query":"mira"}' };
+    const gateway = snapshot.executionGateway;
+    if (!gateway?.resolveApproval) throw new Error('missing disclosure executor');
+    const options = { disclosureRecipient: 'fixture model' };
+    try {
+      await gateway.callTool(request, options);
+      throw new Error('expected disclosure approval');
+    } catch (error) {
+      if (!(error instanceof ToolApprovalRequiredError)) throw error;
+      const approved = await gateway.resolveApproval(error.approval, 'approved', options);
+      expect(approved.status).toBe('completed');
+    }
   });
 
   it('omits a stale governance reference from a changed tools/list', async () => {

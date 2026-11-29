@@ -26,7 +26,7 @@ import {
   type McpResourceContent,
   type McpToolDescriptor,
 } from './mcpProtocolClient';
-import { projectMcpService } from './mcpServiceCapabilities';
+import { parseServiceCapabilitiesV1, projectMcpService } from './mcpServiceCapabilities';
 import {
   McpServiceBinding,
   type McpServiceDiscovery,
@@ -909,6 +909,7 @@ const createMcpExecutionGateway = (
 const readCapabilityResource = async (
   client: McpProtocolClient,
   serviceId: string,
+  serverName: string | null,
   signal?: AbortSignal,
 ): Promise<unknown> => {
   let resources;
@@ -921,9 +922,11 @@ const readCapabilityResource = async (
     }
     throw error;
   }
-  const uri = capabilityResourceUri(serviceId);
-  const descriptor = resources.find((entry) => entry.uri === uri);
+  const candidates = [capabilityResourceUri(serviceId),
+    ...(serverName ? [capabilityResourceUri(serverName)] : [])];
+  const descriptor = resources.find((entry) => candidates.includes(entry.uri));
   if (!descriptor) return undefined;
+  const uri = descriptor.uri;
   let contents: McpResourceContent[];
   try {
     contents = await client.readResource(uri, signal);
@@ -1013,59 +1016,53 @@ const findEntry = (
   entries.find((entry) => accountServiceIdentity(entry.definition) === serviceId);
 
 const SENSITIVE_DATA_READ_HINT = 'sensitive-data-read';
+const UNCLASSIFIED_RESULT = 'unclassified-account-service-result';
 
 /**
- * Resolves the trusted directory declaration against this credential's real
- * `tools/list`.
- *
- * A service that opts into semantic capability metadata must also publish the
- * matching per-tool governance snapshot. Keeping that declaration together is
- * what distinguishes the current server-owned contract from a pre-MOB-112
- * declaration that advertised every registered tool while a read-only
- * credential could still invoke some writes. The incomplete declaration
- * exposes no tools instead of silently widening an old credential.
- *
- * Governance entries for tools that are not in the real `tools/list`, or that
- * are not referenced by the capability declaration that owns their scope, are
- * stale and ignored. Unknown risk hints remain diagnostic; only the approved
- * `sensitive-data-read` hint changes the local disclosure gate.
+ * An authenticated account service can return private data even when it omits
+ * optional governance metadata. Absence of a risk hint is not a public-data
+ * declaration. Use the existing per-call disclosure boundary for unclassified
+ * results; never use these hints to admit or deny tools.
  */
-const resolveToolAdmission = (
+const accountResultPolicy = (
   definition: AccountServiceDefinition,
-  toolDescriptors: readonly McpToolDescriptor[],
-): {
-  permittedToolNames: readonly string[];
-  sensitiveResultFor?: (name: string) => string | undefined;
-} => {
-  const realNames = toolDescriptors.map((tool) => tool.name);
-  const capabilities = definition.capabilities ?? [];
-  const governance = definition.toolGovernance ?? [];
-  if (capabilities.length === 0) {
-    // A governance snapshot without a capability declaration has no scope
-    // owner. A lone semantic declaration is equally incomplete; in both cases
-    // an ordinary standard service stays available only without either.
-    return { permittedToolNames: governance.length === 0 ? realNames : [] };
+): ((name: string) => string) => {
+  const sensitive = new Set((definition.toolGovernance ?? [])
+    .filter(entry => entry.riskHints.includes(SENSITIVE_DATA_READ_HINT))
+    .map(entry => entry.toolRef));
+  return name => sensitive.has(name) ? SENSITIVE_DATA_READ_HINT : UNCLASSIFIED_RESULT;
+};
+
+/**
+ * A service that explicitly reports a required scope missing from the actual
+ * credential while listing that same tool has contradicted its own contract.
+ * Reject that inconsistent binding, rather than deriving another allowlist.
+ * Missing/unknown optional resources do not prevent standard MCP discovery.
+ */
+const assertConsistentServiceScopes = (
+  resource: unknown,
+  serverName: string | null,
+  serviceId: string,
+  descriptors: readonly McpToolDescriptor[],
+  grantedScopes: readonly string[],
+): void => {
+  let parsed;
+  try {
+    parsed = parseServiceCapabilitiesV1(resource);
+  } catch {
+    return;
   }
-  if (governance.length === 0) return { permittedToolNames: [] };
-  const real = new Set(realNames);
-  const capabilityTools = new Set(capabilities.flatMap((entry) => entry.toolRefs));
-  const sensitive = new Set<string>();
-  for (const entry of governance) {
-    if (real.has(entry.toolRef) &&
-        capabilityTools.has(entry.toolRef) &&
-        entry.riskHints.includes(SENSITIVE_DATA_READ_HINT)) {
-      sensitive.add(entry.toolRef);
-    }
+  if (parsed.service.id !== serviceId && parsed.service.id !== serverName) return;
+  if (serverName && parsed.service.mcp.serverName !== serverName) return;
+  const listed = new Set(descriptors.map(tool => tool.name));
+  const granted = new Set(grantedScopes);
+  if (parsed.capabilities.some(cap =>
+    cap.tools.some(name => listed.has(name)) &&
+    !cap.requiredScopes.every(scope => granted.has(scope)))) {
+    throw new McpProtocolError('invalid_response',
+      'The service tool list contradicts its declared credential scopes',
+      'SERVICE_TOOL_SCOPE_CONTRADICTION');
   }
-  return {
-    permittedToolNames: realNames,
-    ...(sensitive.size > 0
-      ? {
-          sensitiveResultFor: (name: string) =>
-            sensitive.has(name) ? SENSITIVE_DATA_READ_HINT : undefined,
-        }
-      : {}),
-  };
 };
 
 /**
@@ -1207,6 +1204,7 @@ const connectAccountMcpService = async (
         current.definition.protocol.version !== entry.definition.protocol.version ||
         current.definition.protocol.endpoint !== entry.definition.protocol.endpoint ||
         current.manifestRevision !== entry.manifestRevision ||
+        JSON.stringify(current.definition.toolGovernance) !== JSON.stringify(entry.definition.toolGovernance) ||
         current.definition.resource !== entry.definition.resource ||
         current.definition.scopes.length !== entry.definition.scopes.length ||
         !current.definition.scopes.every(scope => entry.definition.scopes.includes(scope))) {
@@ -1227,10 +1225,11 @@ export const discoverAccountMcpService = async (
   const { client, entry, credential, serverInfo, toolDescriptors, expiresAt, revision, accountId, assertCurrent } =
     await connectAccountMcpService(input, deps);
   const capabilityResource = serverInfo.resources
-    ? await readCapabilityResource(client, entry.definition.serviceId, input.signal)
+    ? await readCapabilityResource(client, entry.definition.serviceId, serverInfo.serverName, input.signal)
     : undefined;
   const serviceIdentity = accountServiceIdentity(entry.definition);
-  const toolAdmission = resolveToolAdmission(entry.definition, toolDescriptors);
+  assertConsistentServiceScopes(capabilityResource, serverInfo.serverName,
+    entry.definition.serviceId, toolDescriptors, credential.claims.scopes);
   const projection = projectMcpService({
     serviceId: entry.definition.serviceId,
     sensitiveServiceId: serviceIdentity,
@@ -1241,10 +1240,8 @@ export const discoverAccountMcpService = async (
     grantedScopes: credential.claims.scopes,
     requiredScopes: entry.definition.scopes,
     permittedAccess: ['read', 'write', 'send', 'destructive'],
-    permittedToolNames: toolAdmission.permittedToolNames,
-    ...(toolAdmission.sensitiveResultFor
-      ? { sensitiveResultFor: toolAdmission.sensitiveResultFor }
-      : {}),
+    permittedToolNames: toolDescriptors.map(tool => tool.name),
+    sensitiveResultFor: accountResultPolicy(entry.definition),
     serverInfo,
   });
   const executionGateway = createMcpExecutionGateway(
