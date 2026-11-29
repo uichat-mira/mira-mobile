@@ -74,6 +74,14 @@ received text is delivered before transport errors; failed streams retain the
 existing rule against persisting a partial assistant reply as normal history.
 Only explicit stop is eligible for successful-turn Memory consolidation.
 
+MOB-115 catalog refresh validates ownership, sensitive-result policies and
+disclosure availability before atomically replacing manifests, service
+descriptors, revision and derived service context. Pi's next round uses the
+same committed snapshot for tool declarations and its model-facing service
+context (never an accumulated historical system message). Late disclosure
+from a replaced snapshot is rejected. Result privacy identity comes from
+the executing round, not a replacement catalog. Gateway authority and
+existing approval policy remain unchanged.
 
 ## Execution strength
 

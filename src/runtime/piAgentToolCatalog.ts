@@ -57,43 +57,46 @@ export const discoverPiToolCatalog = async (
     notices = [{ type: 'notice', code: 'tool-channel-unavailable' }];
   }
   if (discoverySignal?.aborted) throw abortError();
-  if (services.length > 0) {
-    validateToolServiceCatalog(services, manifests);
-  }
-  const buildRuntimeManifests = (
+  // Derive and validate the entire candidate before replacing the run snapshot.
+  const buildSnapshot = (
     items: readonly ToolManifest[],
-  ): readonly ToolManifest[] => {
-    const base = items.filter(item => item.name !== TOOL_DISCLOSURE_TOOL);
-    if (services.length === 0) return base;
-    const visible = new Set(base.map(item => item.name));
-    const hasDeferred = services.some(service =>
-      service.toolNames.some(name => !visible.has(name)));
-    if (!gateway.discloseTools) {
-      if (hasDeferred) {
-        throw new ToolGatewayError(
-          'TOOL_DISCLOSURE_UNSUPPORTED',
-          'The tool service declares schemas but the gateway cannot disclose them',
-        );
-      }
-      return base;
+    nextServices: readonly ToolServiceDescriptor[],
+    revision?: string,
+  ) => {
+    if (items.some(item => item.name === TOOL_DISCLOSURE_TOOL)) {
+      throw new ToolGatewayError(
+        'TOOL_NAME_COLLISION',
+        'A service tool collides with the Mobile disclosure entry',
+      );
     }
-    if (!hasDeferred) return base;
-    return [...base, toolDisclosureManifest(services)];
+    if (nextServices.length > 0) {
+      validateToolServiceCatalog(nextServices, items);
+    }
+    validateSensitiveResultPolicies(items, nextServices);
+    const visible = new Set(items.map(item => item.name));
+    const hasDeferred = nextServices.some(service =>
+      service.toolNames.some(name => !visible.has(name)));
+    if (hasDeferred && !gateway.discloseTools) {
+      throw new ToolGatewayError(
+        'TOOL_DISCLOSURE_UNSUPPORTED',
+        'The tool service declares schemas but the gateway cannot disclose them',
+      );
+    }
+    return {
+      manifests: hasDeferred ? [...items, toolDisclosureManifest(nextServices)] : items,
+      services: nextServices,
+      catalogRevision: revision,
+      serviceContext: nextServices.length > 0 ? toolServiceContext(nextServices) : null,
+    };
   };
 
-  if (manifests.some(item => item.name === TOOL_DISCLOSURE_TOOL)) {
-    throw new ToolGatewayError(
-      'TOOL_NAME_COLLISION',
-      'A service tool collides with the Mobile disclosure entry',
-    );
-  }
-  manifests = buildRuntimeManifests(manifests);
-  validateSensitiveResultPolicies(manifests, services);
-  const serviceContext = services.length > 0 ? toolServiceContext(services) : null;
+  let snapshot = buildSnapshot(manifests, services, catalogRevision);
   const executeDisclosure = async (
     params: unknown,
     signal?: AbortSignal,
   ): Promise<ToolCallResult> => {
+    const atDisclosure = snapshot;
+    const { manifests: current, services: currentServices, catalogRevision: revision } = atDisclosure;
     const disclose = gateway.discloseTools;
     if (!disclose) {
       throw new ToolGatewayError(
@@ -102,7 +105,7 @@ export const discoverPiToolCatalog = async (
       );
     }
     const args = parseToolDisclosureArguments(params);
-    const target = resolveToolDisclosureTarget(services, args);
+    const target = resolveToolDisclosureTarget(currentServices, args);
     // Schema visibility is a model decision over the trusted catalog.
     // Disclosure never grants execution authority or approves a call;
     // the gateway revalidates and the service approval still applies.
@@ -110,21 +113,24 @@ export const discoverPiToolCatalog = async (
       serviceId: target.serviceId,
       ...(target.capabilityId ? { capabilityId: target.capabilityId } : {}),
       toolNames: target.toolNames,
-      ...(catalogRevision !== undefined ? { catalogRevision } : {}),
+      ...(revision !== undefined ? { catalogRevision: revision } : {}),
     }, { signal });
     if (signal?.aborted) throw abortError();
-    if (catalogRevision !== undefined &&
+    if (snapshot !== atDisclosure) {
+      throw new ToolGatewayError('TOOL_DISCLOSURE_STALE', 'The trusted tool catalog changed during schema disclosure');
+    }
+    if (revision !== undefined &&
         disclosure.catalogRevision !== undefined &&
-        disclosure.catalogRevision !== catalogRevision) {
+        disclosure.catalogRevision !== revision) {
       throw new ToolGatewayError(
         'TOOL_DISCLOSURE_STALE',
         'The trusted tool catalog changed during schema disclosure',
       );
     }
-    validateSensitiveResultPolicies(disclosure.tools, services);
+    validateSensitiveResultPolicies(disclosure.tools, currentServices);
     const merged = mergeDisclosedTools({
-      current: manifests.filter(item => item.name !== TOOL_DISCLOSURE_TOOL),
-      services,
+      current: current.filter(item => item.name !== TOOL_DISCLOSURE_TOOL),
+      services: currentServices,
       target,
       incoming: disclosure.tools,
     });
@@ -135,7 +141,7 @@ export const discoverPiToolCatalog = async (
           '披露只改变本 run 可见的 Schema，实际调用仍检查授权与审批。'
         : '所需工具定义已在本次运行中可用；披露不改变授权与审批。',
       refreshedTools: merged,
-      refreshedServices: services,
+      refreshedServices: currentServices,
       ...(disclosure.catalogRevision !== undefined
         ? { refreshedCatalogRevision: disclosure.catalogRevision }
         : {}),
@@ -144,34 +150,20 @@ export const discoverPiToolCatalog = async (
 
   const applyRefresh = (result: ToolCallResult): void => {
     if (result.refreshedTools) {
-      if (result.refreshedTools.some(item => item.name === TOOL_DISCLOSURE_TOOL)) {
-        throw new ToolGatewayError(
-          'TOOL_NAME_COLLISION',
-          'A service tool collides with the Mobile disclosure entry',
-        );
-      }
-      const refreshedTools = result.refreshedTools.filter(
-        item => item.name !== TOOL_DISCLOSURE_TOOL,
+      // Only trusted gateway metadata, never arbitrary result content, can
+      // replace the current catalog. Failure leaves every field unchanged.
+      snapshot = buildSnapshot(
+        result.refreshedTools,
+        result.refreshedServices ?? snapshot.services,
+        result.refreshedCatalogRevision ?? snapshot.catalogRevision,
       );
-      const nextServices = result.refreshedServices ?? services;
-      if (nextServices.length > 0) {
-        validateToolServiceCatalog(nextServices, refreshedTools);
-      }
-      services = nextServices;
-      if (result.refreshedCatalogRevision !== undefined) {
-        catalogRevision = result.refreshedCatalogRevision;
-      }
-      validateSensitiveResultPolicies(refreshedTools, nextServices);
-      // A trusted gateway result may add schemas only through this internal
-      // field. Plain ToolCallResult.content never changes the tool set.
-      manifests = buildRuntimeManifests(refreshedTools);
     }
   };
   return {
-    get manifests() { return manifests; },
+    get manifests() { return snapshot.manifests; },
     hostCandidates,
     notices,
-    serviceContext,
+    get serviceContext() { return snapshot.serviceContext; },
     executeDisclosure,
     applyRefresh,
   };
