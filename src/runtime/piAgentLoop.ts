@@ -1134,6 +1134,13 @@ export class PiCoreAgentLoop {
       const disclosureFor = (toolName: string) =>
         manifests.find(item => item.name === toolName)?.sensitiveResult ?? null;
 
+      // Pi emits tool_execution_start before beforeToolCall and calls finishTurn
+      // only after the entire sequential batch. A terminal run must not dispatch
+      // a sibling tool or present that skipped tool as running.
+      const runStopped = (): boolean =>
+        cancelled || approvalRejected || approvalExpired || timedOut ||
+        limitReached || fatalError !== null || hostSelectionReply !== null;
+
       const handleEvent = (event: AgentEvent): void => {
         if (event.type === 'message_update') {
           const update: AssistantMessageEvent = event.assistantMessageEvent;
@@ -1150,6 +1157,7 @@ export class PiCoreAgentLoop {
           return;
         }
         if (event.type === 'tool_execution_start') {
+          if (runStopped()) return;
           queue.push({
             type: 'tool-running',
             callId: event.toolCallId,
@@ -1258,8 +1266,14 @@ export class PiCoreAgentLoop {
             context: { ...context, tools: buildAgentTools(manifests) },
           }),
           beforeToolCall: async ({ assistantMessage, toolCall }) => {
-            if (isUncertainToolExecution(originalError)) {
-              return { block: true, terminate: true, reason: 'Execution result unknown' };
+            if (runStopped()) {
+              return {
+                block: true,
+                terminate: true,
+                reason: isUncertainToolExecution(originalError)
+                  ? 'Execution result unknown'
+                  : 'Run has stopped; remaining tool calls were not executed',
+              };
             }
             try {
               const allCalls = assistantMessage.content.filter(
@@ -1304,8 +1318,7 @@ export class PiCoreAgentLoop {
             return undefined;
           },
           finishTurn: (turn) => {
-            if (approvalRejected || approvalExpired || fatalError ||
-                timedOut || limitReached || hostSelectionReply) {
+            if (runStopped()) {
               return { action: 'end' };
             }
             if (
