@@ -14,7 +14,11 @@ import {
   LocalToolGatewayClient,
   type LocalToolDefinition,
 } from '../tools/localToolGatewayClient';
-import type { ToolGatewayClient, ToolManifest } from '../tools/toolGatewayClient';
+import type {
+  ToolCallResult,
+  ToolGatewayClient,
+  ToolManifest,
+} from '../tools/toolGatewayClient';
 import {
   McpProtocolClient,
   McpProtocolError,
@@ -769,11 +773,8 @@ const capabilityResourceUri = (serviceId: string): string =>
   `mira://service/${serviceId}/capabilities`;
 
 /**
- * Preserves the service's own MCP result semantics. A simple text-only result
- * stays readable text; any structured content or non-text block is returned as
- * JSON so pagination cursors, coverage, resource payloads and other server
- * fields survive unchanged. The only local bound is an explicit size limit that
- * says the result was truncated instead of looking complete.
+ * The only local bound on a service result. It is an explicit truncation marker
+ * rather than a silently shortened complete-looking payload.
  */
 const boundToolResult = (value: string): string => {
   if (value.length <= MAX_TEXT_RESULT_BYTES) return value;
@@ -784,7 +785,17 @@ const boundToolResult = (value: string): string => {
   });
 };
 
-const toolResultContent = (result: unknown): string => {
+/**
+ * Converts one standard MCP tools/call result into the Mobile gateway result.
+ *
+ * A successful text-only result stays readable text; any structured content or
+ * non-text block is returned as JSON so pagination cursors, coverage, resource
+ * payloads and other server fields survive unchanged. A failed result keeps the
+ * complete standard result (including `isError: true`, content and any
+ * structured error code/detail) so the model can correct the call instead of
+ * receiving a generic exception.
+ */
+export const mcpToolCallResult = (result: unknown): ToolCallResult => {
   if (!isRecord(result)) {
     throw new McpProtocolError(
       'invalid_response',
@@ -793,24 +804,25 @@ const toolResultContent = (result: unknown): string => {
     );
   }
   if (result.isError === true) {
-    throw new McpProtocolError(
-      'rejected',
-      'The service rejected the tool call',
-      'SERVICE_TOOL_REJECTED',
-    );
+    return {
+      content: boundToolResult(JSON.stringify(result)),
+      isError: true,
+    };
   }
   const content = Array.isArray(result.content) ? result.content : [];
   const textOnly = content.every((block) =>
     isRecord(block) && block.type === 'text' && typeof block.text === 'string');
   if (textOnly && result.structuredContent === undefined) {
-    return boundToolResult(content.map((block) => (block as { text: string }).text).join(''));
+    return { content: boundToolResult(content.map((block) => (block as { text: string }).text).join('')) };
   }
-  return boundToolResult(JSON.stringify({
-    content,
-    ...(result.structuredContent !== undefined
-      ? { structuredContent: result.structuredContent }
-      : {}),
-  }));
+  return {
+    content: boundToolResult(JSON.stringify({
+      content,
+      ...(result.structuredContent !== undefined
+        ? { structuredContent: result.structuredContent }
+        : {}),
+    })),
+  };
 };
 
 /**
@@ -840,7 +852,7 @@ const createMcpExecutionGateway = (
       await assertCurrent();
       const result = await client.callTool(manifest.name, args, context.signal);
       await assertCurrent();
-      return { content: toolResultContent(result) };
+      return mcpToolCallResult(result);
     },
   }));
   return new LocalToolGatewayClient(definitions);

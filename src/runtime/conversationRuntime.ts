@@ -21,6 +21,8 @@ export type RuntimeEvent =
       content: string;
       truncated?: boolean;
       failed?: boolean;
+      /** Stable diagnostic code for a failed tool result. */
+      errorCode?: string;
       /**
        * Trusted service/canonical-tool identity for a private result. Consumers
        * must use this marker instead of recognizing business tool names.
@@ -44,7 +46,7 @@ export type RuntimeEvent =
     }
   | {
       type: 'run-paused';
-      reason: 'app-suspended' | 'timeout' | 'cancelled' | 'approval-rejected' | 'budget-exhausted';
+      reason: 'app-suspended' | 'timeout' | 'cancelled' | 'approval-rejected' | 'approval-expired' | 'budget-exhausted';
     }
   /**
    * Non-error, user-visible signal that does not stop the turn. Emitted, for

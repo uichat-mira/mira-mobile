@@ -40,6 +40,7 @@ export type ConversationStreamPauseReason =
   | 'timeout'
   | 'cancelled'
   | 'approval-rejected'
+  | 'approval-expired'
   | 'budget-exhausted';
 
 export type ConversationStreamErrorKind =
@@ -218,9 +219,11 @@ export class ConversationOrchestrator {
                 event.callId,
                 event.name,
                 event.failed ? 'failed' : event.truncated ? 'truncated' : 'completed',
-                event.truncated
-                  ? `结果超过上下文限制，已截断后继续：${event.content}`
-                  : event.content,
+                event.failed && event.errorCode
+                  ? `错误码：${event.errorCode}\n${event.content}`
+                  : event.truncated
+                    ? `结果超过上下文限制，已截断后继续：${event.content}`
+                    : event.content,
               );
               sink.emit({ type: 'phase', phase: 'continuing' });
               break;

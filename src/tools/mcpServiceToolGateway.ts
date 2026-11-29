@@ -75,7 +75,23 @@ const parseArguments = (value: string): Record<string, unknown> => {
   return parsed as Record<string, unknown>;
 };
 
-const asGatewayError = (error: unknown): never => {
+const asGatewayError = (error: unknown, executionStarted = false): never => {
+  // After a potentially dispatched execution, a lost or malformed response
+  // does not establish that the action never happened. Tool annotations are
+  // advisory, not proof of replay safety.
+  if (executionStarted &&
+      ((error instanceof McpProtocolError &&
+        error.code !== 'MCP_FETCH_UNAVAILABLE' &&
+        (error.kind === 'network' || error.kind === 'unavailable' ||
+         error.kind === 'invalid_response')) ||
+       (error instanceof ToolGatewayError &&
+        error.code === 'DESKTOP_MCP_RESULT_INVALID'))) {
+    throw new ToolGatewayError(
+      'TOOL_EXECUTION_UNCERTAIN',
+      'The service may have executed this call, but its result could not be confirmed. Check its actual state before retrying.',
+      false,
+    );
+  }
   if (error instanceof ToolGatewayError) throw error;
   if (error instanceof ToolApprovalRequiredError) throw error;
   if (error instanceof McpProtocolError) {
@@ -85,13 +101,17 @@ const asGatewayError = (error: unknown): never => {
     if (error.kind === 'unauthorized') {
       throw new ToolGatewayError(
         'MCP_SERVICE_UNAUTHORIZED',
-        'The MCP service no longer accepts this run credential',
+        error.code
+          ? `${error.message} (${error.code})`
+          : error.message,
       );
     }
     if (error.kind === 'unavailable' || error.kind === 'network') {
       throw new ToolGatewayError(
         'MCP_SERVICE_UNAVAILABLE',
-        'The MCP service is temporarily unavailable',
+        error.code
+          ? `${error.message} (${error.code})`
+          : error.message,
         true,
       );
     }
@@ -99,7 +119,7 @@ const asGatewayError = (error: unknown): never => {
       error.code && error.code !== 'MCP_RPC_ERROR'
         ? error.code
         : 'MCP_SERVICE_REJECTED',
-      'The MCP service rejected the tool call',
+      error.message,
     );
   }
   throw error;
@@ -293,7 +313,7 @@ export class McpServiceToolGateway implements ToolGatewayClient {
             name: this.aliasFor(canonical),
           });
         }
-        throw error;
+        return asGatewayError(error, true);
       }
     } catch (error) {
       return asGatewayError(error);
@@ -323,13 +343,17 @@ export class McpServiceToolGateway implements ToolGatewayClient {
           'This approval does not belong to the MCP service binding',
         );
       }
-      const result = await this.resolveToolApproval(
-        { ...approval, name: canonical },
-        decision,
-        options,
-      );
-      await this.assertCurrent();
-      return result;
+      try {
+        const result = await this.resolveToolApproval(
+          { ...approval, name: canonical },
+          decision,
+          options,
+        );
+        await this.assertCurrent();
+        return result;
+      } catch (error) {
+        return asGatewayError(error, decision === 'approved');
+      }
     } catch (error) {
       return asGatewayError(error);
     }

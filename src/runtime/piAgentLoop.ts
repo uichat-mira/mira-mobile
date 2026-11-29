@@ -20,6 +20,7 @@ import type {
   Usage,
 } from '@earendil-works/pi-ai';
 import type { OpenAiMessage, OpenAiTool } from '../provider/openAiStandardClient';
+import { RemoteHostError } from '../api/remoteHttp';
 import type { RuntimeEvent } from './conversationRuntime';
 import {
   ToolApprovalRequiredError,
@@ -33,7 +34,7 @@ import {
   type ToolDiscoveryHostCandidate,
   type ToolServiceDescriptor,
 } from '../tools/toolGatewayClient';
-import { limitToolResult, validateToolCall } from '../tools/toolPolicy';
+import { limitToolResult, ToolPolicyError, validateToolCall } from '../tools/toolPolicy';
 import {
   mergeDisclosedTools,
   parseToolDisclosureArguments,
@@ -213,6 +214,48 @@ class RuntimeEventQueue implements AsyncIterable<RuntimeEvent> {
 const isDegradableToolChannelError = (error: unknown): boolean =>
   error instanceof ToolGatewayError &&
   error.code === 'TOOL_CHANNEL_UNAVAILABLE';
+
+/**
+ * A real manual approval may legitimately take minutes. Waiting for a human is
+ * separate from the run's execution budget, but it is still bounded so a lost
+ * UI decision cannot keep a run alive forever. This matches the existing
+ * one-shot local disclosure validity; it is a safety bound, not a second
+ * configurable Agent budget.
+ */
+export const TOOL_APPROVAL_WAIT_TIMEOUT_MS = 5 * 60_000;
+
+/**
+ * Failures that make the whole run unsafe or undecidable. Every other
+ * ToolGatewayError is a completed (or safely refused) tool call failure that
+ * must reach the model as a failed tool result.
+ */
+const FATAL_TOOL_GATEWAY_CODES = new Set([
+  'TOOL_APPROVAL_UNCERTAIN',
+  'TOOL_EXECUTION_UNCERTAIN',
+  'TOOL_CHANNEL_UNAVAILABLE',
+  'TOOL_DISCLOSURE_DENIED',
+  'TOOL_DISCLOSURE_POLICY_INVALID',
+  'TOOL_DISCLOSURE_POLICY_MISSING',
+  'TOOL_DISCLOSURE_UNSUPPORTED',
+  'TOOL_NAME_COLLISION',
+  'TOOL_APPROVAL_UNSUPPORTED',
+  'TOOL_STREAM_INCOMPLETE',
+]);
+
+const isUncertainToolExecution = (error: unknown): boolean =>
+  error instanceof ToolGatewayError &&
+  (error.code === 'TOOL_APPROVAL_UNCERTAIN' ||
+   error.code === 'TOOL_EXECUTION_UNCERTAIN');
+
+const isRecoverableToolCallError = (
+  error: unknown,
+): error is ToolGatewayError | RemoteHostError =>
+  !isUncertainToolExecution(error) && (
+  error instanceof RecoverableToolCallError ||
+  (error instanceof ToolGatewayError &&
+    !FATAL_TOOL_GATEWAY_CODES.has(error.code)) ||
+  (error instanceof RemoteHostError &&
+    !FATAL_TOOL_GATEWAY_CODES.has(error.code)));
 
 // Some Host tools dispatch by operation and declare root oneOf object variants.
 // The Local Provider Chat Completions function contract requires an object root;
@@ -632,7 +675,7 @@ export class PiCoreAgentLoop {
       (strength.maxDurationMinutes === null
         ? undefined
         : strength.maxDurationMinutes * 60_000);
-    const deadline = timeoutMs === undefined
+    let deadline = timeoutMs === undefined
       ? Number.POSITIVE_INFINITY
       : Date.now() + timeoutMs;
     const shouldPause = options.shouldPause ?? (() => false);
@@ -689,7 +732,6 @@ export class PiCoreAgentLoop {
 
       for (const notice of notices) yield notice;
 
-      let timedOut = false;
       let cancelled = false;
       let approvalRejected = false;
       let fatalError: string | null = null;
@@ -715,12 +757,50 @@ export class PiCoreAgentLoop {
         abortRun();
       };
       externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
-      const timeout = Number.isFinite(deadline)
-        ? setTimeout(() => {
+      let timedOut = false;
+      let approvalExpired = false;
+      let approvalWaitStartedAt: number | null = null;
+      let timeout: ReturnType<typeof setTimeout> | null = null;
+      let approvalTimer: ReturnType<typeof setTimeout> | null = null;
+      const armExecutionDeadline = () => {
+        if (timeout !== null) {
+          clearTimeout(timeout);
+          timeout = null;
+        }
+        if (Number.isFinite(deadline)) {
+          timeout = setTimeout(() => {
             timedOut = true;
             abortRun();
-          }, Math.max(0, deadline - Date.now()))
-        : null;
+          }, Math.max(0, deadline - Date.now()));
+        }
+      };
+      const beginApprovalWait = () => {
+        if (approvalWaitStartedAt !== null) return;
+        approvalWaitStartedAt = Date.now();
+        // Human wait must not consume the execution budget or be charged as
+        // tool/model time. The separate approval timer still bounds it.
+        if (timeout !== null) {
+          clearTimeout(timeout);
+          timeout = null;
+        }
+        approvalTimer = setTimeout(() => {
+          approvalExpired = true;
+          abortRun();
+        }, TOOL_APPROVAL_WAIT_TIMEOUT_MS);
+      };
+      const endApprovalWait = () => {
+        if (approvalWaitStartedAt === null) return;
+        if (approvalTimer !== null) {
+          clearTimeout(approvalTimer);
+          approvalTimer = null;
+        }
+        if (Number.isFinite(deadline)) {
+          deadline += Date.now() - approvalWaitStartedAt;
+        }
+        approvalWaitStartedAt = null;
+        armExecutionDeadline();
+      };
+      armExecutionDeadline();
 
       const requestGatewayTool = async (
         manifest: ToolManifest,
@@ -767,7 +847,6 @@ export class PiCoreAgentLoop {
                 'TOOL_DISCLOSURE_APPROVAL_MISMATCH',
                 'Protected tool result withheld: disclosure approval does not match the current call and recipient',
               );
-              recoverableFailures.set(request.callId, mismatch);
               throw mismatch;
             }
             const boundApproval = disclosureRecipient
@@ -784,6 +863,7 @@ export class PiCoreAgentLoop {
               ...(boundApproval.scope ? { scope: boundApproval.scope } : {}),
             });
             let decision: ToolApprovalDecision;
+            beginApprovalWait();
             try {
               decision = await new Promise<ToolApprovalDecision>((resolve, reject) => {
                 if (signal?.aborted) {
@@ -806,7 +886,19 @@ export class PiCoreAgentLoop {
             } catch (approvalError) {
               if (!signal?.aborted) recordError(approvalError);
               throw approvalError;
+            } finally {
+              endApprovalWait();
             }
+            // The user has decided. Record the decision before dispatch so a
+            // later execution error is reported as a failed tool result rather
+            // than leaving the UI waiting for an approval that already ended.
+            queue.push({
+              type: 'approval-resolved',
+              invocationId: approval.invocationId,
+              callId: approval.callId,
+              name: approval.name,
+              decision,
+            });
             let resolution;
             try {
               resolution = await gateway.resolveApproval(
@@ -815,33 +907,27 @@ export class PiCoreAgentLoop {
                 callOptions,
               );
             } catch (resolveError) {
+              // A user rejection is already the authoritative decision even if
+              // the Host cannot confirm the cancellation. Never convert it into
+              // a model-retryable tool failure.
+              if (decision === 'rejected') {
+                approvalRejected = true;
+                throw new PiApprovalRejectedError();
+              }
               // The Host may already have executed the approved side effect.
               // Never misclassify this uncertainty as a harmless cancellation
               // or encourage the caller to retry automatically.
-              if (resolveError instanceof ToolGatewayError &&
-                resolveError.code === 'TOOL_APPROVAL_UNCERTAIN') {
+              if (isUncertainToolExecution(resolveError)) {
                 recordError(resolveError);
               }
               throw resolveError;
             }
-            queue.push({
-              type: 'approval-resolved',
-              invocationId: approval.invocationId,
-              callId: approval.callId,
-              name: approval.name,
-              decision,
-            });
             if (decision === 'rejected' || resolution.status === 'rejected') {
               approvalRejected = true;
               throw new PiApprovalRejectedError();
             }
             return resolution.result;
           }
-          if (error instanceof RecoverableToolCallError) {
-            recoverableFailures.set(request.callId, error);
-            throw error;
-          }
-          recordError(error);
           throw error;
         }
       };
@@ -850,57 +936,52 @@ export class PiCoreAgentLoop {
         params: unknown,
         signal?: AbortSignal,
       ): Promise<ToolCallResult> => {
-        try {
-          const disclose = gateway.discloseTools;
-          if (!disclose) {
-            throw new ToolGatewayError(
-              'TOOL_DISCLOSURE_UNSUPPORTED',
-              'The active tool gateway does not support schema disclosure',
-            );
-          }
-          const args = parseToolDisclosureArguments(params);
-          const target = resolveToolDisclosureTarget(services, args);
-          // Schema visibility is a model decision over the trusted catalog.
-          // Disclosure never grants execution authority or approves a call;
-          // the gateway revalidates and the service approval still applies.
-          const disclosure = await disclose.call(gateway, {
-            serviceId: target.serviceId,
-            ...(target.capabilityId ? { capabilityId: target.capabilityId } : {}),
-            toolNames: target.toolNames,
-            ...(catalogRevision !== undefined ? { catalogRevision } : {}),
-          }, { signal });
-          if (signal?.aborted) throw abortError();
-          if (catalogRevision !== undefined &&
-              disclosure.catalogRevision !== undefined &&
-              disclosure.catalogRevision !== catalogRevision) {
-            throw new ToolGatewayError(
-              'TOOL_DISCLOSURE_STALE',
-              'The trusted tool catalog changed during schema disclosure',
-            );
-          }
-          validateSensitiveResultPolicies(disclosure.tools, services);
-          const merged = mergeDisclosedTools({
-            current: manifests.filter(item => item.name !== TOOL_DISCLOSURE_TOOL),
-            services,
-            target,
-            incoming: disclosure.tools,
-          });
-          return {
-            content: disclosure.tools.length > 0
-              ? `已披露 ${disclosure.tools.length} 个工具定义：` +
-                `${disclosure.tools.map(tool => tool.name).join(', ')}。` +
-                '披露只改变本 run 可见的 Schema，实际调用仍检查授权与审批。'
-              : '所需工具定义已在本次运行中可用；披露不改变授权与审批。',
-            refreshedTools: merged,
-            refreshedServices: services,
-            ...(disclosure.catalogRevision !== undefined
-              ? { refreshedCatalogRevision: disclosure.catalogRevision }
-              : {}),
-          };
-        } catch (error) {
-          if (!signal?.aborted) recordError(error);
-          throw error;
+        const disclose = gateway.discloseTools;
+        if (!disclose) {
+          throw new ToolGatewayError(
+            'TOOL_DISCLOSURE_UNSUPPORTED',
+            'The active tool gateway does not support schema disclosure',
+          );
         }
+        const args = parseToolDisclosureArguments(params);
+        const target = resolveToolDisclosureTarget(services, args);
+        // Schema visibility is a model decision over the trusted catalog.
+        // Disclosure never grants execution authority or approves a call;
+        // the gateway revalidates and the service approval still applies.
+        const disclosure = await disclose.call(gateway, {
+          serviceId: target.serviceId,
+          ...(target.capabilityId ? { capabilityId: target.capabilityId } : {}),
+          toolNames: target.toolNames,
+          ...(catalogRevision !== undefined ? { catalogRevision } : {}),
+        }, { signal });
+        if (signal?.aborted) throw abortError();
+        if (catalogRevision !== undefined &&
+            disclosure.catalogRevision !== undefined &&
+            disclosure.catalogRevision !== catalogRevision) {
+          throw new ToolGatewayError(
+            'TOOL_DISCLOSURE_STALE',
+            'The trusted tool catalog changed during schema disclosure',
+          );
+        }
+        validateSensitiveResultPolicies(disclosure.tools, services);
+        const merged = mergeDisclosedTools({
+          current: manifests.filter(item => item.name !== TOOL_DISCLOSURE_TOOL),
+          services,
+          target,
+          incoming: disclosure.tools,
+        });
+        return {
+          content: disclosure.tools.length > 0
+            ? `已披露 ${disclosure.tools.length} 个工具定义：` +
+              `${disclosure.tools.map(tool => tool.name).join(', ')}。` +
+              '披露只改变本 run 可见的 Schema，实际调用仍检查授权与审批。'
+            : '所需工具定义已在本次运行中可用；披露不改变授权与审批。',
+          refreshedTools: merged,
+          refreshedServices: services,
+          ...(disclosure.catalogRevision !== undefined
+            ? { refreshedCatalogRevision: disclosure.catalogRevision }
+            : {}),
+        };
       };
 
       const executeTool = async (
@@ -909,59 +990,110 @@ export class PiCoreAgentLoop {
         params: unknown,
         signal?: AbortSignal,
       ): Promise<AgentToolResult> => {
-        const request = {
-          callId,
-          name: manifest.name,
-          arguments: JSON.stringify(params ?? {}),
-        };
-        const result = manifest.name === TOOL_DISCLOSURE_TOOL
-          ? await executeDisclosure(params, signal)
-          : await requestGatewayTool(manifest, request, signal);
-        if (signal?.aborted) throw abortError();
-        if (result.refreshedTools) {
-          if (result.refreshedTools.some(item => item.name === TOOL_DISCLOSURE_TOOL)) {
-            throw new ToolGatewayError(
-              'TOOL_NAME_COLLISION',
-              'A service tool collides with the Mobile disclosure entry',
+        try {
+          const request = {
+            callId,
+            name: manifest.name,
+            arguments: JSON.stringify(params ?? {}),
+          };
+          const result = manifest.name === TOOL_DISCLOSURE_TOOL
+            ? await executeDisclosure(params, signal)
+            : await requestGatewayTool(manifest, request, signal);
+          if (signal?.aborted) throw abortError();
+          if (result.refreshedTools) {
+            if (result.refreshedTools.some(item => item.name === TOOL_DISCLOSURE_TOOL)) {
+              throw new ToolGatewayError(
+                'TOOL_NAME_COLLISION',
+                'A service tool collides with the Mobile disclosure entry',
+              );
+            }
+            const refreshedTools = result.refreshedTools.filter(
+              item => item.name !== TOOL_DISCLOSURE_TOOL,
             );
+            const nextServices = result.refreshedServices ?? services;
+            if (nextServices.length > 0) {
+              validateToolServiceCatalog(nextServices, refreshedTools);
+            }
+            services = nextServices;
+            if (result.refreshedCatalogRevision !== undefined) {
+              catalogRevision = result.refreshedCatalogRevision;
+            }
+            validateSensitiveResultPolicies(refreshedTools, nextServices);
+            // A trusted gateway result may add schemas only through this internal
+            // field. Plain ToolCallResult.content never changes the tool set.
+            manifests = buildRuntimeManifests(refreshedTools);
+            agent!.state.tools = buildAgentTools(manifests);
           }
-          const refreshedTools = result.refreshedTools.filter(
-            item => item.name !== TOOL_DISCLOSURE_TOOL,
-          );
-          const nextServices = result.refreshedServices ?? services;
-          if (nextServices.length > 0) {
-            validateToolServiceCatalog(nextServices, refreshedTools);
+          if (result.hostSelectionRequired) {
+            const candidates = result.hostCandidates ?? hostCandidates;
+            if (candidates.length < 2) {
+              throw new ToolGatewayError(
+                'CLOUD_HOST_SELECTION_STALE',
+                'Desktop selection list is no longer valid',
+              );
+            }
+            hostSelectionReply = hostSelectionPrompt(candidates);
           }
-          services = nextServices;
-          if (result.refreshedCatalogRevision !== undefined) {
-            catalogRevision = result.refreshedCatalogRevision;
-          }
-          validateSensitiveResultPolicies(refreshedTools, nextServices);
-          // A trusted gateway result may add schemas only through this internal
-          // field. Plain ToolCallResult.content never changes the tool set.
-          manifests = buildRuntimeManifests(refreshedTools);
-          agent!.state.tools = buildAgentTools(manifests);
-        }
-        if (result.hostSelectionRequired) {
-          const candidates = result.hostCandidates ?? hostCandidates;
-          if (candidates.length < 2) {
-            const error = new ToolGatewayError(
-              'CLOUD_HOST_SELECTION_STALE',
-              'Desktop selection list is no longer valid',
-            );
+          const limited = limitToolResult(result.content, maxToolResultBytes);
+          const isError = result.isError === true;
+          // The model owns semantic decisions over tool results. `sensitiveResult`
+          // only identifies the existing explicit disclosure/privacy contract;
+          // it never narrows the authorized tool set for later model rounds.
+          return {
+            content: [{ type: 'text', text: limited }],
+            details: { truncated: limited !== result.content },
+            ...(isError ? { isError: true } : {}),
+          };
+        } catch (error) {
+          if (error instanceof ToolGatewayError && isUncertainToolExecution(error)) {
             recordError(error);
+            queue.push({
+              type: 'tool-result',
+              callId,
+              name: manifest.name,
+              content: error.message,
+              failed: true,
+              errorCode: error.code,
+              ...(manifest.sensitiveResult ? { dataDisclosure: manifest.sensitiveResult } : {}),
+            });
             throw error;
           }
-          hostSelectionReply = hostSelectionPrompt(candidates);
+          if (signal?.aborted) throw error;
+          if (error instanceof PiApprovalRejectedError) throw error;
+          if (error instanceof ToolGatewayError &&
+              error.code === 'TOOL_CANCELLED') {
+            cancelled = true;
+            throw error;
+          }
+          if (error instanceof RemoteHostError &&
+              error.code === 'REQUEST_ABORTED') {
+            cancelled = true;
+            throw error;
+          }
+          if (isRecoverableToolCallError(error)) {
+            const failure = error instanceof RecoverableToolCallError
+              ? error
+              : new RecoverableToolCallError(
+                  error.code,
+                  error.message,
+                  error instanceof ToolGatewayError ? error.retryable : undefined,
+                  error instanceof ToolGatewayError ? error.suggestedAction : undefined,
+                );
+            recoverableFailures.set(callId, failure);
+            // Return a Pi error result with the diagnostic code in the actual
+            // model-facing content. Throwing here would let Pi replace the
+            // content with the bare message and lose the stable code.
+            const content = `${failure.code}: ${failure.message}`;
+            const limited = limitToolResult(content, maxToolResultBytes);
+            return {
+              content: [{ type: 'text', text: limited }],
+              details: { truncated: limited !== content },
+              isError: true,
+            };
+          }
+          recordError(error);
+          throw error;
         }
-        const limited = limitToolResult(result.content, maxToolResultBytes);
-        // The model owns semantic decisions over tool results. `sensitiveResult`
-        // only identifies the existing explicit disclosure/privacy contract;
-        // it never narrows the authorized tool set for later model rounds.
-        return {
-          content: [{ type: 'text', text: limited }],
-          details: { truncated: limited !== result.content },
-        };
       };
 
       const buildAgentTools = (items: readonly ToolManifest[]): AgentTool[] => items.map((manifest) => ({
@@ -975,7 +1107,6 @@ export class PiCoreAgentLoop {
       }));
 
       const preflightCalls = (calls: readonly ToolCall[]): void => {
-        validateToolBatch(calls);
         if (notices.some((item) =>
           item.type === 'notice' && item.code === 'tool-channel-unavailable'
         ) && calls.length > 0) {
@@ -1027,25 +1158,37 @@ export class PiCoreAgentLoop {
           return;
         }
         if (event.type === 'tool_execution_end') {
-          if (approvalRejected || limitReached) return;
+          if (approvalRejected || limitReached ||
+              approvalExpired || timedOut || cancelled) return;
           if (event.isError) {
             const failure = recoverableFailures.get(event.toolCallId);
+            const dataDisclosure = disclosureFor(event.toolName);
             if (failure) {
               recoverableFailures.delete(event.toolCallId);
-              const dataDisclosure = disclosureFor(event.toolName);
               queue.push({
                 type: 'tool-result',
                 callId: event.toolCallId,
                 name: event.toolName,
                 content: `${failure.code}: ${failure.message}`,
                 failed: true,
+                errorCode: failure.code,
                 ...(dataDisclosure ? { dataDisclosure } : {}),
               });
               return;
             }
             if (!fatalError) {
-              fatalError =
-                resultText(event.result) || `Tool failed: ${event.toolName}`;
+              // Pi itself reports safe preparation failures (unknown tool,
+              // invalid Schema arguments, blocked batch) as error results.
+              // They carry no new authority and are recoverable by the model.
+              queue.push({
+                type: 'tool-result',
+                callId: event.toolCallId,
+                name: event.toolName,
+                content: resultText(event.result) ||
+                  `Tool failed: ${event.toolName}`,
+                failed: true,
+                ...(dataDisclosure ? { dataDisclosure } : {}),
+              });
             }
             return;
           }
@@ -1069,7 +1212,9 @@ export class PiCoreAgentLoop {
           lastStopReason = message.stopReason;
           if (message.stopReason === 'aborted') {
             terminalEmitted = true;
-            if (!timedOut) {
+            if (approvalExpired) {
+              queue.push({ type: 'run-paused', reason: 'approval-expired' });
+            } else if (!timedOut) {
               queue.push({
                 type: 'run-paused',
                 reason: shouldPause() ? 'app-suspended' : 'cancelled',
@@ -1113,6 +1258,9 @@ export class PiCoreAgentLoop {
             context: { ...context, tools: buildAgentTools(manifests) },
           }),
           beforeToolCall: async ({ assistantMessage, toolCall }) => {
+            if (isUncertainToolExecution(originalError)) {
+              return { block: true, terminate: true, reason: 'Execution result unknown' };
+            }
             try {
               const allCalls = assistantMessage.content.filter(
                 (block): block is ToolCall => block.type === 'toolCall',
@@ -1124,6 +1272,24 @@ export class PiCoreAgentLoop {
                 arguments: JSON.stringify(toolCall.arguments),
               });
             } catch (error) {
+              if (error instanceof ToolPolicyError ||
+                  error instanceof ToolGatewayError) {
+                // The batch/tool was not executed. Tell the model precisely
+                // what was rejected so it can re-issue a valid call instead of
+                // ending the whole run.
+                const failure = new RecoverableToolCallError(
+                  error instanceof ToolGatewayError
+                    ? error.code
+                    : 'TOOL_CALL_INVALID',
+                  error.message,
+                );
+                recoverableFailures.set(toolCall.id, failure);
+                return {
+                  block: true,
+                  terminate: false,
+                  reason: `${failure.code}: ${failure.message}`,
+                };
+              }
               recordError(error);
               return { block: true, terminate: true, reason: fatalError ?? 'Tool policy rejected' };
             }
@@ -1138,7 +1304,8 @@ export class PiCoreAgentLoop {
             return undefined;
           },
           finishTurn: (turn) => {
-            if (approvalRejected || fatalError || timedOut || limitReached || hostSelectionReply) {
+            if (approvalRejected || approvalExpired || fatalError ||
+                timedOut || limitReached || hostSelectionReply) {
               return { action: 'end' };
             }
             if (
@@ -1171,6 +1338,7 @@ export class PiCoreAgentLoop {
         }
       } finally {
         if (timeout !== null) clearTimeout(timeout);
+        if (approvalTimer !== null) clearTimeout(approvalTimer);
         externalSignal?.removeEventListener('abort', onExternalAbort);
         unsubscribe();
         agent?.abort();
@@ -1183,13 +1351,14 @@ export class PiCoreAgentLoop {
         yield { type: 'finish', reason: 'stop' };
         return;
       }
+      if (isUncertainToolExecution(originalError)) throw originalError;
+      if (approvalExpired) {
+        yield { type: 'run-paused', reason: 'approval-expired' };
+        return;
+      }
       if (timedOut) {
         yield { type: 'run-paused', reason: 'timeout' };
         return;
-      }
-      if (originalError instanceof ToolGatewayError &&
-        originalError.code === 'TOOL_APPROVAL_UNCERTAIN') {
-        throw originalError;
       }
       if (cancelled && !terminalEmitted) {
         yield {
@@ -1228,4 +1397,6 @@ export class PiCoreAgentLoop {
 interface AgentToolResult {
   content: Array<{ type: 'text'; text: string }>;
   details: { truncated: boolean };
+  /** Pi's own error marker keeps the model loop alive with a failed result. */
+  isError?: boolean;
 }
