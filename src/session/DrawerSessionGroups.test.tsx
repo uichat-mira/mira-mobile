@@ -1,5 +1,6 @@
 import React from 'react';
 import renderer, { act } from 'react-test-renderer';
+import type { ReactTestRenderer } from 'react-test-renderer';
 import type { Session } from '../types';
 import { themePresets } from '../theme/palette';
 import { DrawerSessionGroups } from './DrawerSessionGroups';
@@ -56,7 +57,7 @@ const renderGroups = (
 describe('DrawerSessionGroups presentation', () => {
   it('renders pinned before recent, retains Host role/workspace and device-local unread semantics', async () => {
     const onOpenSession = jest.fn();
-    let tree!: renderer.ReactTestRenderer;
+    let tree!: ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(renderGroups(onOpenSession));
     });
@@ -87,7 +88,7 @@ describe('DrawerSessionGroups presentation', () => {
 
   it('refreshes read status from provided projections without remounting or mutating input', async () => {
     const onOpenSession = jest.fn();
-    let tree!: renderer.ReactTestRenderer;
+    let tree!: ReactTestRenderer;
     await act(async () => {
       tree = renderer.create(renderGroups(onOpenSession, {}));
     });
