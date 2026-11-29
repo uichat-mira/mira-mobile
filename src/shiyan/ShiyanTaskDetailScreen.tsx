@@ -26,8 +26,6 @@ import {
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import {
   ArrowLeft,
-  ChevronDown,
-  ChevronUp,
   ExternalLink,
   FileText,
   MoreHorizontal,
@@ -42,17 +40,14 @@ import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ShiyanActionSheet, type ShiyanActionSheetItem } from './ShiyanActionSheet';
 import { ShiyanStageRecoveryNotice } from './ShiyanStageRecoveryNotice';
+import { ShiyanProcessingProgress } from './ShiyanProcessingProgress';
 import { AudioPlayer } from './playback/AudioPlayer';
 import { shiyanSceneNameForId } from './scenes';
 import { selectShiyanReviewResult } from './taskReviewPresentation';
 import {
   currentShiyanStage,
-  retryActionForStage,
-  shiyanStageLabel,
   shiyanStageRecoveryPresentation,
-  shiyanStageStatusLabel,
   shiyanTaskStatusText,
-  stageFailureText,
 } from './taskPresentation';
 import { useShiyanTaskDetailOrchestration } from './useShiyanTaskDetailOrchestration';
 
@@ -334,10 +329,6 @@ export function ShiyanTaskDetailScreen({
   const sceneName = task
     ? localCapture?.sceneName ?? shiyanSceneNameForId(task.sceneId) ?? task.sceneId
     : '';
-  const processingComplete = task
-    ? task.stages.every((stage) => stage.status === 'succeeded' || stage.status === 'skipped')
-    : false;
-
   return (
     <SafeAreaView style={[styles.safeArea, { backgroundColor: colors.bg.canvas }]}>
       <View style={styles.header}>
@@ -405,50 +396,14 @@ export function ShiyanTaskDetailScreen({
             />
           ) : null}
 
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setProcessingOpen((value) => !value)}
-            style={[styles.processingSummary, { borderColor: colors.border.default }]}
-          >
-            <View style={styles.processingCopy}>
-              <Text style={[styles.sectionTitle, { color: colors.text.ink }]}>处理进度</Text>
-              <Text style={[styles.muted, { color: processingComplete ? colors.text.soft : colors.primary }]}>
-                {processingComplete ? '这条记录已经完成处理' : shiyanTaskStatusText(task)}
-              </Text>
-            </View>
-            {processingOpen ? <ChevronUp size={18} color={colors.text.soft} /> : <ChevronDown size={18} color={colors.text.soft} />}
-          </Pressable>
-
-          {processingOpen ? (
-            <View style={styles.stepper}>
-              {task.stages.map((stage, index) => {
-                const failed = stage.status === 'failed';
-                const completed = stage.status === 'succeeded' || stage.status === 'skipped';
-                const current = stage.status === 'running';
-                const retryAction = retryActionForStage(stage);
-                return (
-                  <View key={stage.stage} style={styles.stepItem}>
-                    <View style={styles.stepRail}>
-                      <View style={[styles.stepDot, { backgroundColor: failed ? colors.status.error : completed ? colors.primary : current ? colors.primary : colors.border.default }]} />
-                      {index < task.stages.length - 1 ? <View style={[styles.stepLine, { backgroundColor: completed ? colors.primary : colors.border.default }]} /> : null}
-                    </View>
-                    <View style={styles.stepBody}>
-                      <Text style={[styles.stageTitle, { color: failed ? colors.status.error : colors.text.ink }]}>{shiyanStageLabel(stage.stage)}</Text>
-                      <Text style={[styles.muted, { color: failed ? colors.status.error : current ? colors.primary : colors.text.soft }]}>
-                        {shiyanStageStatusLabel(stage.status)}{stage.retryCount > 0 ? ` · 已重试 ${stage.retryCount} 次` : ''}
-                      </Text>
-                      {failed && stageFailureText(stage) ? <Text style={[styles.failureText, { color: colors.status.error }]}>{stageFailureText(stage)}</Text> : null}
-                      {retryAction === 'transcribe' || retryAction === 'organize' ? (
-                        <Pressable accessibilityRole="button" disabled={busyAction === 'retry'} onPress={() => void retryStage(stage)} style={styles.compactButton}>
-                          <Text style={[styles.buttonText, { color: colors.primary }]}>{retryAction === 'transcribe' ? '重试转写' : '重试整理'}</Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-          ) : null}
+          <ShiyanProcessingProgress
+            task={task}
+            colors={colors}
+            expanded={processingOpen}
+            retryBusy={busyAction === 'retry'}
+            onToggle={() => setProcessingOpen((value) => !value)}
+            onRetryStage={(stage) => void retryStage(stage)}
+          />
 
           <View style={[styles.sceneRow, { borderColor: colors.border.default }]}>
             <Text style={[styles.muted, { color: colors.text.soft }]}>分类</Text>
@@ -737,21 +692,6 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
   },
   lightStatus: { fontSize: fontSize.caption, fontWeight: '600' },
-  processingSummary: {
-    minHeight: 64,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: spacing.sm,
-  },
-  processingCopy: { flex: 1, gap: 2 },
-  stepper: { gap: spacing.sm },
-  stepItem: { flexDirection: 'row', minHeight: 58 },
-  stepRail: { width: 24, alignItems: 'center' },
-  stepDot: { width: 10, height: 10, borderRadius: radius.full, marginTop: 4 },
-  stepLine: { width: 2, flex: 1, marginVertical: 3 },
-  stepBody: { flex: 1, gap: 2, paddingBottom: spacing.sm },
   sceneRow: {
     minHeight: 52,
     borderBottomWidth: StyleSheet.hairlineWidth,
@@ -765,13 +705,6 @@ const styles = StyleSheet.create({
   tabText: { fontSize: fontSize.button, fontWeight: '600' },
   editEntry: { alignSelf: 'flex-end', paddingVertical: spacing.sm, paddingHorizontal: spacing.md },
   statusDot: { fontSize: fontSize.caption },
-  resultTitle: { fontSize: fontSize.titleLg, fontWeight: '700' },
-  resultBadge: {
-    borderRadius: radius.full,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-  },
-  resultBadgeText: { fontSize: fontSize.captionUppercase, fontWeight: '700' },
   resultCard: {
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: radius.lg,
@@ -786,7 +719,6 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.xs,
   },
-  resultActions: { flexDirection: 'row', gap: spacing.sm },
   secondaryAction: {
     minHeight: sizing.touchTarget,
     flex: 1,
@@ -798,32 +730,13 @@ const styles = StyleSheet.create({
     gap: spacing.xs,
     paddingHorizontal: spacing.md,
   },
-  primaryAction: {
-    minHeight: sizing.touchTarget,
-    flex: 1,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: spacing.md,
-  },
   sectionTitle: { fontSize: fontSize.bodyMd, fontWeight: '700' },
   sectionHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  stageList: { gap: spacing.sm },
-  stageRow: {
-    borderWidth: StyleSheet.hairlineWidth,
-    borderRadius: radius.md,
-    padding: spacing.md,
-    flexDirection: 'row',
-    gap: spacing.sm,
-    alignItems: 'center',
-  },
-  stageMain: { flex: 1, gap: spacing.xs },
   stageTitle: { fontSize: fontSize.button, fontWeight: '600' },
-  failureText: { fontSize: fontSize.caption, lineHeight: 19 },
   smallButton: {
     minHeight: 36,
     paddingHorizontal: spacing.md,
@@ -904,14 +817,4 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: spacing.lg,
   },
-  disclosureRow: {
-    minHeight: 60,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-    paddingVertical: spacing.sm,
-  },
-  disclosureCopy: { flex: 1, gap: 2 },
-  disclosureTitle: { fontSize: fontSize.md, fontWeight: '600' },
 });
