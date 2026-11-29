@@ -127,7 +127,7 @@ export const discoverPiToolCatalog = async (
     };
   };
 
-  const applyRefresh = (result: ToolCallResult): boolean => {
+  const applyRefresh = (result: ToolCallResult): void => {
     if (result.refreshedTools) {
       if (result.refreshedTools.some(item => item.name === TOOL_DISCLOSURE_TOOL)) {
         throw new ToolGatewayError(
@@ -151,7 +151,6 @@ export const discoverPiToolCatalog = async (
       // field. Plain ToolCallResult.content never changes the tool set.
       manifests = buildRuntimeManifests(refreshedTools);
     }
-    return result.refreshedTools !== undefined;
   };
   return {
     get manifests() { return manifests; },

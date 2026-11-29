@@ -64,12 +64,14 @@ export const TOOL_APPROVAL_WAIT_TIMEOUT_MS = 5 * 60_000;
  */
 export const createPiRunClock = (initialDeadline: number, abortRun: () => void) => {
   let deadline = initialDeadline;
+  let disposed = false;
   let timedOut = false;
   let approvalExpired = false;
   let approvalWaitStartedAt: number | null = null;
   let timeout: ReturnType<typeof setTimeout> | null = null;
   let approvalTimer: ReturnType<typeof setTimeout> | null = null;
   const armExecutionDeadline = () => {
+    if (disposed) return;
     if (timeout !== null) {
       clearTimeout(timeout);
       timeout = null;
@@ -82,7 +84,7 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
     }
   };
   const beginApprovalWait = () => {
-    if (approvalWaitStartedAt !== null) return;
+    if (disposed || approvalWaitStartedAt !== null) return;
     approvalWaitStartedAt = Date.now();
     // Human wait must not consume the execution budget or be charged as
     // tool/model time. The separate approval timer still bounds it.
@@ -96,7 +98,7 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
     }, TOOL_APPROVAL_WAIT_TIMEOUT_MS);
   };
   const endApprovalWait = () => {
-    if (approvalWaitStartedAt === null) return;
+    if (disposed || approvalWaitStartedAt === null) return;
     if (approvalTimer !== null) {
       clearTimeout(approvalTimer);
       approvalTimer = null;
@@ -116,8 +118,11 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
     beginApprovalWait,
     endApprovalWait,
     dispose: () => {
+      disposed = true;
       if (timeout !== null) clearTimeout(timeout);
       if (approvalTimer !== null) clearTimeout(approvalTimer);
+      timeout = approvalTimer = null;
+      approvalWaitStartedAt = null;
     },
   };
 };

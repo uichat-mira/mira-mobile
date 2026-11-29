@@ -1,8 +1,8 @@
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
-import { contentText, createAssistantMessageEventStream, getSystemMessageText } from '@earendil-works/pi-ai';
+import { contentText, createAssistantMessageEventStream, getCurrentTools, getSystemMessageText } from '@earendil-works/pi-ai';
 import type { AssistantMessage, JsonObject, Message, Model, ToolCall, Usage } from '@earendil-works/pi-ai';
 import type { OpenAiMessage, OpenAiTool } from '../provider/openAiStandardClient';
-import type { ToolManifest } from '../tools/toolGatewayClient';
+
 import type { RuntimeEvent } from './conversationRuntime';
 import { abortError } from './piAgentErrors';
 
@@ -37,8 +37,9 @@ export const PI_MODEL: Model<'mira-local-provider'> = {
 // The Local Provider Chat Completions function contract requires an object root;
 // adding the redundant type preserves the JSON Schema accepted argument set.
 const toProviderParameters = (
-  schema: ToolManifest['parameters'],
-): ToolManifest['parameters'] => {
+  parameters: object,
+): Record<string, unknown> => {
+  const schema: Record<string, unknown> = { ...parameters };
   const variants = schema.oneOf;
   if (
     schema.type !== undefined ||
@@ -56,7 +57,7 @@ const toProviderParameters = (
   return { ...schema, type: 'object' };
 };
 
-export const toTool = (manifest: ToolManifest): OpenAiTool => ({
+const toTool = (manifest: { name: string; description?: string; parameters: object }): OpenAiTool => ({
   type: 'function',
   function: {
     name: manifest.name,
@@ -234,7 +235,6 @@ const toStopReason = (reason: string | null | undefined): {
  */
 export const createPiStreamFn = (
   modelCall: AgentModelCall,
-  tools: () => readonly OpenAiTool[],
   prepareMessages: (messages: readonly OpenAiMessage[]) => OpenAiMessage[],
   isFinalSummary: () => boolean,
   preflightCalls: (calls: readonly ToolCall[]) => void,
@@ -263,7 +263,7 @@ export const createPiStreamFn = (
         let summaryRequestedTools = false;
         const providerStream = await modelCall(
           prepareMessages(toOpenAiMessages(context.messages)),
-          tools(),
+          getCurrentTools(context.messages).map(toTool),
         );
         stream.push({ type: 'start', partial: output });
         iterator = providerStream[Symbol.asyncIterator]();

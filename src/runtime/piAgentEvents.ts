@@ -1,53 +1,11 @@
 import type { AgentEvent } from '@earendil-works/pi-agent-core';
 import type { RuntimeEvent } from './conversationRuntime';
-import type { RecoverableToolCallError, ToolManifest } from '../tools/toolGatewayClient';
+import { EventStream } from '@earendil-works/pi-ai';
+import type { ToolManifest } from '../tools/toolGatewayClient';
 
-export class RuntimeEventQueue implements AsyncIterable<RuntimeEvent> {
-  private readonly values: RuntimeEvent[] = [];
-  private readonly waiters: Array<{
-    resolve: (result: IteratorResult<RuntimeEvent>) => void;
-  }> = [];
-  private closed = false;
-
-  push(value: RuntimeEvent): void {
-    if (this.closed) return;
-    const waiter = this.waiters.shift();
-    if (waiter) {
-      waiter.resolve({ done: false, value });
-      return;
-    }
-    this.values.push(value);
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    for (const waiter of this.waiters.splice(0)) {
-      waiter.resolve({ done: true, value: undefined });
-    }
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<RuntimeEvent> {
-    return {
-      next: () => {
-        const value = this.values.shift();
-        if (value !== undefined) {
-          return Promise.resolve({ done: false, value });
-        }
-        if (this.closed) {
-          return Promise.resolve({ done: true, value: undefined });
-        }
-        return new Promise((resolve) => {
-          this.waiters.push({ resolve });
-        });
-      },
-      return: () => {
-        this.close();
-        return Promise.resolve({ done: true, value: undefined });
-      },
-    };
-  }
-}
+// Pi's generic EventStream transports Mira's additional approval/notice events.
+export const createPiRuntimeEventStream = () =>
+  new EventStream<RuntimeEvent, null>(() => false, () => null);
 
 const resultText = (result: unknown): string => {
   if (!result || typeof result !== 'object') return '';
@@ -81,27 +39,26 @@ export const projectPiProgressEvent = (
 /** Project an actual Pi result. The caller decides whether a terminal run should suppress it. */
 export const projectPiToolResult = (
   event: Extract<AgentEvent, { type: 'tool_execution_end' }>,
-  failure: RecoverableToolCallError | undefined,
+  blockedCode: string | undefined,
   dataDisclosure: ToolManifest['sensitiveResult'] | null,
   fatal: boolean,
 ): RuntimeEvent | undefined => {
+  const details = event.result?.details;
+  const truncated = typeof details === 'object' && details !== null && details.truncated === true;
+  const errorCode = blockedCode ?? (
+    typeof details === 'object' && details !== null && typeof details.errorCode === 'string'
+      ? details.errorCode : undefined
+  );
   if (event.isError) {
-    if (failure) return {
-      type: 'tool-result', callId: event.toolCallId, name: event.toolName,
-      content: failure.code + ': ' + failure.message,
-      failed: true, errorCode: failure.code,
-      ...(dataDisclosure ? { dataDisclosure } : {}),
-    };
-    if (fatal) return undefined;
+    if (fatal && !errorCode) return undefined;
     return {
       type: 'tool-result', callId: event.toolCallId, name: event.toolName,
       content: resultText(event.result) || 'Tool failed: ' + event.toolName,
-      failed: true, ...(dataDisclosure ? { dataDisclosure } : {}),
+      failed: true, ...(errorCode ? { errorCode } : {}),
+      ...(truncated ? { truncated: true } : {}),
+      ...(dataDisclosure ? { dataDisclosure } : {}),
     };
   }
-  const truncated =
-    typeof event.result?.details === 'object' &&
-    event.result.details !== null && event.result.details.truncated === true;
   return {
     type: 'tool-result', callId: event.toolCallId, name: event.toolName,
     content: resultText(event.result),

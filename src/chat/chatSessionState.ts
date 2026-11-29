@@ -1,7 +1,6 @@
 import type { MiraHostApi } from '../api/miraHost';
 import { RemoteHostError } from '../api/remoteHttp';
 import { ToolGatewayError } from '../tools/toolGatewayClient';
-import { ToolPolicyError } from '../tools/toolPolicy';
 import type { RuntimeKind } from '../runtime/conversationRuntime';
 import type { Session } from '../types';
 
@@ -189,16 +188,6 @@ export const getChatSendErrorMessage = (
       return error.suggestedAction || WEB_ERROR_MESSAGES[error.code];
     }
     return error.message || '远程工具执行失败，请重试';
-  }
-
-  if (error instanceof ToolPolicyError) {
-    if (error.message.includes('arguments')) {
-      return '工具参数无效，本轮已停止';
-    }
-    if (error.message.includes('not allowed')) {
-      return '模型请求了未授权工具，本轮已停止';
-    }
-    return '工具调用不符合当前安全策略，本轮已停止';
   }
 
   if (

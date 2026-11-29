@@ -8,15 +8,15 @@ import {
   RecoverableToolCallError, ToolGatewayError, TOOL_DISCLOSURE_TOOL,
   type ToolApprovalDecision, type ToolGatewayClient, type ToolManifest,
 } from '../tools/toolGatewayClient';
-import { limitToolResult, ToolPolicyError, validateToolCall } from '../tools/toolPolicy';
+import { limitToolResult } from '../tools/toolPolicy';
 import { hostSelectionPrompt, validateToolBatch } from '../tools/agentToolPolicies';
 import { DEFAULT_AGENT_EXECUTION_STRENGTH, getAgentExecutionStrength, type AgentExecutionStrengthId } from '../settings/agentExecutionStrength';
 import { abortError, PiApprovalRejectedError, isUncertainToolExecution, isRecoverableToolCallError } from './piAgentErrors';
-import { PI_MODEL, toAgentMessages, toTool, createPiStreamFn, type AgentModelCall } from './piAgentProviderBridge';
+import { PI_MODEL, toAgentMessages, createPiStreamFn, type AgentModelCall } from './piAgentProviderBridge';
 import { withBudgetFacts, createPiRunClock } from './piAgentBudget';
 import { createPiApprovalExecutor } from './piAgentApproval';
 import { discoverPiToolCatalog } from './piAgentToolCatalog';
-import { RuntimeEventQueue, projectPiProgressEvent, projectPiToolResult } from './piAgentEvents';
+import { createPiRuntimeEventStream, projectPiProgressEvent, projectPiToolResult } from './piAgentEvents';
 
 /**
  * Pi Core is the sole Local Agent orchestration engine. Provider IO,
@@ -47,7 +47,7 @@ export class PiCoreAgentLoop {
     const gateway = this.gateway;
     const catalog = await discoverPiToolCatalog(gateway, options.onToolChannelUnavailable);
     const { notices, serviceContext } = catalog;
-    const queue = new RuntimeEventQueue();
+    const queue = createPiRuntimeEventStream();
     const strengthId = options.strength ?? DEFAULT_AGENT_EXECUTION_STRENGTH;
     const strength = getAgentExecutionStrength(strengthId);
     const maxToolRounds = options.maxToolRounds ?? strength.maxToolRounds;
@@ -90,7 +90,8 @@ export class PiCoreAgentLoop {
       };
       let limitReached = false;
       let toolRounds = 0;
-      const recoverableFailures = new Map<string, RecoverableToolCallError>();
+      // beforeToolCall can supply a reason but not result details; retain only its diagnostic code.
+      const blockedCallCodes = new Map<string, string>();
       let lastStopReason: AssistantMessage['stopReason'] | null = null;
       let terminalEmitted = false;
       let agent: Agent | null = null;
@@ -133,9 +134,7 @@ export class PiCoreAgentLoop {
             ? await catalog.executeDisclosure(params, signal)
             : await requestGatewayTool(manifest, request, signal);
           if (signal?.aborted) throw abortError();
-          if (catalog.applyRefresh(result)) {
-            agent!.state.tools = buildAgentTools(catalog.manifests);
-          }
+          catalog.applyRefresh(result);
           if (result.hostSelectionRequired) {
             const candidates = result.hostCandidates ?? catalog.hostCandidates;
             if (candidates.length < 2) {
@@ -191,7 +190,6 @@ export class PiCoreAgentLoop {
                   error instanceof ToolGatewayError ? error.retryable : undefined,
                   error instanceof ToolGatewayError ? error.suggestedAction : undefined,
                 );
-            recoverableFailures.set(callId, failure);
             // Return a Pi error result with the diagnostic code in the actual
             // model-facing content. Throwing here would let Pi replace the
             // content with the bare message and lose the stable code.
@@ -199,7 +197,7 @@ export class PiCoreAgentLoop {
             const limited = limitToolResult(content, maxToolResultBytes);
             return {
               content: [{ type: 'text', text: limited }],
-              details: { truncated: limited !== content },
+              details: { truncated: limited !== content, errorCode: failure.code },
               isError: true,
             };
           }
@@ -213,7 +211,6 @@ export class PiCoreAgentLoop {
         description: manifest.description ?? '',
         parameters: manifest.parameters,
         label: manifest.name,
-        executionMode: 'sequential',
         execute: async (callId, params, signal) =>
           executeTool(manifest, callId, params, signal),
       }));
@@ -230,9 +227,6 @@ export class PiCoreAgentLoop {
       };
       const streamFn = createPiStreamFn(
         modelCall,
-        // At the end of the allowed rounds, the next model request carries no
-        // tool schema. That request is the single final summarization round.
-        () => toolRounds >= maxToolRounds ? [] : catalog.manifests.map(toTool),
         (messages) => withBudgetFacts(messages, {
           strength: strength.id,
           remainingToolRounds: maxToolRounds - toolRounds,
@@ -258,9 +252,9 @@ export class PiCoreAgentLoop {
         if (progress) queue.push(progress);
         if (event.type === 'tool_execution_end') {
           if (approvalRejected || limitReached || clock.approvalExpired || clock.timedOut || cancelled) return;
-          const failure = recoverableFailures.get(event.toolCallId);
-          if (failure) recoverableFailures.delete(event.toolCallId);
-          const result = projectPiToolResult(event, failure, disclosureFor(event.toolName), fatalError !== null);
+          const blockedCode = blockedCallCodes.get(event.toolCallId);
+          blockedCallCodes.delete(event.toolCallId);
+          const result = projectPiToolResult(event, blockedCode, disclosureFor(event.toolName), fatalError !== null);
           if (result) queue.push(result);
           return;
         }
@@ -307,12 +301,18 @@ export class PiCoreAgentLoop {
             messages: toAgentMessages(serviceContext
               ? [{ role: 'system' as const, content: serviceContext }, ...initialMessages]
               : initialMessages),
-            tools: buildAgentTools(catalog.manifests),
+            tools: maxToolRounds === 0 ? [] : buildAgentTools(catalog.manifests),
           },
           streamFn,
           toolExecution: 'sequential',
-          prepareNextTurnWithContext: async ({ context }) => ({
-            context: { ...context, tools: buildAgentTools(catalog.manifests) },
+          // Pi declares this executable tool set in its transcript before each
+          // request. The Provider bridge consumes that same native declaration,
+          // including the tool-less final summary, not a separate manifest list.
+          prepareNextTurnWithContext: ({ context }) => ({
+            context: {
+              ...context,
+              tools: toolRounds >= maxToolRounds ? [] : buildAgentTools(catalog.manifests),
+            },
           }),
           beforeToolCall: async ({ assistantMessage, toolCall }) => {
             if (runStopped()) {
@@ -328,29 +328,18 @@ export class PiCoreAgentLoop {
               const allCalls = assistantMessage.content.filter(
                 (block): block is ToolCall => block.type === 'toolCall',
               );
+              // Pi has already looked up the tool and validated the Schema.
               validateToolBatch(allCalls);
-              validateToolCall(catalog.manifests, {
-                callId: toolCall.id,
-                name: toolCall.name,
-                arguments: JSON.stringify(toolCall.arguments),
-              });
             } catch (error) {
-              if (error instanceof ToolPolicyError ||
-                  error instanceof ToolGatewayError) {
+              if (error instanceof ToolGatewayError) {
                 // The batch/tool was not executed. Tell the model precisely
                 // what was rejected so it can re-issue a valid call instead of
                 // ending the whole run.
-                const failure = new RecoverableToolCallError(
-                  error instanceof ToolGatewayError
-                    ? error.code
-                    : 'TOOL_CALL_INVALID',
-                  error.message,
-                );
-                recoverableFailures.set(toolCall.id, failure);
+                blockedCallCodes.set(toolCall.id, error.code);
                 return {
                   block: true,
                   terminate: false,
-                  reason: `${failure.code}: ${failure.message}`,
+                  reason: `${error.code}: ${error.message}`,
                 };
               }
               recordError(error);
@@ -380,25 +369,16 @@ export class PiCoreAgentLoop {
             return undefined;
           },
         });
-        unsubscribe = agent.subscribe((event) => {
-          handleEvent(event);
-          if (event.type === 'agent_end') {
-            queue.close();
-          }
-        });
-        agent.continue()
-          .finally(() => {
-            queue.close();
-          })
-          .catch(() => undefined);
-
-        const iterator = queue[Symbol.asyncIterator]();
-        while (true) {
-          const next = await iterator.next();
-          if (next.done) break;
-          yield next.value;
-        }
+        unsubscribe = agent.subscribe(handleEvent);
+        // continue() settles after Pi's awaited listeners, unlike agent_end.
+        // Do not discard a rejected continuation or close the stream early.
+        const run = agent.continue()
+          .catch(recordError)
+          .finally(() => queue.end(null));
+        for await (const event of queue) yield event;
+        await run;
       } finally {
+        queue.end(null);
         clock.dispose();
         externalSignal?.removeEventListener('abort', onExternalAbort);
         unsubscribe();
@@ -457,7 +437,7 @@ export class PiCoreAgentLoop {
 
 interface AgentToolResult {
   content: Array<{ type: 'text'; text: string }>;
-  details: { truncated: boolean };
+  details: { truncated: boolean; errorCode?: string };
   /** Pi's own error marker keeps the model loop alive with a failed result. */
   isError?: boolean;
 }

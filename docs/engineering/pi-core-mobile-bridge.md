@@ -5,7 +5,7 @@
 ## Current implementation
 
 Pi Core is the sole orchestration loop for the Mobile **Local Provider** path.
-The source src/runtime/piAgentLoop.ts uses the real
+The Mobile entry point src/runtime/piAgentLoop.ts adapts the real
 @earendil-works/pi-agent-core@1.6.0 Agent, routing model requests through Mira's
 existing LocalProviderExecutor. src/runtime/localAgentRunController.ts retains
 run tokens, cancellation and approval UI lifecycle. ConversationRuntime owns
@@ -15,6 +15,37 @@ The old MobileAgentLoop and development-only engine selection were removed.
 Remote Host sessions continue to use their own Host-authoritative runtime:
 Pi Core is not a Mobile copy of the Desktop Harness. Pi does not receive
 Host tool credentials, Cloud Auth secrets or Local Provider keys.
+
+### Pi adapter responsibility boundaries (MOB-114)
+
+The existing entry point assembles one real Pi Agent, its hooks and the
+Mobile-specific run outcome. Each module under src/runtime/ is separately
+reviewable:
+
+| Module | Responsibility |
+| --- | --- |
+| piAgentProviderBridge.ts | Existing Local Provider IO and OpenAI/Pi message and stream translation; tool declarations replay Pi's native transcript |
+| piAgentToolCatalog.ts | Projection of Gateway-owned catalog, disclosure and trusted refresh; no execution authorization |
+| piAgentApproval.ts | Existing exact-call and recipient-bound approval exchange |
+| piAgentBudget.ts | Execution strength context and clocks; disposed clocks cannot rearm |
+| piAgentErrors.ts | Generic failure classification at the Gateway/Pi boundary |
+| piAgentEvents.ts | Native Pi EventStream and translation into Mira RuntimeEvent |
+| piAgentLoop.ts | Tool execution adapter, Pi hooks and Mobile run termination; no competing scheduling loop |
+
+Pi's native tool lookup and Schema validation replace the former local
+validateToolCall policy. The sole global sequential setting controls execution.
+prepareNextTurnWithContext projects the current catalog into Pi before native
+tool declaration deltas are computed; the final summary has no executable tools
+or advertised schemas. The Provider bridge consumes getCurrentTools from the
+native transcript (including replay order), not a separate manifest closure.
+Ordinary executed errors carry their stable code in Pi result details; only
+beforeToolCall batch rejection codes need a small call-ID bridge because that
+upstream hook accepts a reason, not result details. The Mobile event stream
+closes on actual Agent.continue() settlement, not early agent_end.
+The adapter checks terminal run state before subsequent dispatch because
+finishTurn runs only after the batch. Skipped siblings are not shown as running,
+and previously completed results remain. No new approval policy, authorization
+or budget values were introduced.
 
 ## Execution strength
 
@@ -49,7 +80,8 @@ strength; numeric rounds/minutes stay internal and are not user-editable.
   final request that still asks for tools, or a hard timeout, is not reported
   as a completed turn.
 - This is **not** a cost, Token, or thinking budget. The overall timeout
-  includes user-approval waiting time.
+  excludes bounded human approval waiting time; the existing approval wait has
+  its own fixed five-minute limit.
 
 ### Migration from the removed free-form budget
 
@@ -75,14 +107,12 @@ hidden second budget in Pi.
 - Bad Provider streams and missing Tool Gateway scopes surface as failures.
   An unavailable channel can degrade to plain-model output with a visible
   notice; requested unavailable tools fail rather than claiming success.
-- A preflight validates every requested tool and keeps catalog-changing
-  Desktop discovery/disclosure in its own batch, because those calls replace
-  the run's tool set. This is protocol timing, not semantic intent inference.
-- whoyou_mail_search and whoyou_mail_message_get must carry the exact expected
-  sensitivity roles so the existing disclosure approval and recipient notice
-  remain intact. The marker never selects or narrows tools: mail results are
-  data the model may use for reasoning and arguments, and any follow-up tool
-  call is still authorized and approved by its own service contract.
+- Pi validates tool existence and argument Schema. Mobile retains only the
+  catalog-changing discovery/disclosure batch timing constraint, because these
+  calls replace the run's tool set. This is not semantic intent inference.
+- Sensitive and unclassified account-service results carry the generic trusted
+  disclosure identity; existing exact-call recipient approval remains intact.
+  The marker never narrows tools. Follow-up calls retain their service contract.
 - Cloud Desktop discovery refreshes the validated manifest set dynamically.
   Multiple real Hosts produce a deterministic user choice based on directory
   data, never an invented or silently chosen Host.
@@ -391,7 +421,7 @@ allowlist or intent classifier.
 - `mira_desktop_hosts` is a discovery entry, not an unconditional grant to
   every Desktop tool. Its results can refresh the current run's tool manifests;
   a new Local Agent run resolves its current Cloud / Host authority again.
-- The model-facing conversion in `src/runtime/piAgentLoop.ts`
+- The model-facing conversion in `src/runtime/piAgentProviderBridge.ts`
   (`toProviderParameters()`, [Mobile PR #358](https://github.com/uichat-mira/mira-mobile/pull/358))
   adds root `type: "object"` only to root-untyped `oneOf` schemas whose
   every branch is explicitly an object. The original Host manifest, branches,
