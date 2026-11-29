@@ -56,6 +56,24 @@ MCP bindings and Cloud Host directory requests. Late discovery results from a
 cancelled run do not enter Pi. Existing service-level discovery timeouts and
 independent degradation remain distinct from a caller-cancelled Run.
 
+For each model round Pi's AbortSignal reaches LocalProviderExecutor and the
+OpenAiStandardClient's existing request-scoped controller/XHR. Returning the
+provider iterator cancels only its own still-active request. Late setup results
+are closed and never enter Pi; stale request cleanup cannot cancel the next
+request or overwrite its Responses continuation. The provider's own request
+timeout remains distinct from the overall Agent deadline.
+
+Chat Completions accepts a recognized finish_reason or an explicit [DONE]
+sentinel for text-only compatibility. EOF alone is not a successful finish,
+and [DONE] without tool_calls confirmation never authorizes a pending call.
+Responses requires its explicit terminal response event. Incomplete/filtered
+output remains non-successful (Pi length); invalid or unknown Chat finish
+reasons and missing terminals are protocol errors. Pi buffers tool calls
+until confirmed completion, and does not dispatch partial calls. Already
+received text is delivered before transport errors; failed streams retain the
+existing rule against persisting a partial assistant reply as normal history.
+Only explicit stop is eligible for successful-turn Memory consolidation.
+
 MOB-115 catalog refresh validates ownership, sensitive-result policies and
 disclosure availability before atomically replacing manifests, service
 descriptors, revision and derived service context. Pi's next round uses the

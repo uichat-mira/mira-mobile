@@ -1422,7 +1422,9 @@ const createPersonalizationRuntime = async (
   const credentialStore = new MemoryProviderCredentialStore();
   await credentialStore.save(config.id, 'sk-test');
   const repository = new LocalSessionRepository(new MemoryLocalKeyValueStore());
-  const streamMessages = jest.fn(async () => (async function* () {})());
+  const streamMessages = jest.fn(async () => (async function* () {
+    yield { type: 'finish' as const, reason: 'stop' };
+  })());
   const runtime = new LocalProviderRuntime({
     configStore,
     credentialStore,
@@ -1530,7 +1532,7 @@ describe('LocalProviderRuntime personalization context', () => {
 
     await expect(
       drain(await runtime.sendMessage(session.id, '你好')),
-    ).resolves.toEqual([]);
+    ).resolves.toEqual([{ type: 'finish', reason: 'stop' }]);
 
     const messages = firstRequestMessages(streamMessages);
     expect(messages.some((message) => message.role === 'system')).toBe(false);
