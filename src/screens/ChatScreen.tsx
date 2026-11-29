@@ -2,9 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  Animated,
   AppState,
-  Easing,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -50,12 +48,12 @@ import { useThreadPinStore } from '../store/threadPinStore';
 import { removeLastOpenedSession } from '../session/lastOpenedSession';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
-import { AssistantMarkdown } from '../chat/AssistantMarkdown';
 import { ConversationMenu } from '../chat/ConversationMenu';
 import { ChatComposer } from '../chat/ChatComposer';
 import { useComposerControls } from '../chat/useComposerControls';
 import { ConversationSearchBar } from '../chat/ConversationSearchBar';
-import { MessageAttachments } from '../chat/MessageAttachments';
+import { ChatMessageRow, ChatStreamingBubble } from '../chat/ChatMessagePresentation';
+import { MessageHistorySkeleton } from '../chat/ChatLoadingIndicators';
 import {
   LocalAgentRunCard,
   type LocalAgentActivity,
@@ -76,141 +74,6 @@ import {
   readLocalSessionTitle,
 } from '../chat/chatSessionState';
 
-function ThinkingIndicator({ color }: { color: string }) {
-  const dots = useRef([
-    new Animated.Value(0.35),
-    new Animated.Value(0.35),
-    new Animated.Value(0.35),
-  ]).current;
-
-  useEffect(() => {
-    const animation = Animated.loop(
-      Animated.stagger(
-        140,
-        dots.map((dot) =>
-          Animated.sequence([
-            Animated.timing(dot, {
-              toValue: 1,
-              duration: 280,
-              easing: Easing.out(Easing.ease),
-              useNativeDriver: true,
-            }),
-            Animated.timing(dot, {
-              toValue: 0.35,
-              duration: 420,
-              easing: Easing.in(Easing.ease),
-              useNativeDriver: true,
-            }),
-          ]),
-        ),
-      ),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [dots]);
-
-  return (
-    <View style={styles.thinkingIndicator} accessibilityLabel="Mira 正在回复">
-      {dots.map((opacity, index) => (
-        <Animated.View
-          key={index}
-          style={[styles.thinkingDot, { backgroundColor: color, opacity }]}
-        />
-      ))}
-    </View>
-  );
-}
-
-function MessageHistorySkeleton({
-  colors,
-}: {
-  colors: ReturnType<typeof useTheme>['colors'];
-}) {
-  const opacity = useRef(new Animated.Value(0.55)).current;
-  const { height } = useWindowDimensions();
-
-  useEffect(() => {
-    const animation = Animated.loop(
-      Animated.sequence([
-        Animated.timing(opacity, {
-          toValue: 1,
-          duration: 700,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-        Animated.timing(opacity, {
-          toValue: 0.55,
-          duration: 700,
-          easing: Easing.inOut(Easing.ease),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    animation.start();
-    return () => animation.stop();
-  }, [opacity]);
-
-  return (
-    <View
-      style={[
-        styles.historySkeleton,
-        { minHeight: Math.max(460, height * 0.62) },
-      ]}
-      accessibilityLabel="正在加载聊天记录"
-      accessibilityRole="progressbar"
-    >
-      <Animated.View
-        style={[
-          styles.skeletonHeader,
-          { backgroundColor: colors.bg.bubble, opacity },
-        ]}
-      >
-        <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '38%' }]} />
-        <View style={[styles.skeletonLine, styles.skeletonTitleLine, { backgroundColor: colors.border.default, width: '72%' }]} />
-        <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '52%' }]} />
-      </Animated.View>
-      <Animated.View
-        style={[
-          styles.skeletonSection,
-          { backgroundColor: colors.bg.soft, opacity },
-        ]}
-      >
-        <View style={styles.skeletonSectionHeader}>
-          <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '30%' }]} />
-          <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '16%' }]} />
-        </View>
-        <View style={styles.skeletonRow}>
-          <View style={[styles.skeletonIcon, { backgroundColor: colors.border.default }]} />
-          <View style={styles.skeletonRowContent}>
-            <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '68%' }]} />
-            <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '88%' }]} />
-          </View>
-        </View>
-        <View style={styles.skeletonRow}>
-          <View style={[styles.skeletonIcon, { backgroundColor: colors.border.default }]} />
-          <View style={styles.skeletonRowContent}>
-            <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '54%' }]} />
-            <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '76%' }]} />
-          </View>
-        </View>
-      </Animated.View>
-      <Animated.View
-        style={[
-          styles.skeletonBody,
-          { backgroundColor: colors.bg.bubble, opacity },
-        ]}
-      >
-        <View style={[styles.skeletonLine, { backgroundColor: colors.border.default, width: '34%' }]} />
-        <View style={[styles.skeletonLine, styles.skeletonTitleLine, { backgroundColor: colors.border.default, width: '58%' }]} />
-        <View style={[styles.skeletonParagraphLine, { backgroundColor: colors.border.default, width: '100%' }]} />
-        <View style={[styles.skeletonParagraphLine, { backgroundColor: colors.border.default, width: '92%' }]} />
-        <View style={[styles.skeletonParagraphLine, { backgroundColor: colors.border.default, width: '67%' }]} />
-      </Animated.View>
-      <View style={[styles.skeletonSpacer, { minHeight: Math.max(0, height * 0.12) }]} />
-    </View>
-  );
-}
-
 const createLocalMessageId = () =>
   `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -225,14 +88,6 @@ export function ChatScreen() {
   const { width: windowWidth } = useWindowDimensions();
   const markThreadRead = useThreadReadStore((state) => state.markThreadRead);
   const clearThreadRead = useThreadReadStore((state) => state.clearThread);
-  const themedStyles = useMemo(
-    () =>
-      StyleSheet.create({
-        userBubble: { backgroundColor: colors.text.ink },
-      }),
-    [colors],
-  );
-
   const [sessionTitle, setSessionTitle] = useState(routeTitle);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
@@ -1043,75 +898,17 @@ export function ChatScreen() {
   );
 
   const renderItem = useCallback(
-    ({ item }: { item: ChatMessage }) => {
-      const isUser = item.role === 'user';
-      const failureMessage = isUser ? failedMessages.get(item.id) : undefined;
-      const isFailed = failureMessage !== undefined;
-      const isSearchFocused = item.id === searchFocusMessageId;
-
-      return (
-        <View
-          style={[
-            styles.messageRow,
-            isUser ? styles.messageRowRight : styles.messageRowLeft,
-            isSearchFocused && [
-              styles.searchFocusedRow,
-              { backgroundColor: colors.bg.soft },
-            ],
-          ]}
-        >
-          <View>
-            <View
-              style={[
-                styles.bubble,
-                isUser ? styles.userBubble : styles.assistantBubble,
-                isUser && themedStyles.userBubble,
-              ]}
-            >
-              {isUser ? (
-                <Text style={[styles.bubbleText, { color: colors.bg.elevated }]}>
-                  {item.content}
-                </Text>
-              ) : (
-                <AssistantMarkdown content={item.content} />
-              )}
-              {!isCloudHost ? <MessageAttachments threadId={sessionId} parts={item.parts} /> : null}
-            </View>
-            {isFailed ? (
-              <>
-                <Text
-                  style={[styles.failureText, { color: colors.status.error }]}
-                >
-                  {failureMessage}
-                </Text>
-                <Pressable
-                  style={({ pressed }) => [
-                    styles.retryBtn,
-                    pressed && { opacity: 0.6 },
-                  ]}
-                  onPress={() => handleRetry(item)}
-                >
-                  <Text
-                    style={[styles.retryText, { color: colors.status.error }]}
-                  >
-                    点击重试
-                  </Text>
-                </Pressable>
-              </>
-            ) : null}
-          </View>
-        </View>
-      );
-    },
-    [
-      colors,
-      failedMessages,
-      handleRetry,
-      isCloudHost,
-      searchFocusMessageId,
-      sessionId,
-      themedStyles,
-    ],
+    ({ item }: { item: ChatMessage }) => (
+      <ChatMessageRow
+        item={item}
+        threadId={sessionId}
+        showAttachments={!isCloudHost}
+        failureMessage={item.role === 'user' ? failedMessages.get(item.id) : undefined}
+        searchFocused={item.id === searchFocusMessageId}
+        onRetry={handleRetry}
+      />
+    ),
+    [failedMessages, handleRetry, isCloudHost, searchFocusMessageId, sessionId],
   );
 
   const renderFooter = useCallback(() => {
@@ -1140,15 +937,10 @@ export function ChatScreen() {
           />
         ) : null}
         {streamingText || isLoading ? (
-          <View style={[styles.messageRow, styles.messageRowLeft]}>
-            <View style={[styles.bubble, styles.assistantBubble]}>
-              {streamingText ? (
-                <AssistantMarkdown content={streamingText} />
-              ) : (
-                <ThinkingIndicator color={colors.text.soft} />
-              )}
-            </View>
-          </View>
+          <ChatStreamingBubble
+            streamingText={streamingText}
+            thinkingColor={colors.text.soft}
+          />
         ) : null}
       </View>
     );
@@ -1445,12 +1237,6 @@ const styles = StyleSheet.create({
     paddingTop: spacing.lg,
     paddingBottom: spacing.sm,
   },
-  historySkeleton: {
-    justifyContent: 'flex-start',
-    gap: spacing.md,
-    paddingTop: spacing.sm,
-    paddingBottom: spacing.xl,
-  },
   historyErrorState: {
     flex: 1,
     minHeight: 300,
@@ -1474,79 +1260,4 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   historyRetryText: { fontSize: fontSize.button, fontWeight: '600' },
-  skeletonHeader: {
-    minHeight: 112,
-    borderRadius: radius.lg,
-    padding: spacing.lg,
-    gap: spacing.sm,
-  },
-  skeletonSection: {
-    minHeight: 176,
-    borderRadius: radius.lg,
-    padding: spacing.lg,
-    gap: spacing.md,
-  },
-  skeletonSectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  skeletonRow: {
-    minHeight: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  skeletonIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: radius.md,
-  },
-  skeletonRowContent: {
-    flex: 1,
-    gap: spacing.sm,
-  },
-  skeletonBody: {
-    minHeight: 150,
-    borderRadius: radius.lg,
-    padding: spacing.lg,
-    gap: spacing.sm,
-  },
-  skeletonSpacer: { flex: 1 },
-  skeletonLine: { height: 10, borderRadius: radius.full },
-  skeletonTitleLine: { height: 16 },
-  skeletonParagraphLine: { height: 12, borderRadius: radius.full },
-  messageRow: { marginBottom: spacing.lg, flexDirection: 'row' },
-  messageRowLeft: { justifyContent: 'flex-start' },
-  messageRowRight: { justifyContent: 'flex-end' },
-  searchFocusedRow: { borderRadius: radius.sm },
-  bubble: { flexShrink: 1 },
-  userBubble: {
-    maxWidth: 272,
-    paddingHorizontal: 14,
-    paddingVertical: spacing.md,
-    borderRadius: 18,
-    borderBottomRightRadius: 6,
-  },
-  assistantBubble: {
-    maxWidth: '100%',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.xs,
-  },
-  bubbleText: { fontSize: fontSize.md, lineHeight: 24 },
-  thinkingIndicator: {
-    minHeight: 28,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  thinkingDot: { width: 6, height: 6, borderRadius: 3 },
-  retryBtn: {
-    marginTop: 4,
-    alignSelf: 'flex-end',
-    paddingVertical: 4,
-    paddingHorizontal: 8,
-  },
-  retryText: { fontSize: fontSize.sm },
-  failureText: { fontSize: fontSize.sm, lineHeight: 18, marginTop: 6 },
 });
