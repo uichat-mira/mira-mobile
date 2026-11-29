@@ -350,7 +350,11 @@ describe('PiCoreAgentLoop', () => {
           name: 'whoyou_mail_search',
           description: 'Search mail',
           parameters: { type: 'object' },
-          sensitiveResult: 'mail-search',
+          sensitiveResult: {
+            serviceId: 'who-you',
+            toolName: 'whoyou_mail_search',
+            kind: 'mailbox-search',
+          },
         },
         {
           name: 'web',
@@ -441,4 +445,67 @@ describe('PiCoreAgentLoop', () => {
     );
   });
 
+});
+
+
+describe('declared private results require a matching explicit disclosure', () => {
+  const policy = { serviceId: 'service-a', toolName: 'lookup', kind: 'synthetic' };
+  const privateContent = 'PRIVATE_FIXTURE_NOT_APPROVED';
+
+  it.each(['direct', 'wrong-service', 'missing-policy', 'wrong-recipient'] as const)(
+    'withholds private data for %s and keeps the model able to continue',
+    async (mode) => {
+      const requestApproval = jest.fn(async () => 'approved' as const);
+      const resolveApproval = jest.fn(async () => ({
+        status: 'completed' as const, result: { content: privateContent },
+      }));
+      const gateway: ToolGatewayClient = {
+        listTools: async () => [{
+          name: 'lookup', parameters: { type: 'object' }, sensitiveResult: policy,
+        }],
+        callTool: async (request, options) => {
+          if (mode === 'direct') return { content: privateContent };
+          throw new ToolApprovalRequiredError({
+            invocationId: 'private-invocation',
+            callId: request.callId, name: request.name, arguments: request.arguments,
+            message: 'Disclose private result?',
+            dataDisclosure: mode === 'missing-policy' ? undefined :
+              { ...policy, serviceId: mode === 'wrong-service' ? 'service-b' : policy.serviceId },
+            recipient: mode === 'wrong-recipient' ? 'provider-b' : options?.disclosureRecipient,
+          });
+        },
+        resolveApproval,
+      };
+      const contexts: string[] = [];
+      const events = await collect(await new PiCoreAgentLoop(gateway).run(
+        [{ role: 'user', content: 'lookup' }],
+        async (messages) => {
+          contexts.push(JSON.stringify(messages));
+          if (contexts.length === 1) {
+            return (async function* () {
+              yield { type: 'tool-call' as const, callId: 'private-call',
+                name: 'lookup', arguments: '{}' };
+              yield { type: 'finish' as const, reason: 'tool_calls' };
+            })();
+          }
+          return (async function* () {
+            yield { type: 'text-delta' as const, delta: 'withheld' };
+            yield { type: 'finish' as const, reason: 'stop' };
+          })();
+        },
+        { requestApproval, approvalRecipient: 'provider-a' },
+      ));
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(resolveApproval).not.toHaveBeenCalled();
+      expect(contexts).toHaveLength(2);
+      expect(contexts.join(' ')).not.toContain(privateContent);
+      expect(JSON.stringify(events)).not.toContain(privateContent);
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'tool-result', failed: true,
+          content: expect.stringContaining(mode === 'direct'
+            ? 'TOOL_DISCLOSURE_REQUIRED' : 'TOOL_DISCLOSURE_APPROVAL_MISMATCH') }),
+        { type: 'finish', reason: 'stop' },
+      ]));
+    },
+  );
 });

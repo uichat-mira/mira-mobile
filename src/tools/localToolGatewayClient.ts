@@ -6,9 +6,14 @@ import {
   type ToolApprovalResolution,
   type ToolCallRequest,
   type ToolCallResult,
+  type ToolCallOptions,
   type ToolGatewayClient,
   type ToolManifest,
 } from './toolGatewayClient';
+import {
+  sensitiveResultIdentity,
+  validateSensitiveResultPolicy,
+} from './dataDisclosure';
 import { webToolDefinition } from './localTools/webTool';
 
 export interface LocalToolContext {
@@ -101,6 +106,8 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
   private nextApprovalId = 0;
   private pendingApproval: {
     approval: ToolApprovalRequest;
+    disclosureIdentity: string | null;
+    recipient: string | null;
     tool: LocalToolDefinition;
     args: Record<string, unknown>;
     expiresAt: number;
@@ -123,7 +130,7 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
 
   async callTool(
     request: ToolCallRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolCallResult> {
     const tool = this.toolsByName.get(request.name);
     if (!tool) {
@@ -134,8 +141,23 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
     }
 
     const args = parseArguments(request.arguments);
+    const disclosure = validateSensitiveResultPolicy(tool.manifest);
+    if (disclosure && !tool.disclosure) {
+      throw new ToolGatewayError(
+        'TOOL_DISCLOSURE_REQUIRED',
+        'Protected tool result requires an explicit disclosure approval',
+      );
+    }
     if (tool.disclosure) {
+      // A per-call gate and the trusted result policy must agree in both directions.
+      if (!disclosure) {
+        throw new ToolGatewayError(
+          'TOOL_DISCLOSURE_POLICY_MISSING',
+          `Local tool ${tool.manifest.name} requires disclosure but declares no trusted data policy`,
+        );
+      }
       const display = disclosureArguments(tool, args);
+      const recipient = options?.disclosureRecipient?.trim() || null;
       const approval: ToolApprovalRequest = {
         invocationId: `local-disclosure-${++this.nextApprovalId}`,
         callId: request.callId,
@@ -143,11 +165,18 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
         arguments: request.arguments,
         message: tool.disclosure.message + display.detail,
         scope: tool.disclosure.scope,
+        dataDisclosure: disclosure,
+        ...(recipient ? { recipient } : {}),
       };
       // Only one outstanding Local Agent invocation exists per run. A later
       // request revokes the old permission; stale decisions are never reused.
       this.pendingApproval = {
-        approval, tool, args: display.args, expiresAt: Date.now() + 5 * 60 * 1000,
+        approval,
+        disclosureIdentity: sensitiveResultIdentity(disclosure),
+        recipient,
+        tool,
+        args: display.args,
+        expiresAt: Date.now() + 5 * 60 * 1000,
       };
       throw new ToolApprovalRequiredError(approval);
     }
@@ -159,27 +188,34 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
   async resolveApproval(
     approval: ToolApprovalRequest,
     decision: ToolApprovalDecision,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolApprovalResolution> {
     const pending = this.pendingApproval;
     this.pendingApproval = null;
+    const suppliedIdentity = approval.dataDisclosure
+      ? sensitiveResultIdentity(approval.dataDisclosure)
+      : null;
+    const suppliedRecipient = approval.recipient?.trim() || null;
     if (!pending ||
         pending.expiresAt <= Date.now() ||
         pending.approval.invocationId !== approval.invocationId ||
         pending.approval.callId !== approval.callId ||
         pending.approval.name !== approval.name ||
-        pending.approval.arguments !== approval.arguments) {
-      throw new ToolGatewayError('TOOL_APPROVAL_STALE', '本次邮件授权已失效，请重新请求。');
+        pending.approval.arguments !== approval.arguments ||
+        pending.disclosureIdentity !== suppliedIdentity ||
+        pending.recipient !== suppliedRecipient ||
+        pending.recipient !== (options?.disclosureRecipient?.trim() || null)) {
+      throw new ToolGatewayError('TOOL_APPROVAL_STALE', '本次数据披露授权已失效，请重新请求。');
     }
     if (decision === 'rejected') return { status: 'rejected' };
     if (options?.signal?.aborted) {
-      throw new ToolGatewayError('TOOL_CANCELLED', '邮件读取已取消。');
+      throw new ToolGatewayError('TOOL_CANCELLED', '数据读取已取消。');
     }
     const result = await pending.tool.call(pending.args, {
       ...(options?.signal ? { signal: options.signal } : {}),
     });
     if (options?.signal?.aborted) {
-      throw new ToolGatewayError('TOOL_CANCELLED', '邮件读取已取消。');
+      throw new ToolGatewayError('TOOL_CANCELLED', '数据读取已取消。');
     }
     return { status: 'completed', result };
   }

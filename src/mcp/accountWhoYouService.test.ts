@@ -187,8 +187,16 @@ describe('Who You trusted MCP service discovery', () => {
     ]);
     expect(snapshot.tools[0].parameters).toEqual(tools[2].inputSchema);
     expect(snapshot.tools[1].parameters).toEqual(tools[3].inputSchema);
-    expect(snapshot.tools[0].sensitiveResult).toBe('mail-search');
-    expect(snapshot.tools[1].sensitiveResult).toBe('mail-body');
+    expect(snapshot.tools[0].sensitiveResult).toEqual({
+      serviceId: accountServiceIdentity({appId:APP_ID,serviceId:'who-you',resource:MCP_URL}),
+      toolName: 'whoyou_mail_search',
+      kind: 'mailbox-search',
+    });
+    expect(snapshot.tools[1].sensitiveResult).toEqual({
+      serviceId: accountServiceIdentity({appId:APP_ID,serviceId:'who-you',resource:MCP_URL}),
+      toolName: 'whoyou_mail_message_get',
+      kind: 'mailbox-message',
+    });
     expect(snapshot.service.capabilities).toEqual([{
       id: 'who-you.mail.read',
       name: 'who-you.mail.read',

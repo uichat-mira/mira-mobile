@@ -634,8 +634,8 @@ describe('PiCoreAgentLoop', () => {
 
 describe('MOB-086 Local Agent mail privacy', () => {
   const tools = [
-    { name: 'whoyou_mail_search', parameters: { type: 'object' }, sensitiveResult: 'mail-search' as const, requiresApproval: true },
-    { name: 'whoyou_mail_message_get', parameters: { type: 'object' }, sensitiveResult: 'mail-body' as const, requiresApproval: true },
+    { name: 'whoyou_mail_search', parameters: { type: 'object' }, sensitiveResult: { serviceId: 'who-you', toolName: 'whoyou_mail_search', kind: 'mailbox-search' }, requiresApproval: true },
+    { name: 'whoyou_mail_message_get', parameters: { type: 'object' }, sensitiveResult: { serviceId: 'who-you', toolName: 'whoyou_mail_message_get', kind: 'mailbox-message' }, requiresApproval: true },
     { name: 'remote_post', parameters: { type: 'object' }, destructive: true },
   ];
 
@@ -645,13 +645,15 @@ describe('MOB-086 Local Agent mail privacy', () => {
     const offered: string[][] = [];
     const gateway: ToolGatewayClient = {
       listTools: async () => tools,
-      callTool: async request => {
+      callTool: async (request, options) => {
         calls.push({ name: request.name, arguments: request.arguments });
         if (request.name === 'whoyou_mail_search' ||
             request.name === 'whoyou_mail_message_get') {
           throw new ToolApprovalRequiredError({
             invocationId: `inv-${calls.length}`, callId: request.callId,
             name: request.name, arguments: request.arguments, message: 'Disclosure requested',
+            dataDisclosure: tools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'remote-result' };
@@ -731,12 +733,14 @@ describe('MOB-086 Local Agent mail privacy', () => {
     const called: string[] = [];
     const gateway: ToolGatewayClient = {
       listTools: async () => tools,
-      callTool: async request => {
+      callTool: async (request, options) => {
         called.push(request.name);
         if (request.name === 'whoyou_mail_search') {
           throw new ToolApprovalRequiredError({
             invocationId: 'inv-batch', callId: request.callId,
             name: request.name, arguments: request.arguments, message: 'Disclosure requested',
+            dataDisclosure: tools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'remote-result' };
@@ -774,17 +778,30 @@ describe('MOB-086 Local Agent mail privacy', () => {
 });
 
 
-it('fails closed before model invocation when a mail manifest loses its privacy role', async () => {
+it('fails closed before model invocation when a disclosure policy names an untrusted service', async () => {
   const model = jest.fn();
   const gateway: ToolGatewayClient = {
-    listTools: async () => [
-      { name: 'whoyou_mail_search', parameters: { type: 'object' } },
-      { name: 'remote_post', parameters: { type: 'object' } },
-    ],
+    listTools: async () => [],
+    discoverTools: async () => ({
+      tools: [
+        {
+          name: 'lookup',
+          parameters: { type: 'object' },
+          sensitiveResult: {
+            serviceId: 'untrusted-service',
+            toolName: 'lookup',
+            kind: 'synthetic',
+          },
+        },
+        { name: 'remote_post', parameters: { type: 'object' } },
+      ],
+      services: [{ id: 'trusted-service', name: 'Trusted', toolNames: ['lookup', 'remote_post'] }],
+      notices: [],
+    }),
     callTool: jest.fn(async () => ({ content: 'unexpected' })),
   };
   await expect(new PiCoreAgentLoop(gateway).run([{ role: 'user', content: 'test' }], model))
-    .rejects.toMatchObject({ code: 'MAIL_TOOL_POLICY_INVALID' });
+    .rejects.toMatchObject({ code: 'TOOL_DISCLOSURE_POLICY_INVALID' });
   expect(model).not.toHaveBeenCalled();
 });
 

@@ -3,6 +3,7 @@ import type { OpenAiMessage } from '../provider/openAiStandardClient';
 import type { PersonalizationSettings } from '../settings/personalizationSettings';
 import type { LocalMemoryService } from '../memory';
 import { buildLocalPersonalizationContext } from './localPersonalizationContext';
+import { hasLocalSensitiveData } from '../local/localDataProtection';
 import { buildMemoryContext } from '../memory';
 
 // Local request context assembly for the Local Provider runtime.
@@ -59,13 +60,10 @@ export async function assembleLocalRequestContext(
   dependencies: LocalRequestContextDependencies,
 ): Promise<LocalRequestContext> {
   const messages = canonicalMessages
-    // Per-call consent to disclose email content expires after that turn.
-    // Keep the derived answer visible in local history without silently
+    // Per-call consent to disclose private service data expires after that
+    // turn. Keep the derived answer visible in local history without silently
     // resending it to any Local Provider on later model requests.
-    .filter(message =>
-      !(message.role === 'assistant' &&
-        message.metadata?.localMailPrivate === true),
-    )
+    .filter(message => !(message.role === 'assistant' && hasLocalSensitiveData(message)))
     .map<OpenAiMessage>(message => ({
       role: message.role,
       content: message.content,

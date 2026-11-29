@@ -1,5 +1,6 @@
 import type { ChatMessage, Session } from '../types';
 import { localKeyValueStore, type LocalKeyValueStore } from '../storage/localKeyValueStore';
+import { LOCAL_SENSITIVE_DATA_METADATA_KEY, localSensitiveDataMetadata } from './localDataProtection';
 import {
   isAgentExecutionStrengthId,
   type AgentExecutionStrengthId,
@@ -23,6 +24,8 @@ interface StoredLocalSession {
     content: string;
     timestamp: string;
     /** This answer may be shown locally but must not enter later model context. */
+    sensitiveData?: true;
+    /** Legacy marker from the private-mail slice; never written, only migrated. */
     mailPrivate?: true;
   }>;
 }
@@ -70,8 +73,8 @@ const toMessage = (value: StoredLocalSession['messages'][number]): ChatMessage =
   role: value.role,
   content: value.content,
   timestamp: new Date(value.timestamp),
-  ...(value.mailPrivate === true
-    ? { metadata: { localMailPrivate: true } }
+  ...(value.sensitiveData === true || value.mailPrivate === true
+    ? { metadata: localSensitiveDataMetadata() }
     : {}),
 });
 
@@ -107,7 +110,9 @@ const parseStored = (value: unknown): StoredLocalSession => {
       role: item.role as ChatMessage['role'],
       content: item.content,
       timestamp: item.timestamp,
-      ...(item.mailPrivate === true ? { mailPrivate: true as const } : {}),
+      ...(item.sensitiveData === true || item.mailPrivate === true
+        ? { sensitiveData: true as const }
+        : {}),
     };
   });
   const hasStrength = Object.prototype.hasOwnProperty.call(record, 'agentStrength');
@@ -280,8 +285,8 @@ export class LocalSessionRepository {
           content: message.content,
           timestamp: message.timestamp.toISOString(),
           ...(message.role === 'assistant' &&
-              message.metadata?.localMailPrivate === true
-            ? { mailPrivate: true as const }
+              message.metadata?.[LOCAL_SENSITIVE_DATA_METADATA_KEY] === true
+            ? { sensitiveData: true as const }
             : {}),
         }));
       if (nextMessages.length === 0) return;

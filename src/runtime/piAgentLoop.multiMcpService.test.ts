@@ -1,5 +1,6 @@
 import type { OpenAiMessage, OpenAiTool } from '../provider/openAiStandardClient';
 import { PiCoreAgentLoop } from './piAgentLoop';
+import type { RuntimeEvent } from './conversationRuntime';
 import {
   TOOL_DISCLOSURE_TOOL,
   ToolApprovalRequiredError,
@@ -180,6 +181,7 @@ const execution = (
   runtime: FixtureRuntime,
   client: McpProtocolClient,
   protectedTools: ReadonlySet<string>,
+  manifests: readonly ToolManifest[],
 ): ToolGatewayClient => {
   const execute = async (request: ToolCallRequest): Promise<ToolCallResult> => {
     const result = await client.callTool(
@@ -190,7 +192,7 @@ const execution = (
   };
   return {
     listTools: async () => [],
-    callTool: async (request) => {
+    callTool: async (request, options) => {
       if (protectedTools.has(request.name)) {
         throw new ToolApprovalRequiredError({
           invocationId: `inv-${runtime.fixture.id}-${request.callId}`,
@@ -198,6 +200,8 @@ const execution = (
           name: request.name,
           arguments: request.arguments,
           message: `send ${runtime.fixture.id} result to the model`,
+          dataDisclosure: manifests.find(tool => tool.name === request.name)?.sensitiveResult,
+          recipient: options?.disclosureRecipient,
         });
       }
       return execute(request);
@@ -221,7 +225,7 @@ const snapshotFor = async (options: {
     permittedAccess: Array<'read' | 'write' | 'send' | 'destructive'>;
     permittedToolNames: string[];
     initialToolNames: string[];
-    sensitiveResultFor?: (name: string) => ToolManifest['sensitiveResult'];
+    sensitiveResultFor?: (name: string) => string | undefined;
   };
   protectedTools?: ReadonlySet<string>;
 }) => {
@@ -260,6 +264,7 @@ const snapshotFor = async (options: {
       runtime,
       client,
       options.protectedTools ?? new Set(),
+      projection.tools,
     ),
     assertCurrent: runtime.assertCurrent,
   };
@@ -383,8 +388,8 @@ describe('Pi Core over two independent MCP service bindings', () => {
         permittedToolNames: ['whoyou_mail_search', 'whoyou_mail_message_get'],
         initialToolNames: ['whoyou_mail_search'],
         sensitiveResultFor: (name) => name === 'whoyou_mail_search'
-          ? 'mail-search'
-          : name === 'whoyou_mail_message_get' ? 'mail-body' : undefined,
+          ? 'mailbox-search'
+          : name === 'whoyou_mail_message_get' ? 'mailbox-message' : undefined,
       },
       protectedTools: new Set(['whoyou_mail_search', 'whoyou_mail_message_get']),
     });
@@ -538,8 +543,8 @@ describe('Pi Core over two independent MCP service bindings', () => {
         permittedToolNames: ['whoyou_mail_search', 'whoyou_mail_message_get'],
         initialToolNames: ['whoyou_mail_search', 'whoyou_mail_message_get'],
         sensitiveResultFor: (name) => name === 'whoyou_mail_search'
-          ? 'mail-search'
-          : name === 'whoyou_mail_message_get' ? 'mail-body' : undefined,
+          ? 'mailbox-search'
+          : name === 'whoyou_mail_message_get' ? 'mailbox-message' : undefined,
       },
       protectedTools: new Set(['whoyou_mail_search', 'whoyou_mail_message_get']),
     });
@@ -694,6 +699,21 @@ describe('Pi Core over two independent MCP service bindings', () => {
     expect(neutral.callArguments[0]).toEqual({ query: 'fixture body' });
     expect(neutral.callArguments[1]).toEqual({ value: 'workspace://fixture/item-42' });
     expect(whoYou.callArguments[2]).toEqual({ query: 'mira again', cursor: 'cursor-2' });
+    const protectedResults = events.filter(
+      (event): event is Extract<RuntimeEvent, { type: 'tool-result' }> =>
+        event.type === 'tool-result' && event.dataDisclosure !== undefined,
+    );
+    expect(protectedResults.map(event => event.dataDisclosure)).toEqual([
+      { serviceId: 'who-you', toolName: 'whoyou_mail_search', kind: 'mailbox-search' },
+      { serviceId: 'who-you', toolName: 'whoyou_mail_message_get', kind: 'mailbox-message' },
+      { serviceId: 'who-you', toolName: 'whoyou_mail_search', kind: 'mailbox-search' },
+    ]);
+    const neutralResults = events.filter(
+      (event): event is Extract<RuntimeEvent, { type: 'tool-result' }> =>
+        event.type === 'tool-result' && event.name.startsWith('neutral_'),
+    );
+    expect(neutralResults.length).toBeGreaterThan(0);
+    expect(neutralResults.every(event => event.dataDisclosure === undefined)).toBe(true);
     expect(requestApproval).toHaveBeenCalledTimes(3);
     expect(events.filter((event) => event.type === 'approval-required')).toHaveLength(3);
     expect(events.filter((event) => event.type === 'tool-result')).toHaveLength(6);
