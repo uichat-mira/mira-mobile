@@ -5,10 +5,12 @@ import type { OpenAiMessage, OpenAiTool } from '../provider/openAiStandardClient
 
 import type { RuntimeEvent } from './conversationRuntime';
 import { abortError } from './piAgentErrors';
+import { RemoteHostError } from '../api/remoteHttp';
 
 export type AgentModelCall = (
   messages: readonly OpenAiMessage[],
   tools: readonly OpenAiTool[],
+  signal?: AbortSignal,
 ) => Promise<AsyncIterable<RuntimeEvent>>;
 
 const createUsage = (): Usage => ({
@@ -215,6 +217,35 @@ const nextWithAbort = <T>(
     );
   });
 
+// Production requests receive Pi's signal. The wait also releases the Run
+// if an injected executor fails to settle; a late iterator is closed, not used.
+const openProviderStream = (
+  open: () => Promise<AsyncIterable<RuntimeEvent>>,
+  signal?: AbortSignal,
+): Promise<AsyncIterable<RuntimeEvent>> => {
+  if (!signal) return open();
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve().then(() => {
+      if (signal.aborted) throw abortError();
+      return open();
+    }).then(providerStream => {
+      if (signal.aborted) {
+        Promise.resolve().then(() => providerStream[Symbol.asyncIterator]().return?.())
+          .catch(() => undefined);
+        reject(abortError());
+      } else {
+        resolve(providerStream);
+      }
+    }, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+};
+
+const invalidCompletion = (message: string) =>
+  new RemoteHostError('INVALID_PROVIDER_EVENT', message);
+
 const toStopReason = (reason: string | null | undefined): {
   stopReason: AssistantMessage['stopReason'];
   doneReason: 'stop' | 'length' | 'toolUse';
@@ -222,10 +253,11 @@ const toStopReason = (reason: string | null | undefined): {
   if (reason === 'tool_calls' || reason === 'toolUse') {
     return { stopReason: 'toolUse', doneReason: 'toolUse' };
   }
-  if (reason === 'length') {
+  if (reason === 'length' || reason === 'content_filter' || reason === 'incomplete') {
     return { stopReason: 'length', doneReason: 'length' };
   }
-  return { stopReason: 'stop', doneReason: 'stop' };
+  if (reason === 'stop') return { stopReason: 'stop', doneReason: 'stop' };
+  throw invalidCompletion('Provider stream has no recognized terminal reason');
 };
 
 /**
@@ -261,16 +293,21 @@ export const createPiStreamFn = (
         if (signal?.aborted) throw abortError();
         const finalSummary = isFinalSummary();
         let summaryRequestedTools = false;
-        const providerStream = await modelCall(
+        const providerStream = await openProviderStream(() => modelCall(
           prepareMessages(toOpenAiMessages(context.messages)),
           getCurrentTools(context.messages).map(toTool),
-        );
+          signal,
+        ), signal);
         stream.push({ type: 'start', partial: output });
         iterator = providerStream[Symbol.asyncIterator]();
         while (true) {
           const next = await nextWithAbort(iterator, signal);
           if (next.done) break;
           const event = next.value;
+          if (finishReason !== undefined &&
+              (event.type === 'text-delta' || event.type === 'tool-call')) {
+            throw invalidCompletion('Provider emitted content after its terminal event');
+          }
           if (event.type === 'text-delta') {
             let block = output.content.find((item) => item.type === 'text');
             if (!block || block.type !== 'text') {
@@ -322,6 +359,7 @@ export const createPiStreamFn = (
             continue;
           }
           if (event.type === 'finish') {
+            if (finishReason !== undefined) throw invalidCompletion('Duplicate Provider terminal event');
             finishReason = event.reason;
             continue;
           }
@@ -333,10 +371,10 @@ export const createPiStreamFn = (
         if (signal?.aborted) throw abortError();
         // A tool-less final round cannot request another tool or another
         // summary. Keep partial text, but mark an incomplete response.
-        const { stopReason, doneReason } = toStopReason(
-          finalSummary && (summaryRequestedTools || finishReason === 'tool_calls' || finishReason == null)
-            ? 'length' : finishReason,
-        );
+        const terminal = toStopReason(finishReason);
+        const { stopReason, doneReason } = finalSummary &&
+          (summaryRequestedTools || terminal.doneReason === 'toolUse')
+          ? toStopReason('length') : terminal;
         output.stopReason = stopReason;
         // The Local Agent only acts on tool calls when the provider explicitly
         // finished with tool_calls. Do not let a malformed round execute tools
@@ -348,6 +386,7 @@ export const createPiStreamFn = (
           const calls = output.content.filter(
             (block): block is ToolCall => block.type === 'toolCall',
           );
+          if (calls.length === 0) throw invalidCompletion('Provider confirmed tool calls without a call');
           preflightCalls(calls);
           for (const call of calls) {
             const contentIndex = output.content.indexOf(call);
@@ -370,6 +409,7 @@ export const createPiStreamFn = (
         stream.end();
       } catch (error) {
         if (!signal?.aborted) onProviderError(error);
+        output.content = output.content.filter(block => block.type !== 'toolCall');
         output.stopReason = signal?.aborted ? 'aborted' : 'error';
         output.errorMessage =
           error instanceof Error ? error.message : String(error);

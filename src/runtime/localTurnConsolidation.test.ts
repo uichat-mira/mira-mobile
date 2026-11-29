@@ -55,7 +55,7 @@ describe('#227 isCompletedTurn', () => {
     ).toBe(true);
     expect(
       isCompletedTurn({ content: 'hi', sawError: false, paused: false, finished: true, finishReason: null }),
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it.each([
