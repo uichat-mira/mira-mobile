@@ -31,10 +31,10 @@ import {
 import {
   McpProtocolClient,
   McpProtocolError,
-  type McpResourceContent,
 } from './mcpProtocolClient';
 import {
   projectMcpService,
+  readOptionalCapabilityResource,
   type McpServiceProjection,
 } from './mcpServiceCapabilities';
 import type {
@@ -75,15 +75,7 @@ const normalizeThreadId = (threadId: string | undefined): string | undefined => 
   }
   return normalized;
 };
-const CAPABILITIES_MIME = 'application/json';
 const DESKTOP_REQUIRED_SCOPES = ['tools:read', 'tools:invoke'] as const;
-const DESKTOP_ALLOWED_ACCESS = [
-  'read',
-  'write',
-  'send',
-  'destructive',
-] as const;
-
 type DesktopRpcFetch = typeof fetch;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -354,49 +346,6 @@ const createCloudFetch = (
     }
   }) as typeof fetch;
 
-const readCapabilityResource = async (
-  client: McpProtocolClient,
-  signal?: AbortSignal,
-): Promise<unknown> => {
-  let resources;
-  try {
-    resources = await client.listResources(signal);
-  } catch (error) {
-    if (
-      error instanceof McpProtocolError &&
-      (error.kind === 'rejected' || error.kind === 'unsupported')
-    ) {
-      return undefined;
-    }
-    throw error;
-  }
-  const descriptor = resources.find(
-    entry => entry.uri === DESKTOP_MCP_RESOURCE_URI,
-  );
-  if (!descriptor) return undefined;
-  let contents: McpResourceContent[];
-  try {
-    contents = await client.readResource(descriptor.uri, signal);
-  } catch (error) {
-    if (
-      error instanceof McpProtocolError &&
-      (error.kind === 'rejected' || error.kind === 'unsupported')
-    ) {
-      return undefined;
-    }
-    throw error;
-  }
-  const content = contents.find(entry => entry.uri === descriptor.uri);
-  if (!content) return undefined;
-  const mime = (content.mimeType ?? descriptor.mimeType ?? '').toLowerCase();
-  if (mime !== CAPABILITIES_MIME) return { unsupportedMimeType: mime };
-  try {
-    return JSON.parse(content.text) as unknown;
-  } catch {
-    return { unparsable: true };
-  }
-};
-
 const parseDesktopResult = (
   value: unknown,
 ): RemoteToolInvocationProjection => {
@@ -630,7 +579,7 @@ const projectDesktop = async (input: {
   }
   const descriptors = await input.client.listTools(input.signal);
   const capabilityResource = serverInfo.resources
-    ? await readCapabilityResource(input.client, input.signal)
+    ? await readOptionalCapabilityResource(input.client, [DESKTOP_MCP_RESOURCE_URI], input.signal)
     : undefined;
   const projection: McpServiceProjection = projectMcpService({
     serviceId: DESKTOP_MCP_SERVICE_ID,
@@ -641,8 +590,6 @@ const projectDesktop = async (input: {
     capabilityResource,
     grantedScopes: input.grantedScopes,
     requiredScopes: DESKTOP_REQUIRED_SCOPES,
-    permittedAccess: DESKTOP_ALLOWED_ACCESS,
-    permittedToolNames: descriptors.map(tool => tool.name),
     serverInfo,
   });
   return {

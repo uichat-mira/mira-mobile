@@ -23,10 +23,9 @@ import {
   McpProtocolClient,
   McpProtocolError,
   MCP_PROTOCOL_VERSION,
-  type McpResourceContent,
   type McpToolDescriptor,
 } from './mcpProtocolClient';
-import { parseServiceCapabilitiesV1, projectMcpService } from './mcpServiceCapabilities';
+import { parseServiceCapabilitiesV1, projectMcpService, readOptionalCapabilityResource } from './mcpServiceCapabilities';
 import {
   McpServiceBinding,
   type McpServiceDiscovery,
@@ -55,7 +54,6 @@ const APP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,159}$/u;
 const BASE64URL_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const MAX_ENDPOINT_LENGTH = 2_048;
-const MAX_TEXT_RESULT_BYTES = 256 * 1024;
 
 
 export interface AccountServiceProtocol {
@@ -821,19 +819,6 @@ const capabilityResourceUri = (serviceId: string): string =>
   `mira://service/${serviceId}/capabilities`;
 
 /**
- * The only local bound on a service result. It is an explicit truncation marker
- * rather than a silently shortened complete-looking payload.
- */
-const boundToolResult = (value: string): string => {
-  if (value.length <= MAX_TEXT_RESULT_BYTES) return value;
-  return JSON.stringify({
-    truncated: true,
-    originalCharacters: value.length,
-    content: value.slice(0, MAX_TEXT_RESULT_BYTES),
-  });
-};
-
-/**
  * Converts one standard MCP tools/call result into the Mobile gateway result.
  *
  * A successful text-only result stays readable text; any structured content or
@@ -853,7 +838,7 @@ export const mcpToolCallResult = (result: unknown): ToolCallResult => {
   }
   if (result.isError === true) {
     return {
-      content: boundToolResult(JSON.stringify(result)),
+      content: JSON.stringify(result),
       isError: true,
     };
   }
@@ -861,22 +846,22 @@ export const mcpToolCallResult = (result: unknown): ToolCallResult => {
   const textOnly = content.every((block) =>
     isRecord(block) && block.type === 'text' && typeof block.text === 'string');
   if (textOnly && result.structuredContent === undefined) {
-    return { content: boundToolResult(content.map((block) => (block as { text: string }).text).join('')) };
+    return { content: content.map((block) => (block as { text: string }).text).join('') };
   }
   return {
-    content: boundToolResult(JSON.stringify({
+    content: JSON.stringify({
       content,
       ...(result.structuredContent !== undefined
         ? { structuredContent: result.structuredContent }
         : {}),
-    })),
+    }),
   };
 };
 
 /**
  * One generic execution adapter for every registered MCP service. It forwards
  * the model's arguments unchanged and returns the service's result unchanged
- * except for the explicit size bound above. A manifest that carries a trusted
+ * until the model-facing context budget is applied. A manifest carrying a trusted
  * `sensitiveResult` policy is still gated by the shared per-call disclosure
  * boundary; that gate never rewrites arguments or results.
  */
@@ -904,48 +889,6 @@ const createMcpExecutionGateway = (
     },
   }));
   return new LocalToolGatewayClient(definitions);
-};
-
-const readCapabilityResource = async (
-  client: McpProtocolClient,
-  serviceId: string,
-  serverName: string | null,
-  signal?: AbortSignal,
-): Promise<unknown> => {
-  let resources;
-  try {
-    resources = await client.listResources(signal);
-  } catch (error) {
-    if (error instanceof McpProtocolError &&
-        (error.kind === 'rejected' || error.kind === 'unsupported')) {
-      return undefined;
-    }
-    throw error;
-  }
-  const candidates = [capabilityResourceUri(serviceId),
-    ...(serverName ? [capabilityResourceUri(serverName)] : [])];
-  const descriptor = resources.find((entry) => candidates.includes(entry.uri));
-  if (!descriptor) return undefined;
-  const uri = descriptor.uri;
-  let contents: McpResourceContent[];
-  try {
-    contents = await client.readResource(uri, signal);
-  } catch (error) {
-    if (error instanceof McpProtocolError &&
-        (error.kind === 'rejected' || error.kind === 'unsupported')) {
-      return undefined;
-    }
-    throw error;
-  }
-  const content = contents.find((entry) => entry.uri === uri);
-  if (!content) return undefined;
-  const mime = (content.mimeType ?? descriptor.mimeType ?? '').toLowerCase();
-  if (mime !== 'application/json') return undefined;
-  try {
-    return JSON.parse(content.text) as unknown;
-  } catch {
-    return undefined;
-  }
 };
 
 export interface AccountServiceDiscoveryDeps {
@@ -1225,7 +1168,8 @@ export const discoverAccountMcpService = async (
   const { client, entry, credential, serverInfo, toolDescriptors, expiresAt, revision, accountId, assertCurrent } =
     await connectAccountMcpService(input, deps);
   const capabilityResource = serverInfo.resources
-    ? await readCapabilityResource(client, entry.definition.serviceId, serverInfo.serverName, input.signal)
+    ? await readOptionalCapabilityResource(client, [capabilityResourceUri(entry.definition.serviceId),
+        ...(serverInfo.serverName ? [capabilityResourceUri(serverInfo.serverName)] : [])], input.signal)
     : undefined;
   const serviceIdentity = accountServiceIdentity(entry.definition);
   assertConsistentServiceScopes(capabilityResource, serverInfo.serverName,
@@ -1239,8 +1183,6 @@ export const discoverAccountMcpService = async (
     capabilityResource,
     grantedScopes: credential.claims.scopes,
     requiredScopes: entry.definition.scopes,
-    permittedAccess: ['read', 'write', 'send', 'destructive'],
-    permittedToolNames: toolDescriptors.map(tool => tool.name),
     sensitiveResultFor: accountResultPolicy(entry.definition),
     serverInfo,
   });

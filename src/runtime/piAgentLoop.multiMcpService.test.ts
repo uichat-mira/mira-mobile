@@ -95,7 +95,7 @@ interface FixtureRuntime {
   assertCurrent: () => void;
 }
 
-const startFixture = (fixture: FixtureService): FixtureRuntime => {
+const startFixture = (fixture: FixtureService, visibleNames: readonly string[]): FixtureRuntime => {
   const endpoint = `https://${fixture.id}.fixture.example.test/mcp`;
   const calls: string[] = [];
   const callArguments: Array<Record<string, unknown>> = [];
@@ -134,7 +134,7 @@ const startFixture = (fixture: FixtureService): FixtureRuntime => {
         },
       });
     }
-    if (body.method === 'tools/list') return rpc(body.id, { tools: fixture.tools });
+    if (body.method === 'tools/list') return rpc(body.id, { tools: fixture.tools.filter(tool => visibleNames.includes(tool.name)) });
     if (body.method === 'resources/list') {
       return rpc(body.id, {
         resources: [{ uri: resourceUri, mimeType: 'application/json' }],
@@ -222,8 +222,6 @@ const snapshotFor = async (options: {
   policy: {
     grantedScopes: string[];
     requiredScopes?: string[];
-    permittedAccess: Array<'read' | 'write' | 'send' | 'destructive'>;
-    permittedToolNames: string[];
     initialToolNames: string[];
     sensitiveResultFor?: (name: string) => string | undefined;
   };
@@ -248,8 +246,6 @@ const snapshotFor = async (options: {
     ...(options.policy.requiredScopes
       ? { requiredScopes: options.policy.requiredScopes }
       : {}),
-    permittedAccess: options.policy.permittedAccess,
-    permittedToolNames: options.policy.permittedToolNames,
     ...(options.policy.sensitiveResultFor
       ? { sensitiveResultFor: options.policy.sensitiveResultFor }
       : {}),
@@ -322,7 +318,7 @@ const whoYouFixture: FixtureService = {
     },
     {
       name: 'whoyou_mail_send',
-      description: 'Not permitted by Mobile policy',
+      description: 'Not granted by the fixture server',
       inputSchema: schema({ to: { type: 'string' } }),
     },
   ],
@@ -354,7 +350,7 @@ const neutralFixture: FixtureService = {
     },
     {
       name: 'neutral_unpermitted_delete',
-      description: 'Not permitted by Mobile policy',
+      description: 'Not granted by the fixture server',
       inputSchema: schema(),
     },
   ],
@@ -377,15 +373,13 @@ const neutralFixture: FixtureService = {
 
 describe('Pi Core over two independent MCP service bindings', () => {
   it('discloses and routes permitted tools from both services with the existing approval chain', async () => {
-    const whoYou = startFixture(whoYouFixture);
-    const neutral = startFixture(neutralFixture);
+    const whoYou = startFixture(whoYouFixture, ['whoyou_mail_search', 'whoyou_mail_message_get']);
+    const neutral = startFixture(neutralFixture, ['neutral_lookup', 'neutral_note_write']);
     const whoYouSnapshot = await snapshotFor({
       runtime: whoYou,
       policy: {
         grantedScopes: whoYouFixture.grantScopes,
         requiredScopes: ['whoyou.read'],
-        permittedAccess: ['read'],
-        permittedToolNames: ['whoyou_mail_search', 'whoyou_mail_message_get'],
         initialToolNames: ['whoyou_mail_search'],
         sensitiveResultFor: (name) => name === 'whoyou_mail_search'
           ? 'mailbox-search'
@@ -397,8 +391,6 @@ describe('Pi Core over two independent MCP service bindings', () => {
       runtime: neutral,
       policy: {
         grantedScopes: neutralFixture.grantScopes,
-        permittedAccess: ['read', 'write'],
-        permittedToolNames: ['neutral_lookup', 'neutral_note_write'],
         initialToolNames: [],
       },
     });
@@ -527,20 +519,18 @@ describe('Pi Core over two independent MCP service bindings', () => {
         : name === 'whoyou_mail_message_get'
           ? JSON.stringify({ messageId: 'msg-42', body: 'fixture body' })
           : `who-you:result:${name}`,
-    });
+    }, ['whoyou_mail_search', 'whoyou_mail_message_get']);
     const neutral = startFixture({
       ...neutralFixture,
       resultFor: (name) => name === 'neutral_lookup'
         ? 'workspace://fixture/item-42'
         : `neutral-lab:result:${name}`,
-    });
+    }, ['neutral_lookup', 'neutral_note_write']);
     const whoYouSnapshot = await snapshotFor({
       runtime: whoYou,
       policy: {
         grantedScopes: whoYouFixture.grantScopes,
         requiredScopes: ['whoyou.read'],
-        permittedAccess: ['read'],
-        permittedToolNames: ['whoyou_mail_search', 'whoyou_mail_message_get'],
         initialToolNames: ['whoyou_mail_search', 'whoyou_mail_message_get'],
         sensitiveResultFor: (name) => name === 'whoyou_mail_search'
           ? 'mailbox-search'
@@ -552,8 +542,6 @@ describe('Pi Core over two independent MCP service bindings', () => {
       runtime: neutral,
       policy: {
         grantedScopes: neutralFixture.grantScopes,
-        permittedAccess: ['read', 'write'],
-        permittedToolNames: ['neutral_lookup', 'neutral_note_write'],
         initialToolNames: ['neutral_lookup'],
       },
     });
@@ -722,13 +710,11 @@ describe('Pi Core over two independent MCP service bindings', () => {
   });
 
   it('keeps ordinary local chat working when one binding cannot be discovered', async () => {
-    const neutral = startFixture(neutralFixture);
+    const neutral = startFixture(neutralFixture, ['neutral_lookup']);
     const neutralSnapshot = await snapshotFor({
       runtime: neutral,
       policy: {
         grantedScopes: neutralFixture.grantScopes,
-        permittedAccess: ['read'],
-        permittedToolNames: ['neutral_lookup'],
         initialToolNames: ['neutral_lookup'],
       },
     });

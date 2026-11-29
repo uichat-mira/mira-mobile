@@ -95,7 +95,7 @@ const json = (status: number, body: unknown): Response =>
 const rpc = (id: unknown, result: Record<string, unknown>): Response =>
   json(200, { jsonrpc: '2.0', id, result: { resultType: 'complete', ...result } });
 
-const fetchFixture = () =>
+const fetchFixture = (allowWrite = false) =>
   jest.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url !== ENDPOINT) throw new Error('unexpected URL ' + url);
     const body = JSON.parse(String(init?.body)) as {
@@ -130,7 +130,7 @@ const fetchFixture = () =>
         },
       });
     }
-    if (body.method === 'tools/list') return rpc(body.id, { tools });
+    if (body.method === 'tools/list') return rpc(body.id, { tools: tools.filter(tool => ['fixture_read_a', 'fixture_read_b'].includes(tool.name) || (allowWrite && tool.name === 'fixture_write_c')) });
     if (body.method === 'resources/list') {
       return rpc(body.id, {
         resources: [{
@@ -173,7 +173,7 @@ const fetchFixture = () =>
   });
 
 const setupGateway = async (visibleTools?: 'all', allowWrite = false) => {
-  const fetchImpl = fetchFixture();
+  const fetchImpl = fetchFixture(allowWrite);
   const client = new McpProtocolClient({
     endpoint: ENDPOINT,
     token: TOKEN,
@@ -190,12 +190,6 @@ const setupGateway = async (visibleTools?: 'all', allowWrite = false) => {
     capabilityResource: JSON.parse(contents[0].text),
     grantedScopes: allowWrite ? ['fixture.read', 'fixture.write'] : ['fixture.read'],
     requiredScopes: ['fixture.read'],
-    permittedAccess: allowWrite ? ['read', 'write'] : ['read'],
-    permittedToolNames: [
-      'fixture_read_a',
-      'fixture_read_b',
-      ...(allowWrite ? ['fixture_write_c'] : []),
-    ],
   });
   let current = true;
   const callTool = jest.fn(async (
