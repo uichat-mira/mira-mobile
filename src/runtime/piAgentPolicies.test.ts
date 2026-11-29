@@ -257,14 +257,14 @@ describe('PiCoreAgentLoop', () => {
       listTools: async () => [
         { name: 'search', parameters: { type: 'object' } },
       ],
-      callTool: async () => ({ content: 'abcdefghij' }),
+      callTool: async () => ({ content: JSON.stringify({ content: '中😀'.repeat(300), structuredContent: { nextCursor: 'next' } }) }),
     };
     let round = 0;
     const loop = new PiCoreAgentLoop(gateway);
     const events = await collect(
       await loop.run(
         [{ role: 'user', content: 'test' }],
-        async () => {
+        async (messages) => {
           round += 1;
           if (round === 1) {
             return (async function* () {
@@ -277,11 +277,13 @@ describe('PiCoreAgentLoop', () => {
               yield { type: 'finish' as const, reason: 'tool_calls' };
             })();
           }
+          const result = messages.find(message => message.role === 'tool');
+          expect(JSON.parse(result?.content ?? '')).toMatchObject({ truncated: true });
           return (async function* () {
             yield { type: 'finish' as const, reason: 'stop' };
           })();
         },
-        { maxToolResultBytes: 4 },
+        { maxToolResultBytes: 256 },
       ),
     );
 
@@ -289,7 +291,7 @@ describe('PiCoreAgentLoop', () => {
       type: 'tool-result',
       callId: 'c1',
       name: 'search',
-      content: 'abcd',
+      content: expect.stringContaining('do not advance pagination'),
       truncated: true,
     });
   });

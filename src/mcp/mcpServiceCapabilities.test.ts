@@ -68,16 +68,10 @@ const project = (overrides: Partial<Parameters<typeof projectMcpService>[0]> = {
   projectMcpService({
     serviceId: 'fixture-svc',
     serviceName: 'Fixture',
-    toolDescriptors: tools,
+    toolDescriptors: tools.filter(t => ['fixture_read_a', 'fixture_read_b', 'fixture_unclassified_e'].includes(t.name)),
     capabilityResource: resource,
     grantedScopes: ['fixture.read'],
     requiredScopes: ['fixture.read'],
-    permittedAccess: ['read'],
-    permittedToolNames: [
-      'fixture_read_a',
-      'fixture_read_b',
-      'fixture_unclassified_e',
-    ],
     serverInfo: {
       protocolVersion: '2026-07-28',
       serverName: 'fixture-server',
@@ -108,7 +102,7 @@ describe('OPS-046 v1 service capability projection', () => {
       description: 'fixture.read description',
       toolNames: ['fixture_read_a', 'fixture_read_b'],
     }]);
-    // write/send/other-scope/ghost capabilities never become callable.
+    // Capability metadata cannot create a tool that the server did not list.
     expect(projection.service.capabilities?.some((cap) =>
       cap.toolNames.includes('fixture_write_c'))).toBe(false);
     expect(projection.tools.map((tool) => tool.name))
@@ -122,10 +116,8 @@ describe('OPS-046 v1 service capability projection', () => {
   it('projects an explicitly permitted non-read capability without granting extra rights', () => {
     const projection = project({
       grantedScopes: ['fixture.read', 'fixture.write'],
-      permittedAccess: ['read', 'write'],
-      // Only one real write tool is locally permitted. Declaring the write
-      // capability must not make any other write tool callable.
-      permittedToolNames: ['fixture_read_a', 'fixture_write_c'],
+      // The fixture server returns only tools available to this credential.
+      toolDescriptors: tools.filter(t => ['fixture_read_a', 'fixture_write_c'].includes(t.name)),
     });
     expect(projection.tools.map((tool) => tool.name)).toEqual([
       'fixture_read_a',
@@ -141,7 +133,7 @@ describe('OPS-046 v1 service capability projection', () => {
         toolNames: ['fixture_write_c'],
       }),
     ]);
-    // A permitted access mode is still not a grant of an unpermitted tool.
+    // A capability is not a grant of an unlisted tool.
     expect(projection.tools.map((tool) => tool.name))
       .not.toContain('fixture_scoped_d');
   });
@@ -193,7 +185,7 @@ describe('OPS-046 v1 service capability projection', () => {
     const first = project();
     expect(project()).toEqual(first);
     const changedSchema = project({
-      toolDescriptors: tools.map((tool) => tool.name === 'fixture_read_a'
+      toolDescriptors: tools.filter(t => ['fixture_read_a', 'fixture_read_b', 'fixture_unclassified_e'].includes(t.name)).map((tool) => tool.name === 'fixture_read_a'
         ? { ...tool, inputSchema: schema({ required: ['query'] }) }
         : tool),
     });
@@ -226,7 +218,7 @@ describe('OPS-046 v1 service capability projection', () => {
           ),
         ],
       },
-      permittedToolNames: ['fixture_read_a'],
+      toolDescriptors: tools.filter(t => t.name === 'fixture_read_a'),
     });
     expect(projection.service.capabilities).toBeUndefined();
     expect(projection.tools.map((tool) => tool.name)).toEqual(['fixture_read_a']);

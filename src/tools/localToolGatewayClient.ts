@@ -26,11 +26,6 @@ export interface LocalToolDefinition {
   disclosure?: {
     message: string;
     scope: string;
-    /** Trusted per-tool argument policy and exact approval rendering. */
-    normalizeArguments?: (args: Record<string, unknown>) => {
-      args: Record<string, unknown>;
-      detail: string;
-    };
   };
   call: (
     args: Record<string, unknown>,
@@ -44,20 +39,6 @@ export interface LocalToolDefinition {
 const exactArgumentDetail = (args: Record<string, unknown>): string =>
   JSON.stringify(args)
     .replace(/[\u2028\u2029]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
-
-const disclosureArguments = (
-  tool: LocalToolDefinition,
-  args: Record<string, unknown>,
-): { args: Record<string, unknown>; detail: string } => {
-  if (tool.disclosure?.normalizeArguments) {
-    return tool.disclosure.normalizeArguments(args);
-  }
-  const detail = exactArgumentDetail(args);
-  return {
-    args,
-    detail: detail === '{}' ? '' : `\n本次实际请求参数：${detail}`,
-  };
-};
 
 const parseArguments = (value: string): Record<string, unknown> => {
   let parsed: unknown;
@@ -83,9 +64,8 @@ const parseArguments = (value: string): Record<string, unknown> => {
  * Executes an explicitly registered set of tools and owns the one-shot
  * disclosure gate. A definition may be a compiled-in local tool or a trusted
  * adapter that forwards to an already-authorized MCP client; this class is not
- * a shell, script runner, MCP transport or MCP host. Remote services cannot
- * register here dynamically, and arguments/results are never rewritten by the
- * gate itself.
+ * a shell, script runner, MCP transport or MCP host. Only trusted callers
+ * construct definitions; the gate never rewrites arguments or results.
  */
 export class LocalToolGatewayClient implements ToolGatewayClient {
   private readonly toolsByName: ReadonlyMap<string, LocalToolDefinition>;
@@ -142,14 +122,14 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
           `Local tool ${tool.manifest.name} requires disclosure but declares no trusted data policy`,
         );
       }
-      const display = disclosureArguments(tool, args);
+      const detail = exactArgumentDetail(args);
       const recipient = options?.disclosureRecipient?.trim() || null;
       const approval: ToolApprovalRequest = {
         invocationId: `local-disclosure-${++this.nextApprovalId}`,
         callId: request.callId,
         name: request.name,
         arguments: request.arguments,
-        message: tool.disclosure.message + display.detail,
+        message: tool.disclosure.message + (detail === '{}' ? '' : '\n本次实际请求参数：' + detail),
         scope: tool.disclosure.scope,
         dataDisclosure: disclosure,
         ...(recipient ? { recipient } : {}),
@@ -161,7 +141,7 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
         disclosureIdentity: sensitiveResultIdentity(disclosure),
         recipient,
         tool,
-        args: display.args,
+        args,
         expiresAt: Date.now() + 5 * 60 * 1000,
       };
       throw new ToolApprovalRequiredError(approval);
