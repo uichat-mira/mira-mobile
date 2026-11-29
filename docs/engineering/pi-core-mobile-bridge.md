@@ -158,6 +158,15 @@ tools already covered by the existing MOB-086 mail disclosure approval.
   cross-service declarations fall back to a flat real-tool catalog instead of
   invented groups. The catalog revision covers real schemas and capability
   mapping.
+- The authenticated Mira ID catalog's `toolGovernance.riskHints` is the only
+  trusted private-result declaration consumed by `accountServiceRegistry.ts`.
+  The approved `sensitive-data-read` hint attaches the shared MOB-108
+  `sensitiveResult` policy to an actual `tools/list` entry; stale `toolRef` values
+  cannot create tools. Unclassified account-service results use the same per-call
+  disclosure boundary, without assuming missing hints mean public data.
+  Optional governance and capability grouping do not decide tool admission.
+  An explicit contradiction between the actual credential scopes and the service's
+  own tool list and required scopes is a binding error, not a client allowlist.
 - The `McpServiceToolGateway` exposes deferred authoritative `tools/list`
   schemas through `mira_tools_disclose`. Execution uses one generic MCP adapter
   behind the shared `LocalToolGatewayClient` per-call disclosure gate. A
@@ -170,23 +179,23 @@ tools already covered by the existing MOB-086 mail disclosure approval.
   network, Cloud session or MCP service is unavailable, the compiled-in static
   read tools remain visible. An account change, expired credential, catalog
   revision change or `401` prevents further use of the old binding.
-- **MOB-109 transitional boundary:** the existing Who-You service is still
-  mapped by its exact canonical tool names to the pre-existing read-only scope
-  and the two protected mail results. The service currently returns an
-  unfiltered `tools/list` and has no standard wire field for private-result
-  disclosure, so removing that policy would expose write/send/delete or drop
-  the #337 per-call model disclosure. `src/mcp/whoYouServicePolicy.ts` records
-  only that policy; there is no parameter/result execution proxy. Full
-  removal is blocked on a service prerequisite: scope-filtered tool exposure or
-  equivalent standard metadata for read-only and private-result semantics.
-- This does **not** prove the OPS-046 resource is deployed in production, that a
-  real mailbox/account passed T4, or that write/send/delete are integrated.
-  Verification below uses protocol fixtures with only the external
-  network/credential boundary faked.
+- **MOB-113 current boundary:** the Who-You-specific `whoYouServicePolicy.ts`
+  and its fixed two-tool admission are removed. The service now exposes every
+  real tool returned to the same credential; the MOB-112 server contract
+  (`who-you@1e8f7c40`, `whoyou.read` → eleven read tools; write/send/export
+  require `whoyou.mail.write` with send confirmation) owns business
+  authorization. The authenticated catalog supplies positive privacy hints;
+  unclassified account-service results still require consent, but no optional
+  declaration is required to discover or invoke standard MCP tools. See
+  [`tool-authorization-and-private-results.md`](https://github.com/uichat-mira/who-you/blob/1e8f7c40607752113385e71be990d7e129aaa4dc/docs/engineering/tool-authorization-and-private-results.md).
+- The MOB-112 server has deployed to production (`d9fd2bb`, workflow 46224411588).
+  This does **not** prove a real mailbox/account passed T4 or that non-read tools
+  are integrated. Verification below uses protocol fixtures with only the
+  external network/credential boundary faked.
 - Focused regression coverage lives in `src/mcp/mcpProtocolClient.test.ts`,
   `src/mcp/mcpServiceCapabilities.test.ts`,
   `src/mcp/accountServiceRegistry.test.ts`,
-  `src/mcp/accountWhoYouService.test.ts`,
+  `src/mcp/accountMcpServiceDiscovery.test.ts`,
   `src/runtime/piAgentLoop.multiMcpService.test.ts` and the trusted-MCP section
   of `src/tools/localAgentToolGateway.test.ts`. The last two execute the real Pi
   Agent, the real Mobile Tool Gateway and the MCP adapter; only the external

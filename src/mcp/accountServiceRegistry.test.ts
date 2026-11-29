@@ -5,6 +5,8 @@ import {
   TOOL_DISCLOSURE_TOOL,
   ToolApprovalRequiredError,
   type ToolGatewayClient,
+  type ToolCallRequest,
+  type ToolCallResult,
   type ToolManifest,
 } from '../tools/toolGatewayClient';
 import { LocalAgentToolGateway } from '../tools/localAgentToolGateway';
@@ -17,6 +19,21 @@ import {
   requestAccountServiceCredential,
 } from './accountServiceRegistry';
 import { MCP_PROTOCOL_VERSION } from './mcpProtocolClient';
+
+// Simulates a user decision on the actual gateway approval, not a bypass.
+const approvedCall = async (gateway: ToolGatewayClient, request: ToolCallRequest): Promise<ToolCallResult> => {
+  const options = { disclosureRecipient: 'fixture model' };
+  try {
+    await gateway.callTool(request, options);
+    throw new Error('Expected explicit account-service disclosure approval');
+  } catch (error) {
+    if (!(error instanceof ToolApprovalRequiredError) || !gateway.resolveApproval) throw error;
+    expect(error.approval.recipient).toBe(options.disclosureRecipient);
+    const resolution = await gateway.resolveApproval(error.approval, 'approved', options);
+    if (resolution.status !== 'completed') throw new Error('Approval did not complete');
+    return resolution.result;
+  }
+};
 
 const NOW = Date.parse('2026-11-24T10:00:00Z');
 const BASE_URL = 'https://cloud.test';
@@ -76,6 +93,8 @@ const definition = (input: {
   protocolVersion?: string;
   endpoint?: string;
   scopes?: string[];
+  capabilities?: Array<{ id: string; title: string; description?: string; toolRefs: string[] }>;
+  toolGovernance?: Array<{ toolRef: string; riskHints?: string[]; confirmationHint?: 'recommended' }>;
 }) => {
   const serviceId = input.serviceId;
   return {
@@ -90,6 +109,8 @@ const definition = (input: {
       endpoint: input.endpoint ?? `https://${serviceId}.example/mcp`,
     },
     scopes: input.scopes ?? canonical(serviceId)?.scopes ?? [`service:${serviceId}:read`],
+    ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+    ...(input.toolGovernance ? { toolGovernance: input.toolGovernance } : {}),
   };
 };
 
@@ -102,6 +123,8 @@ const catalogBody = (services: Array<{
   protocolVersion?: string;
   endpoint?: string;
   scopes?: string[];
+  capabilities?: Array<{ id: string; title: string; description?: string; toolRefs: string[] }>;
+  toolGovernance?: Array<{ toolRef: string; riskHints?: string[]; confirmationHint?: 'recommended' }>;
   revision?: number;
 }>) => ({
   services: services.map((entry) => ({
@@ -286,6 +309,34 @@ describe('Mira ID service registry catalog', () => {
       .toThrow('Mira ID returned an invalid service catalog');
   });
 
+  it('parses approved tool governance and rejects malformed declarations', () => {
+    const parsed = parseAccountServiceCatalog(catalogBody([{
+      serviceId: 'records',
+      capabilities: [{ id: 'records.read', title: 'Records', toolRefs: ['records_search'] }],
+      toolGovernance: [
+        { toolRef: 'records_search', riskHints: ['sensitive-data-read', 'future-hint'] },
+        { toolRef: 'records_get', confirmationHint: 'recommended' },
+      ],
+    }]));
+    expect(parsed[0]?.definition.toolGovernance).toEqual([
+      { toolRef: 'records_search', riskHints: ['sensitive-data-read', 'future-hint'] },
+      { toolRef: 'records_get', riskHints: [], confirmationHint: 'recommended' },
+    ]);
+
+    for (const invalid of [
+      { toolRef: '' },
+      { toolRef: 'records_search', riskHints: 'sensitive-data-read' },
+      { toolRef: 'records_search', riskHints: ['Not A Hint'] },
+      { toolRef: 'records_search', confirmationHint: 'required' },
+      { toolRef: 'records_search', unexpected: true },
+    ]) {
+      expect(parseAccountServiceCatalog(catalogBody([{
+        serviceId: 'records',
+        toolGovernance: [invalid as { toolRef: string }],
+      }]))).toEqual([]);
+    }
+  });
+
   it('projects verified manifest app names once per APP_ID, without requesting credentials or changing service identity', async () => {
     let services: unknown[] = [];
     const fixture = fetchFixture({ catalog: () => ({ services }), toolsFor });
@@ -422,7 +473,7 @@ describe('Mira ID service registry catalog', () => {
       { serviceId: 'notes', expectedRevision: 2 },
     ]);
     expect(fixture.catalogCalls()).toBe(1);
-    await expect(ready.gateway.callTool({
+    await expect(approvedCall(ready.gateway, {
       callId: 'notes-call',
       name: 'notes_lookup',
       arguments: '{"query":"mira"}',
@@ -467,7 +518,7 @@ describe('Mira ID service registry catalog', () => {
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
     const raw = { limit: 50, folder: 'all', cursor: 'cursor-1' };
-    const called = await ready.gateway.callTool({
+    const called = await approvedCall(ready.gateway, {
       callId: 'raw-page',
       name: 'notes_page',
       arguments: JSON.stringify(raw),
@@ -478,6 +529,89 @@ describe('Mira ID service registry catalog', () => {
       tool: 'notes_page',
       arguments: raw,
     }]);
+  });
+
+  it('keeps a standard service callable when optional governance is absent, but does not bypass disclosure', async () => {
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{
+        serviceId: 'records',
+        capabilities: [{ id: 'records.all', title: 'Records', toolRefs: ['records_search', 'records_delete'] }],
+        // Optional grouping cannot confer or remove business authorization.
+      }]),
+      toolsFor: () => [{
+        name: 'records_search',
+        description: 'Search records',
+        inputSchema: { type: 'object' },
+      }, {
+        name: 'records_delete',
+        description: 'Delete records',
+        inputSchema: { type: 'object' },
+      }],
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const ready = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(ready.status).toBe('ready');
+    if (ready.status !== 'ready') return;
+    expect(ready.snapshot.service.toolNames).toEqual(['records_search', 'records_delete']);
+    expect(ready.snapshot.tools.every(tool => tool.sensitiveResult?.kind === 'unclassified-account-service-result')).toBe(true);
+    await expect(ready.gateway.callTool({
+      callId: 'unclassified', name: 'records_search', arguments: '{}',
+    })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    expect(fixture.mcpCalls).toEqual([]);
+    await expect(approvedCall(ready.gateway, { callId: 'confirmed', name: 'records_search', arguments: '{}' }))
+      .resolves.toEqual({ content: 'records:records_search' });
+  });
+
+  it('follows dynamic tools/list schemas and ignores stale governance references', async () => {
+    let tools: Array<{
+      name: string;
+      description: string;
+      inputSchema: Record<string, unknown>;
+    }> = [{
+      name: 'records_search',
+      description: 'Search records',
+      inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+    }];
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{
+        serviceId: 'records',
+        capabilities: [{ id: 'records.read', title: 'Records', toolRefs: ['records_search', 'records_get'] }],
+        toolGovernance: [
+          { toolRef: 'records_search', riskHints: ['sensitive-data-read'] },
+          { toolRef: 'records_removed', riskHints: ['sensitive-data-read'] },
+        ],
+      }]),
+      toolsFor: () => tools,
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const first = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(first.status).toBe('ready');
+    if (first.status !== 'ready') return;
+    expect(first.snapshot.tools.map(tool => tool.name)).toEqual(['records_search']);
+    expect(first.snapshot.tools[0]?.sensitiveResult?.kind).toBe('sensitive-data-read');
+
+    tools = [{
+      name: 'records_get',
+      description: 'Read one record',
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+    }];
+    binding.invalidate();
+    const second = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(second.status).toBe('ready');
+    if (second.status !== 'ready') return;
+    expect(second.snapshot.tools.map(tool => tool.name)).toEqual(['records_get']);
+    expect(second.snapshot.tools[0]?.parameters).toEqual(tools[0].inputSchema);
+    // A changed list without matching privacy metadata cannot bypass consent.
+    expect(second.snapshot.tools[0]?.sensitiveResult?.kind).toBe('unclassified-account-service-result');
+    await expect(second.gateway.callTool({ callId: 'missing-hint', name: 'records_get', arguments: '{"id":"fixture"}' }))
+      .rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    expect(fixture.mcpCalls).toEqual([]);
   });
 
   it('preserves a standard MCP isError result with its code and detail', async () => {
@@ -500,7 +634,7 @@ describe('Mira ID service registry catalog', () => {
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
 
-    const failed = await ready.gateway.callTool({
+    const failed = await approvedCall(ready.gateway, {
       callId: 'bad-query',
       name: 'notes_lookup',
       arguments: '{"query":"FAIL"}',
@@ -532,38 +666,82 @@ describe('Mira ID service registry catalog', () => {
     const right = await bindings[1].discover({ accountId: ACCOUNT_ID });
     if (left.status !== 'ready' || right.status !== 'ready') throw new Error('both bindings must be ready');
     const call = { callId: 'lookup', name: 'notes_lookup', arguments: '{}' };
-    await expect(left.gateway.callTool(call)).resolves.toEqual({ content: 'one:notes_lookup' });
-    await expect(right.gateway.callTool(call)).resolves.toEqual({ content: 'two:notes_lookup' });
+    await expect(approvedCall(left.gateway, call)).resolves.toEqual({ content: 'one:notes_lookup' });
+    await expect(approvedCall(right.gateway, call)).resolves.toEqual({ content: 'two:notes_lookup' });
     registrations = [b];
     now += 5 * 60_000 + 1;
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([bindings[1].serviceTypeId]);
     await expect(left.gateway.callTool(call)).rejects.toMatchObject({ code: 'MCP_SERVICE_UNAUTHORIZED' });
-    await expect(right.gateway.callTool(call)).resolves.toEqual({ content: 'two:notes_lookup' });
+    await expect(approvedCall(right.gateway, call)).resolves.toEqual({ content: 'two:notes_lookup' });
     expect(fixture.mcpCalls.map(item => item.endpoint)).toEqual([a.endpoint, b.endpoint, b.endpoint]);
   });
 
-  it('routes raw Who You arguments and preserves server pagination with one-shot consent per page', async () => {
+  it('routes raw arguments and keeps disclosure bound to a trusted per-tool declaration', async () => {
     let active = true;
     let now = NOW;
+    const searchTool = {
+      name: 'records_search',
+      description: 'Search private records',
+      inputSchema: { type: 'object' },
+    };
+    const getTool = {
+      name: 'records_get',
+      description: 'Read one private record',
+      inputSchema: { type: 'object' },
+    };
+    const listTool = {
+      name: 'records_list',
+      description: 'List public record names',
+      inputSchema: { type: 'object' },
+    };
     const fixture = fetchFixture({
-      catalog: () => catalogBody(active ? [{ serviceId: 'who-you' }] : []),
-      toolsFor: () => ['whoyou_whoami', 'whoyou_mailbox_list', 'whoyou_mail_search', 'whoyou_mail_message_get', 'whoyou_mail_send'].map(name => ({
-        name, description: name, inputSchema: { type: 'object' },
-      })),
+      catalog: () => catalogBody(active ? [{
+        serviceId: 'records',
+        capabilities: [{
+          id: 'records.read',
+          title: 'Record reading',
+          toolRefs: [searchTool.name, getTool.name, listTool.name],
+        }],
+        toolGovernance: [
+          { toolRef: searchTool.name, riskHints: ['sensitive-data-read'] },
+          { toolRef: getTool.name, riskHints: ['sensitive-data-read'] },
+          { toolRef: listTool.name, riskHints: ['external-side-effect'] },
+        ],
+      }] : []),
+      toolsFor: () => [searchTool, getTool, listTool],
+      resultFor: () => ({
+        content: [{ type: 'text', text: 'first page' }],
+        structuredContent: {
+          nextCursor: 'page-two-fixture',
+          coverage: { partial: false },
+        },
+      }),
     });
     const registry = directory({ fetchImpl: fixture.fetchImpl, now: () => now });
     const bindings = await registry.bindings({ accountId: ACCOUNT_ID });
-    expect(bindings.map(b => b.serviceTypeId)).toEqual([localId('who-you')]);
+    expect(bindings.map(b => b.serviceTypeId)).toEqual([localId('records')]);
     const ready = await bindings[0].discover({ accountId: ACCOUNT_ID });
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
-    expect(ready.snapshot.tools.map(t => t.name).sort()).toEqual(['whoyou_mail_message_get', 'whoyou_mail_search']);
-    expect(ready.snapshot.tools.every(t => Boolean(t.sensitiveResult))).toBe(true);
-    // Discovery no longer probes service identity or pre-fetches mail.
+    expect(ready.snapshot.tools.map(t => t.name).sort()).toEqual([
+      'records_get', 'records_list', 'records_search',
+    ]);
+    expect(ready.snapshot.tools.find(t => t.name === 'records_search')?.sensitiveResult)
+      .toEqual({
+        serviceId: localId('records'),
+        toolName: 'records_search',
+        kind: 'sensitive-data-read',
+      });
+    expect(ready.snapshot.tools.find(t => t.name === 'records_get')?.sensitiveResult)
+      .toBeDefined();
+    expect(ready.snapshot.tools.find(t => t.name === 'records_list')?.sensitiveResult?.kind)
+      .toBe('unclassified-account-service-result');
+    // Discovery exposes the real catalog without probing service identity or
+    // pre-fetching private data.
     expect(fixture.mcpCalls).toEqual([]);
     const rawArguments = { query: 'mira', folder: 'archive', limit: 50 };
-    const search = { callId: 'page-one', name: 'whoyou_mail_search', arguments: JSON.stringify(rawArguments) };
+    const search = { callId: 'page-one', name: 'records_search', arguments: JSON.stringify(rawArguments) };
     let approval;
     try { await ready.gateway.callTool(search); } catch (error) {
       if (error instanceof ToolApprovalRequiredError) approval = error.approval;
@@ -579,16 +757,24 @@ describe('Mira ID service registry catalog', () => {
         structuredContent?: { nextCursor?: string; coverage?: unknown };
       };
       expect(result.structuredContent?.nextCursor).toBe('page-two-fixture');
-      expect(result.structuredContent?.coverage).toEqual({ mailboxes: [], partial: false });
+      expect(result.structuredContent?.coverage).toEqual({ partial: false });
     }
     expect(fixture.mcpCalls).toEqual([{
-      endpoint: 'https://who-you.example/mcp',
-      tool: 'whoyou_mail_search',
+      endpoint: 'https://records.example/mcp',
+      tool: 'records_search',
       arguments: rawArguments,
     }]);
     await expect(ready.gateway.callTool({ ...search, callId: 'page-two', arguments: '{"cursor":"page-two-fixture","limit":50}' })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
-    await expect(ready.gateway.callTool({ ...search, name: 'whoyou_mail_send' })).rejects.toMatchObject({ code: 'TOOL_NOT_DECLARED' });
-    expect(fixture.credentialCalls.every(c => c.serviceId === 'who-you')).toBe(true);
+    // An unrelated risk hint is not evidence that the result is public.
+    const publicList = await approvedCall(ready.gateway, {
+      callId: 'public-list',
+      name: 'records_list',
+      arguments: '{}',
+    });
+    expect(publicList.isError).toBeUndefined();
+    expect(publicList.content).toEqual(expect.any(String));
+    await expect(ready.gateway.callTool({ ...search, name: 'records_delete' })).rejects.toMatchObject({ code: 'TOOL_NOT_DECLARED' });
+    expect(fixture.credentialCalls.every(c => c.serviceId === 'records')).toBe(true);
     const previousCalls = fixture.mcpCalls.length;
     // Catalog refresh observes revocation while the original offline bearer
     // still has time left. Neither old approvals nor the old binding can bypass it.
@@ -604,10 +790,8 @@ describe('Mira ID service registry catalog', () => {
     let active = false;
     let now = NOW;
     const fixture = fetchFixture({
-      catalog: () => catalogBody(active ? [{ serviceId: 'who-you' }] : []),
-      toolsFor: () => ['whoyou_whoami', 'whoyou_mailbox_list', 'whoyou_mail_search', 'whoyou_mail_message_get'].map(name => ({
-        name, description: name, inputSchema: { type: 'object' },
-      })),
+      catalog: () => catalogBody(active ? [{ serviceId: 'notes' }] : []),
+      toolsFor,
     });
     const registry = directory({ fetchImpl: fixture.fetchImpl, now: () => now });
     expect(await registry.bindings({ accountId: ACCOUNT_ID })).toEqual([]);
@@ -621,7 +805,7 @@ describe('Mira ID service registry catalog', () => {
     now += 5 * 60_000 + 1;
     // No other run or settings refresh is needed to invalidate an old gateway.
     const before = fixture.mcpCalls.length;
-    await expect(ready.gateway.callTool({callId:'revoked', name:'whoyou_mail_search', arguments:'{}'}))
+    await expect(ready.gateway.callTool({callId:'revoked', name:'notes_lookup', arguments:'{}'}))
       .rejects.toMatchObject({code:'MCP_SERVICE_UNAUTHORIZED'});
     expect(fixture.mcpCalls).toHaveLength(before);
   });
@@ -871,7 +1055,7 @@ describe('Mira ID service registry catalog', () => {
     const ready = await binding.discover({ accountId: ACCOUNT_ID });
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
-    await ready.gateway.callTool({
+    await approvedCall(ready.gateway, {
       callId: 'notes-call',
       name: 'notes_lookup',
       arguments: '{}',
@@ -999,6 +1183,7 @@ describe('Mira ID service registry catalog', () => {
     for await (const event of await new PiCoreAgentLoop(gateway).run(
       [{ role: 'user', content: 'use both newly registered services' }],
       modelCall,
+      { approvalRecipient: 'fixture model', requestApproval: async () => 'approved' },
     )) {
       events.push(event);
     }
