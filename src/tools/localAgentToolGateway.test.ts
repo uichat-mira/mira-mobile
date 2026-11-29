@@ -1661,7 +1661,7 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
   it('runs the complete read-only Who You chain through real Pi Core and the existing approval flow', async () => {
     const local: ToolGatewayClient = {
       listTools: jest.fn(async () => [localTool, ...mcpTools]),
-      callTool: jest.fn(async (request) => {
+      callTool: jest.fn(async (request, options) => {
         if (request.name === 'whoyou_mail_search' ||
             request.name === 'whoyou_mail_message_get') {
           throw new ToolApprovalRequiredError({
@@ -1670,6 +1670,8 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
             name: request.name,
             arguments: request.arguments,
             message: 'send mail data to the current model',
+            dataDisclosure: mcpTools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'local-result' };
@@ -1762,6 +1764,15 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
     ]));
     expect(events.filter((event) => event.type === 'approval-required'))
       .toHaveLength(2);
+    expect(local.resolveApproval).toHaveBeenCalledTimes(2);
+    for (const [permit, decision, options] of jest.mocked(local.resolveApproval!).mock.calls) {
+      expect(permit.dataDisclosure).toEqual(
+        mcpTools.find(tool => tool.name === permit.name)?.sensitiveResult,
+      );
+      expect(permit.recipient).toBe('当前 Local Provider');
+      expect(options?.disclosureRecipient).toBe(permit.recipient);
+      expect(decision).toBe('approved');
+    }
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({
         type: 'tool-result',
