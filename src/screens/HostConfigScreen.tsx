@@ -1,9 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -40,6 +38,7 @@ import { useRemotePairing } from '../pairing/useRemotePairing';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { PairingScannerModal } from '../pairing/PairingScannerModal';
+import { PairingAuthorizationSheet } from '../pairing/PairingAuthorizationSheet';
 
 const buildPairingUriFromRoute = (
   params: RootStackParamList['HostConfig'],
@@ -526,105 +525,20 @@ export function HostConfigScreen() {
         }}
       />
 
-      <Modal
+      <PairingAuthorizationSheet
         visible={authorizationSheetOpen}
-        transparent
-        animationType="slide"
-        statusBarTranslucent
-        onRequestClose={handleAuthorizationClose}
-      >
-        <View style={styles.sheetRoot}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="关闭 Mira 授权"
-            disabled={pairingBusy}
-            onPress={handleAuthorizationClose}
-            style={[
-              StyleSheet.absoluteFill,
-              { backgroundColor: colors.overlay },
-            ]}
-          />
-          <SafeAreaView
-            edges={['bottom']}
-            style={[
-              styles.authorizationSheet,
-              { backgroundColor: colors.bg.elevated },
-            ]}
-          >
-            <View style={[styles.sheetHandle, { backgroundColor: colors.border.default }]} />
-            <View style={styles.sheetHeading}>
-              <View
-                style={[
-                  styles.sheetIcon,
-                  { backgroundColor: colors.bg.soft },
-                ]}
-              >
-                <ShieldCheck size={22} color={colors.primary} />
-              </View>
-              <View style={styles.sheetHeadingText}>
-                <Text style={[styles.sheetTitle, { color: colors.text.ink }]}>Mira 授权</Text>
-                <Text style={[styles.sheetStatus, { color: colors.text.muted }]}> 
-                  {pairingTitle}
-                </Text>
-              </View>
-            </View>
-
-            <Text style={[styles.sheetMessage, { color: colors.text.base }]}> 
-              {pairingMessage}
-            </Text>
-
-            {authorizationPrimaryVisible ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={authorizationPrimaryLabel}
-                disabled={authorizationPrimaryDisabled}
-                onPress={startPairing}
-                style={({ pressed }) => [
-                  styles.authorizationPrimaryBtn,
-                  {
-                    backgroundColor: authorizationPrimaryDisabled
-                      ? colors.primaryDisabled
-                      : colors.primary,
-                  },
-                  pressed && !authorizationPrimaryDisabled
-                    ? { backgroundColor: colors.primaryActive }
-                    : null,
-                ]}
-              >
-                {pairingBusy ? (
-                  <ActivityIndicator size="small" color={colors.onPrimary} />
-                ) : (
-                  <KeyRound size={18} color={colors.onPrimary} />
-                )}
-                <Text
-                  style={[
-                    styles.authorizationPrimaryText,
-                    { color: colors.onPrimary },
-                  ]}
-                >
-                  {authorizationPrimaryLabel}
-                </Text>
-              </Pressable>
-            ) : null}
-
-            {!pairingBusy ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={pairingState.phase === 'idle' ? '取消授权' : '关闭授权'}
-                onPress={handleAuthorizationClose}
-                style={({ pressed }) => [
-                  styles.authorizationCancelBtn,
-                  pressed && { backgroundColor: colors.bg.soft },
-                ]}
-              >
-                <Text style={[styles.authorizationCancelText, { color: colors.text.muted }]}> 
-                  {pairingState.phase === 'idle' ? '取消' : '关闭'}
-                </Text>
-              </Pressable>
-            ) : null}
-          </SafeAreaView>
-        </View>
-      </Modal>
+        busy={pairingBusy}
+        title={pairingTitle}
+        message={pairingMessage}
+        primaryVisible={authorizationPrimaryVisible}
+        primaryDisabled={authorizationPrimaryDisabled}
+        primaryLabel={authorizationPrimaryLabel}
+        dismissText={pairingState.phase === 'idle' ? '取消' : '关闭'}
+        dismissAccessibilityLabel={pairingState.phase === 'idle' ? '取消授权' : '关闭授权'}
+        colors={colors}
+        onStart={startPairing}
+        onClose={handleAuthorizationClose}
+      />
 
       {successToastVisible ? (
         <View
@@ -761,64 +675,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   disconnectBtnText: { fontSize: fontSize.md, fontWeight: '600' },
-  sheetRoot: { flex: 1, justifyContent: 'flex-end' },
-  authorizationSheet: {
-    borderTopLeftRadius: radius.xl,
-    borderTopRightRadius: radius.xl,
-    paddingHorizontal: spacing.xl,
-    paddingTop: spacing.md,
-    paddingBottom: spacing.md,
-  },
-  sheetHandle: {
-    width: 36,
-    height: 4,
-    borderRadius: radius.full,
-    alignSelf: 'center',
-    marginBottom: spacing.xl,
-  },
-  sheetHeading: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.md,
-  },
-  sheetIcon: {
-    width: 44,
-    height: 44,
-    borderRadius: radius.full,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sheetHeadingText: { flex: 1 },
-  sheetTitle: { fontSize: fontSize.titleLg, fontWeight: '700' },
-  sheetStatus: {
-    fontSize: fontSize.caption,
-    lineHeight: 18,
-    marginTop: spacing.xs,
-  },
-  sheetMessage: {
-    fontSize: fontSize.md,
-    lineHeight: 23,
-    marginTop: spacing.lg,
-  },
-  authorizationPrimaryBtn: {
-    minHeight: 50,
-    marginTop: spacing.xl,
-    borderRadius: radius.md,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-  },
-  authorizationPrimaryText: { fontSize: fontSize.md, fontWeight: '700' },
-  authorizationCancelBtn: {
-    minHeight: sizing.touchTarget,
-    marginTop: spacing.sm,
-    borderRadius: radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  authorizationCancelText: { fontSize: fontSize.button, fontWeight: '600' },
   successToast: {
     position: 'absolute',
     left: spacing.xl,
