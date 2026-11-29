@@ -104,6 +104,10 @@ const discoveryFailure = (error: unknown): RemoteHostError => {
   );
 };
 
+const assertRelayDiscoveryActive = (signal?: AbortSignal): void => {
+  if (signal?.aborted) throw failure('REQUEST_ABORTED', 'Cloud Relay discovery was cancelled');
+};
+
 const ticketFailure = (error: unknown): RemoteHostError => {
   if (error instanceof CloudAuthRequestError) {
     if (error.code === 'CLOUD_RELAY_TICKET_INVALID') {
@@ -260,10 +264,11 @@ export class CloudRelayEntry {
    * Account Host directory projection used by the Mobile Local Agent. Relay
    * rooms and tickets are deliberately omitted from the returned candidates.
    */
-  async listHostCandidates(): Promise<CloudRelayHostDirectory> {
-    const { stored, generation, sessionKey } = await this.loadSession();
-    const hosts = await this.fetchHosts(stored, generation, sessionKey);
-    const deviceNames = await this.fetchDeviceNames(stored, generation, sessionKey);
+  async listHostCandidates(signal?: AbortSignal): Promise<CloudRelayHostDirectory> {
+    const { stored, generation, sessionKey } = await this.loadSession(signal);
+    const hosts = await this.fetchHosts(stored, generation, sessionKey, signal);
+    const deviceNames = await this.fetchDeviceNames(stored, generation, sessionKey, signal);
+    assertRelayDiscoveryActive(signal);
     this.assertSessionCurrent(generation, sessionKey);
     return {
       accountId: stored.account.id,
@@ -284,9 +289,10 @@ export class CloudRelayEntry {
    * Resolve exactly one account-owned Host by its server-owned id. A selected
    * Host never drifts to a different device merely because it is newer.
    */
-  async discoverHost(hostId: string): Promise<CloudRelayAccess> {
-    const { stored, endpoint, generation, sessionKey } = await this.loadSession();
-    const hosts = await this.fetchHosts(stored, generation, sessionKey);
+  async discoverHost(hostId: string, signal?: AbortSignal): Promise<CloudRelayAccess> {
+    const { stored, endpoint, generation, sessionKey } = await this.loadSession(signal);
+    const hosts = await this.fetchHosts(stored, generation, sessionKey, signal);
+    assertRelayDiscoveryActive(signal);
     this.assertSessionCurrent(generation, sessionKey);
     const host = hosts.find(candidate => candidate.id === hostId);
     if (!host) {
@@ -323,12 +329,13 @@ export class CloudRelayEntry {
     return this.createAccess(stored, endpoint, host);
   }
 
-  private async loadSession(): Promise<{
+  private async loadSession(signal?: AbortSignal): Promise<{
     stored: StoredCloudSession;
     endpoint: string;
     generation: number;
     sessionKey: string;
   }> {
+    assertRelayDiscoveryActive(signal);
     const generation = this.generation;
     let stored: StoredCloudSession | null;
     try {
@@ -340,6 +347,7 @@ export class CloudRelayEntry {
         error,
       );
     }
+    assertRelayDiscoveryActive(signal);
     if (generation !== this.generation) {
       throw failure('CLOUD_RELAY_SESSION_REJECTED', 'Cloud Relay session changed during discovery');
     }
@@ -407,13 +415,17 @@ export class CloudRelayEntry {
     stored: StoredCloudSession,
     generation: number,
     sessionKey: string,
+    signal?: AbortSignal,
   ): Promise<CloudDesktopHost[]> {
+    assertRelayDiscoveryActive(signal);
     let hosts: CloudDesktopHost[];
     try {
-      hosts = await this.api.listHosts(stored.sessionToken);
+      hosts = await this.api.listHosts(stored.sessionToken, signal);
     } catch (error) {
+      assertRelayDiscoveryActive(signal);
       throw discoveryFailure(error);
     }
+    assertRelayDiscoveryActive(signal);
     this.assertSessionCurrent(generation, sessionKey);
     return hosts;
   }
@@ -422,10 +434,13 @@ export class CloudRelayEntry {
     stored: StoredCloudSession,
     generation: number,
     sessionKey: string,
+    signal?: AbortSignal,
   ): Promise<Map<string, string>> {
+    assertRelayDiscoveryActive(signal);
     if (!this.api.listDevices) return new Map();
     try {
-      const devices = await this.api.listDevices(stored.sessionToken);
+      const devices = await this.api.listDevices(stored.sessionToken, signal);
+      assertRelayDiscoveryActive(signal);
       this.assertSessionCurrent(generation, sessionKey);
       return new Map(
         devices
@@ -439,6 +454,7 @@ export class CloudRelayEntry {
       ) {
         throw error;
       }
+      assertRelayDiscoveryActive(signal);
       // A missing device-label join must not block real Host discovery.
       return new Map();
     }

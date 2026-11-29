@@ -47,6 +47,15 @@ finishTurn runs only after the batch. Skipped siblings are not shown as running,
 and previously completed results remain. No new approval policy, authorization
 or budget values were introduced.
 
+MOB-115 extends the existing Run clock to initial tool discovery. The stream
+owns discovery and cleanup; a consumer must iterate the returned stream to
+start discovery and receive setup failures. A pre-cancelled/suspended run
+does not discover or invoke a model. Discovery consumes the same execution
+budget, and its cancellation is propagated through the gateway, independent
+MCP bindings and Cloud Host directory requests. Late discovery results from a
+cancelled run do not enter Pi. Existing service-level discovery timeouts and
+independent degradation remain distinct from a caller-cancelled Run.
+
 ## Execution strength
 
 The sole Local Provider execution-strength table lives in

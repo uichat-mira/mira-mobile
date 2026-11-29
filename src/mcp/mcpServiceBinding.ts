@@ -191,22 +191,30 @@ export class McpServiceBinding {
     accountId: string | null;
     signal?: AbortSignal;
   }): Promise<McpServiceBindingOutcome> {
+    if (input.signal?.aborted) {
+      return {
+        status: 'degraded', serviceTypeId: this.serviceTypeId, notice: null,
+        error: new McpProtocolError('cancelled', 'MCP discovery was cancelled'),
+      };
+    }
     const now = this.now();
-    if (this.cached && this.canReuse(this.cached, input.accountId, now)) {
+    const cached = this.cached;
+    if (cached && this.canReuse(cached, input.accountId, now)) {
       this.metrics = { ...this.metrics, cacheHits: this.metrics.cacheHits + 1 };
       try {
-        await this.assertCurrent(this.cached);
+        await this.assertCurrent(cached);
+        if (input.signal?.aborted) throw new McpProtocolError('cancelled', 'MCP discovery was cancelled');
         return {
           status: 'ready',
           serviceTypeId: this.serviceTypeId,
-          gateway: this.cached.gateway,
-          snapshot: this.cached.snapshot,
+          gateway: cached.gateway,
+          snapshot: cached.snapshot,
           fromCache: true,
         };
       } catch (error) {
         // A cached credential that no longer validates is not authority. Drop
         // only this binding and fall back to its adapter's normal degradation.
-        this.invalidate();
+        if (!input.signal?.aborted && this.cached === cached) this.invalidate();
         return {
           status: 'degraded',
           serviceTypeId: this.serviceTypeId,
@@ -225,6 +233,7 @@ export class McpServiceBinding {
         accountId: input.accountId,
         ...(input.signal ? { signal: input.signal } : {}),
       });
+      if (input.signal?.aborted) throw new McpProtocolError('cancelled', 'MCP discovery was cancelled');
       if (this.fixedServiceTypeId !== null &&
           snapshot.service.id !== this.fixedServiceTypeId) {
         throw new ToolGatewayError(
@@ -235,6 +244,7 @@ export class McpServiceBinding {
       this._serviceTypeId = snapshot.service.id;
       const generation = ++this.generation;
       await this.assertSnapshotCurrent(snapshot, generation);
+      if (input.signal?.aborted) throw new McpProtocolError('cancelled', 'MCP discovery was cancelled');
       const gateway = this.createGateway(snapshot, generation);
       const expiresAt = snapshot.expiresAt ?? Number.POSITIVE_INFINITY;
       this.cached = {
@@ -293,6 +303,9 @@ export class McpServiceBinding {
       throw identityChanged(`MCP binding ${this.serviceTypeId} was replaced`);
     }
     await snapshot.assertCurrent?.();
+    if (generation !== this.generation) {
+      throw identityChanged(`MCP binding ${this.serviceTypeId} was replaced`);
+    }
   }
 
   private createGateway(
