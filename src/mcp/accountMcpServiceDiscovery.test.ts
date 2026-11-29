@@ -140,6 +140,7 @@ const rpc = (id: unknown, result: unknown): Response =>
 const fixtureFetch = (options: {
   resource?: unknown | null;
   tools?: unknown[];
+  resourceFailure?: { method: string; status?: number; wrongTarget?: boolean };
 } = {}) =>
   jest.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url !== MCP_URL) throw new Error('unexpected URL ' + url);
@@ -157,6 +158,15 @@ const fixtureFetch = (options: {
     }
     if (body.method === 'tools/list') {
       return rpc(body.id, { tools: options.tools ?? tools });
+    }
+    if (body.method === options.resourceFailure?.method) {
+      if (options.resourceFailure.wrongTarget) {
+        const response = json(200, {});
+        Object.defineProperty(response, 'url', { value: 'https://other.example.test/mcp' });
+        return response;
+      }
+      if (options.resourceFailure.status) return json(options.resourceFailure.status, { error: 'fixture failure' });
+      throw new Error('optional Resource transport unavailable');
     }
     if (body.method === 'resources/list') {
       return rpc(body.id, {
@@ -316,6 +326,34 @@ describe('Trusted MCP service discovery contract', () => {
         },
       },
     })).rejects.toMatchObject({ code: 'SERVICE_CREDENTIAL_SCOPE_MISMATCH' });
+  });
+
+  it.each(['resources/list', 'resources/read'])('keeps authorized tools available if optional %s loses transport', async method => {
+    const fetchImpl = fixtureFetch({ resourceFailure: { method } });
+    const snapshot = await discover(fetchImpl, { catalogEntry: { capabilities: undefined } });
+    expect(snapshot.service.toolNames).toEqual(tools.map(entry => entry.name));
+    expect(snapshot.service.capabilities).toBeUndefined();
+    expect(snapshot.degradation).toBe('resource-unavailable');
+    const gateway = snapshot.executionGateway;
+    if (!gateway?.resolveApproval) throw new Error('missing disclosure executor');
+    const options = { disclosureRecipient: 'fixture model' };
+    try {
+      await gateway.callTool({ callId: 'fallback', name: 'member_search', arguments: '{}' }, options);
+      throw new Error('approval required');
+    } catch (error) {
+      if (!(error instanceof ToolApprovalRequiredError)) throw error;
+      expect((await gateway.resolveApproval(error.approval, 'approved', options)).status).toBe('completed');
+    }
+  });
+
+  it('does not degrade an authorization failure into a usable catalog', async () => {
+    await expect(discover(fixtureFetch({ resourceFailure: { method: 'resources/read', status: 401 } })))
+      .rejects.toMatchObject({ kind: 'unauthorized' });
+  });
+
+  it('does not treat a changed response endpoint as optional metadata failure', async () => {
+    await expect(discover(fixtureFetch({ resourceFailure: { method: 'resources/read', wrongTarget: true } })))
+      .rejects.toMatchObject({ code: 'MCP_RESPONSE_TARGET_CHANGED' });
   });
 
   it('does not remove authorized tools when optional governance is absent', async () => {

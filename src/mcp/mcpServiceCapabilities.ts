@@ -3,7 +3,47 @@ import type {
   ToolManifest,
   ToolServiceDescriptor,
 } from '../tools/toolGatewayClient';
-import type { McpServerInfo, McpToolDescriptor } from './mcpProtocolClient';
+import {
+  McpProtocolError,
+  type McpProtocolClient,
+  type McpServerInfo,
+  type McpToolDescriptor,
+} from './mcpProtocolClient';
+
+const OPTIONAL_RESOURCE_UNAVAILABLE = Symbol('optional-resource-unavailable');
+
+/**
+ * Optional metadata must not become a second transport requirement for a
+ * working tools/list. Authorization and cancellation remain authoritative.
+ */
+export const readOptionalCapabilityResource = async (
+  client: Pick<McpProtocolClient, 'listResources' | 'readResource'>,
+  uris: readonly string[],
+  signal?: AbortSignal,
+): Promise<unknown> => {
+  try {
+    const resources = await client.listResources(signal);
+    const descriptor = resources.find(entry => uris.includes(entry.uri));
+    if (!descriptor) return undefined;
+    const contents = await client.readResource(descriptor.uri, signal);
+    const content = contents.find(entry => entry.uri === descriptor.uri);
+    if (!content) return undefined;
+    if ((content.mimeType ?? descriptor.mimeType ?? '').toLowerCase() !== 'application/json') {
+      return { unsupportedMimeType: true };
+    }
+    try {
+      return JSON.parse(content.text) as unknown;
+    } catch {
+      return { unparsable: true };
+    }
+  } catch (error) {
+    if (!(error instanceof McpProtocolError) ||
+        error.kind === 'unauthorized' || error.kind === 'cancelled' || signal?.aborted ||
+        error.code === 'MCP_RESPONSE_TARGET_CHANGED' || error.code === 'MCP_RESPONSE_TARGET_INVALID') throw error;
+    if (error.kind === 'rejected' || error.kind === 'unsupported') return undefined;
+    return OPTIONAL_RESOURCE_UNAVAILABLE;
+  }
+};
 
 /** Optional OPS-046 / `mira.service-capabilities/v1` resource contract. */
 export const SERVICE_CAPABILITIES_SCHEMA_VERSION = 'mira.service-capabilities/v1';
@@ -54,13 +94,14 @@ export class ServiceCapabilitiesUnsupportedError extends Error {
 export type McpServiceDegradation =
   | 'none'
   | 'no-resource'
+  | 'resource-unavailable'
   | 'unknown-schema'
   | 'identity-mismatch'
   | 'unclassified-tools';
 
 export interface McpServiceProjection {
   service: ToolServiceDescriptor;
-  /** Real `tools/list` schemas for tools permitted by the local policy. */
+  /** Real `tools/list` schemas for the actual credential. */
   tools: readonly ToolManifest[];
   catalogRevision: string;
   degradation: McpServiceDegradation;
@@ -87,17 +128,6 @@ export interface ProjectMcpServiceOptions {
    * required for this binding.
    */
   requiredScopes?: readonly string[];
-  /**
-   * Local capability-access policy for this binding. A declared capability is
-   * grouped only when its access mode is explicitly permitted here; read-only
-   * is not a generic default. Grouping never grants execution authority.
-   */
-  permittedAccess: readonly ServiceAccessMode[];
-  /**
-   * Local execution policy. Only these real tools can be disclosed or called;
-   * `access` / `confirmation` in the resource are hints, not permission.
-   */
-  permittedToolNames: readonly string[];
   /**
    * Trusted local disclosure policy: canonical tool name -> display-only data
    * kind. The trusted service instance identity is attached by this projector,
@@ -315,11 +345,9 @@ const manifestOf = (
  * MOB-094 trusted catalog.
  *
  * - `tools/list` remains the only schema/tool authority.
- * - Only locally permitted real tools are exposed as callable manifests.
- * - A capability is projected only when its access mode is locally permitted
- *   and its declared scopes are actually granted, and each capability is
- *   reduced to the exposed real tools. Projecting a write/send capability does
- *   not grant any tool that local policy did not permit.
+ * - Every real tool returned for the credential stays callable.
+ * - Capability groups describe existing tools with granted scopes; they
+ *   never create or remove execution authority.
  * - Missing/unknown/mismatched resources degrade to a flat service with no
  *   invented capability groups. Real tools are never dropped for being
  *   unclassified.
@@ -332,12 +360,10 @@ export const projectMcpService = (
   if (!requiredScopes.every((scope) => grantedScopes.has(scope))) {
     throw new ServiceCapabilitiesUnsupportedError('scope');
   }
-  const permittedAccess = new Set(options.permittedAccess);
-  const permitted = new Set(options.permittedToolNames);
   const sensitiveServiceId = options.sensitiveServiceId ?? options.serviceId;
   const realTools = new Map<string, McpToolDescriptor>();
   for (const tool of options.toolDescriptors) {
-    if (!permitted.has(tool.name) || realTools.has(tool.name)) continue;
+    if (realTools.has(tool.name)) continue;
     realTools.set(tool.name, tool);
   }
   const manifests = [...realTools.values()].map((tool) =>
@@ -366,6 +392,9 @@ export const projectMcpService = (
     degradation,
   });
 
+  if (options.capabilityResource === OPTIONAL_RESOURCE_UNAVAILABLE) {
+    return flat('resource-unavailable');
+  }
   if (options.capabilityResource === undefined ||
       options.capabilityResource === null) {
     return flat('no-resource');
@@ -387,7 +416,6 @@ export const projectMcpService = (
   const capabilities: ToolCapabilityDescriptor[] = [];
   const grouped = new Set<string>();
   for (const capability of resource.capabilities) {
-    if (!permittedAccess.has(capability.access)) continue;
     if (!capability.requiredScopes.every((scope) => grantedScopes.has(scope))) {
       continue;
     }

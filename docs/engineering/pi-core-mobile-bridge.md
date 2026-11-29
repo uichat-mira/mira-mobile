@@ -151,13 +151,14 @@ tools already covered by the existing MOB-086 mail disclosure approval.
   results through a service-specific result contract, or formats a custom mail
   projection. Raw model arguments go to the authenticated MCP `tools/call`, and
   the service's text, structured content, coverage and cursors are preserved
-  (only an explicit generic size bound may mark a result truncated).
+  (a single model-facing UTF-8 byte budget returns an explicitly incomplete,
+  valid JSON preview when necessary; the preview is not a usable next page).
 - `src/mcp/mcpServiceCapabilities.ts` keeps `tools/list` as the only schema and
   tool authority. The v1 resource may add semantic capability groups whose
   declared scopes were actually granted. Missing, unknown, malformed or
-  cross-service declarations fall back to a flat real-tool catalog instead of
+  cross-service declarations or optional Resource transport failures fall back to a flat real-tool catalog instead of
   invented groups. The catalog revision covers real schemas and capability
-  mapping.
+  mapping. Authorization failure and cancellation are not optional metadata failures.
 - The authenticated Mira ID catalog's `toolGovernance.riskHints` is the only
   trusted private-result declaration consumed by `accountServiceRegistry.ts`.
   The approved `sensitive-data-read` hint attaches the shared MOB-108

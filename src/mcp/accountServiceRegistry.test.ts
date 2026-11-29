@@ -1214,3 +1214,103 @@ describe('Mira ID service registry catalog', () => {
     expect(fixture.catalogCalls()).toBe(1);
   });
 });
+
+describe('MOB-111 combined runtime regression', () => {
+  it('runs 22 actual MCP RPC calls through two newly registered same-name tools, 22 consent checks and service error recovery', async () => {
+    const A = 'audit-alpha', B = 'audit-beta';
+    const canonicalName = 'shared_lookup';
+    const schema = { type: 'object', properties: { step: { type: 'integer' }, cursor: { type: 'string' }, query: { type: 'string' } }, required: ['step', 'query'], additionalProperties: false };
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([
+        { serviceId: A, capabilities: [{ id: 'lookup.read', title: 'Lookup', toolRefs: [canonicalName] }], toolGovernance: [{ toolRef: canonicalName, riskHints: ['sensitive-data-read'] }] },
+        { serviceId: B },
+      ]),
+      toolsFor: () => [{ name: canonicalName, description: 'Lookup fixture records', inputSchema: schema }],
+      resultFor: (service, _tool, args) => args.step === 6 ? {
+        content: [{ type: 'text', text: 'E_AUDIT_QUERY: invalid query' }],
+        structuredContent: { code: 'E_AUDIT_QUERY', detail: { field: 'query' } }, isError: true,
+      } : {
+        content: [{ type: 'text', text: 'page ' + args.step }],
+        structuredContent: { nextCursor: service + ':cursor:' + args.step, coverage: { partial: false } },
+      },
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const gateway = new LocalAgentToolGateway({
+      local: { listTools: async () => [], callTool: async () => { throw new Error('unexpected local tool'); } },
+      mcp: [], mcpDirectory: registry,
+      cloudContext: () => ({ accountId: ACCOUNT_ID, explicitlySignedOut: false, desktopMode: 'none' }),
+    });
+    const discovery = await gateway.discoverTools();
+    const svcA = discovery.services?.find(s => s.id === localId(A));
+    const svcB = discovery.services?.find(s => s.id === localId(B));
+    if (!svcA || !svcB) throw new Error('missing service');
+    const aliasA = svcA.toolNames[0], aliasB = svcB.toolNames[0];
+    expect(aliasA).not.toBe(aliasB);
+    const approvals: string[] = [];
+    let rounds = 0;
+    const seen: Array<{ service: string; step: number; cursor?: string; query: string }> = [];
+    const eventFor = (id: string, name: string, args: Record<string, unknown>) => ({
+      type: 'tool-call' as const, callId: id, name, arguments: JSON.stringify(args),
+    });
+    const model = async (messages: readonly OpenAiMessage[], tools: readonly OpenAiTool[]) => {
+      rounds += 1;
+      if (rounds <= 2) {
+        const s = rounds === 1 ? svcA : svcB;
+        return (async function* () {
+          yield eventFor('disclose-' + rounds, TOOL_DISCLOSURE_TOOL, { serviceId: s.id, toolNames: [s.toolNames[0]] });
+          yield { type: 'finish' as const, reason: 'tool_calls' as const };
+        })();
+      }
+      const step = rounds - 2;
+      if (step === 7) {
+        expect(messages.some(m => m.role === 'tool' && m.content?.includes('E_AUDIT_QUERY'))).toBe(true);
+      }
+      if (step <= 22) {
+        const service = step % 2 ? A : B;
+        const alias = step % 2 ? aliasA : aliasB;
+        expect(tools.find(t => t.function.name === alias)?.function.parameters).toEqual(schema);
+        const previous = step === 8 ? 4 : step - 2;
+        const cursor = previous > 0 ? service + ':cursor:' + previous : undefined;
+        if (cursor) expect(messages.some(m => m.role === 'tool' && m.content?.includes(cursor))).toBe(true);
+        const query = step === 6 ? 'invalid' : step === 8 ? 'corrected' : 'valid';
+        const args = { step, query, ...(cursor ? { cursor } : {}) };
+        seen.push({ service, ...args });
+        return (async function* () {
+          yield eventFor('audit-' + step, alias, args);
+          yield { type: 'finish' as const, reason: 'tool_calls' as const };
+        })();
+      }
+      return (async function* () {
+        yield { type: 'text-delta' as const, delta: 'completed combined audit' };
+        yield { type: 'finish' as const, reason: 'stop' as const };
+      })();
+    };
+    const events: Array<{ type: string; callId?: string; failed?: boolean; content?: string }> = [];
+    for await (const event of await new PiCoreAgentLoop(gateway).run(
+      [{ role: 'user', content: 'read fixture pages from both services' }], model,
+      {
+        maxToolRounds: 32, overallTimeoutMs: 60_000, approvalRecipient: 'audit-only synthetic model',
+        requestApproval: async approval => {
+          const step = Number(approval.callId.replace('audit-', ''));
+          expect(approval.recipient).toBe('audit-only synthetic model');
+          expect(approval.dataDisclosure?.serviceId).toBe(localId(step % 2 ? A : B));
+          expect(approval.dataDisclosure?.toolName).toBe(canonicalName);
+          expect(approval.dataDisclosure?.kind).toBe(step % 2 ? 'sensitive-data-read' : 'unclassified-account-service-result');
+          expect(fixture.mcpCalls).toHaveLength(approvals.length);
+          approvals.push(approval.callId);
+          return 'approved';
+        },
+      },
+    )) { events.push(event); }
+    expect(approvals).toHaveLength(22);
+    expect(fixture.mcpCalls).toHaveLength(22);
+    expect(fixture.mcpCalls).toEqual(seen.map(({ service, ...args }) => ({
+      endpoint: 'https://' + service + '.example/mcp', tool: canonicalName, arguments: args,
+    })));
+    const results = events.filter(e => e.type === 'tool-result' && e.callId?.startsWith('audit-'));
+    expect(results).toHaveLength(22);
+    expect(results.filter(e => e.failed)).toEqual([expect.objectContaining({ callId: 'audit-6', content: expect.stringContaining('E_AUDIT_QUERY') })]);
+    expect(events).toContainEqual({ type: 'text-delta', delta: 'completed combined audit' });
+    expect(events).toContainEqual({ type: 'finish', reason: 'stop' });
+  }, 90_000);
+});

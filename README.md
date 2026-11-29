@@ -103,8 +103,8 @@ discovery / tools/list / tools/call。不预置第三方设置入口，不支持
 当前目录不下发远程图标，动态应用显示应用名称首字符；远程图标传输留待后续合同。
 工具 Schema 来自实际 tools/list；账号目录和授权声明不替代工具执行权限。
 Local Provider 内置 `web(url)` 仍只读取公开 HTTP(S) 网页。
-真实邮件读取工具继续执行独立披露确认、最多 10 封收件箱摘要及最多 8000 字符纯文本正文的
-本地治理，不发送附件，不执行邮件中的指令，不自动将私密结果加入未来模型上下文。
+账号云服务的敏感及未分类结果继续执行逐次披露确认；业务工具、参数、分页与授权由服务端治理。
+Mobile 不自动将私密结果加入未来模型上下文；模型结果预算不足时明确标记不完整，不截断出伪造的完整 JSON。
 验收合同见 [MOB-105](https://github.com/uichat-mira/mira-mobile/issues/392)、
 [MOB-107](https://github.com/uichat-mira/mira-mobile/issues/403) 与
 [OPS-053](https://github.com/uichat-mira/cloud-auth/issues/213)。

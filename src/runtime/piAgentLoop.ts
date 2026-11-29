@@ -1160,6 +1160,10 @@ export class PiCoreAgentLoop {
         if (event.type === 'tool_execution_end') {
           if (approvalRejected || limitReached ||
               approvalExpired || timedOut || cancelled) return;
+          const truncated =
+            typeof event.result?.details === 'object' &&
+            event.result.details !== null &&
+            event.result.details.truncated === true;
           if (event.isError) {
             const failure = recoverableFailures.get(event.toolCallId);
             const dataDisclosure = disclosureFor(event.toolName);
@@ -1169,8 +1173,9 @@ export class PiCoreAgentLoop {
                 type: 'tool-result',
                 callId: event.toolCallId,
                 name: event.toolName,
-                content: `${failure.code}: ${failure.message}`,
+                content: resultText(event.result) || `${failure.code}: ${failure.message}`,
                 failed: true,
+                ...(truncated ? { truncated: true } : {}),
                 errorCode: failure.code,
                 ...(dataDisclosure ? { dataDisclosure } : {}),
               });
@@ -1187,15 +1192,12 @@ export class PiCoreAgentLoop {
                 content: resultText(event.result) ||
                   `Tool failed: ${event.toolName}`,
                 failed: true,
+                ...(truncated ? { truncated: true } : {}),
                 ...(dataDisclosure ? { dataDisclosure } : {}),
               });
             }
             return;
           }
-          const truncated =
-            typeof event.result?.details === 'object' &&
-            event.result.details !== null &&
-            event.result.details.truncated === true;
           const dataDisclosure = disclosureFor(event.toolName);
           queue.push({
             type: 'tool-result',
