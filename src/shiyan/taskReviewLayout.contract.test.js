@@ -4,14 +4,17 @@ const { resolve } = require('node:path');
 const readSource = path => readFileSync(resolve(process.cwd(), path), 'utf8');
 const source = readSource('src/shiyan/ShiyanTaskDetailScreen.tsx');
 const orchestrationSource = readSource('src/shiyan/useShiyanTaskDetailOrchestration.ts');
+const processingSource = readSource('src/shiyan/ShiyanProcessingProgress.tsx');
 
 describe('MOB-032 Shiyan result-first review layout contract', () => {
   it('exposes the organized-result tab and processing summary as separate surfaces', () => {
     const resultIndex = source.indexOf("'整理稿'");
-    const processingIndex = source.indexOf('>处理进度</Text>');
+    const processingIndex = source.indexOf('<ShiyanProcessingProgress');
 
     expect(resultIndex).toBeGreaterThan(-1);
     expect(processingIndex).toBeGreaterThan(-1);
+    expect(processingSource).toContain('>处理进度</Text>');
+    expect(source).toContain('expanded={processingOpen}');
     expect(source).toContain("contentTab === 'organized'");
   });
 
@@ -22,7 +25,8 @@ describe('MOB-032 Shiyan result-first review layout contract', () => {
     expect(source).toContain(
       "const [processingOpen, setProcessingOpen] = useState(false);",
     );
-    expect(source).toContain('{processingOpen ? (');
+    expect(source).toContain('expanded={processingOpen}');
+    expect(processingSource).toContain('{expanded ? (');
   });
 
   it('uses the review-result selector instead of flattening draft semantics', () => {
