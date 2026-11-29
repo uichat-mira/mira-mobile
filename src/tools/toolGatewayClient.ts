@@ -64,6 +64,13 @@ export interface ToolCallRequest {
 
 export interface ToolCallResult {
   content: string;
+  /**
+   * The tool ran and returned a failure result. This is the standard MCP
+   * `isError` marker: the model sees `content` as an error result and may fix
+   * arguments, choose another tool or summarize partial success. It never means
+   * the call succeeded, and it does not by itself end the Agent run.
+   */
+  isError?: boolean;
   /** An Agent-requested Host discovery is shown as a deterministic clarification. */
   hostSelectionRequired?: boolean;
   /** Fresh, authorized candidates, re-checked when the model requests discovery. */

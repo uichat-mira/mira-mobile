@@ -85,13 +85,17 @@ const asGatewayError = (error: unknown): never => {
     if (error.kind === 'unauthorized') {
       throw new ToolGatewayError(
         'MCP_SERVICE_UNAUTHORIZED',
-        'The MCP service no longer accepts this run credential',
+        error.code
+          ? `${error.message} (${error.code})`
+          : error.message,
       );
     }
     if (error.kind === 'unavailable' || error.kind === 'network') {
       throw new ToolGatewayError(
         'MCP_SERVICE_UNAVAILABLE',
-        'The MCP service is temporarily unavailable',
+        error.code
+          ? `${error.message} (${error.code})`
+          : error.message,
         true,
       );
     }
@@ -99,7 +103,7 @@ const asGatewayError = (error: unknown): never => {
       error.code && error.code !== 'MCP_RPC_ERROR'
         ? error.code
         : 'MCP_SERVICE_REJECTED',
-      'The MCP service rejected the tool call',
+      error.message,
     );
   }
   throw error;

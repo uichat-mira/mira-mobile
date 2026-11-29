@@ -1,5 +1,5 @@
 import type { RuntimeEvent } from './conversationRuntime';
-import { PiCoreAgentLoop } from './piAgentLoop';
+import { PiCoreAgentLoop, TOOL_APPROVAL_WAIT_TIMEOUT_MS } from './piAgentLoop';
 import { RemoteHostError } from '../api/remoteHttp';
 import {
   ToolApprovalRequiredError,
@@ -197,7 +197,7 @@ describe('PiCoreAgentLoop', () => {
     expect(events.some(event => event.type === 'tool-result')).toBe(false);
   });
 
-  it('times out while waiting for mobile approval', async () => {
+  it('bounds a stalled mobile approval without consuming execution time', async () => {
     jest.useFakeTimers();
     try {
       const approval: ToolApprovalRequest = {
@@ -240,9 +240,12 @@ describe('PiCoreAgentLoop', () => {
       const collected = collect(stream);
       await Promise.resolve();
       await jest.advanceTimersByTimeAsync(50);
+      // The execution deadline has elapsed, but a human decision is still
+      // pending. Only the separate approval bound may end the wait.
+      await jest.advanceTimersByTimeAsync(TOOL_APPROVAL_WAIT_TIMEOUT_MS);
       await expect(collected).resolves.toContainEqual({
         type: 'run-paused',
-        reason: 'timeout',
+        reason: 'approval-expired',
       });
     } finally {
       jest.useRealTimers();
@@ -806,7 +809,7 @@ it('fails closed before model invocation when a disclosure policy names an untru
 });
 
 
-it('rejects Desktop discovery batched with another tool before any side effects', async () => {
+it('blocks Desktop discovery batched with another tool and lets the model retry', async () => {
   const called = jest.fn(async () => ({ content: 'must-not-run' }));
   const loop = new PiCoreAgentLoop({
     listTools: async () => [
@@ -815,16 +818,41 @@ it('rejects Desktop discovery batched with another tool before any side effects'
     ],
     callTool: called,
   });
+  let round = 0;
   const run = await loop.run(
     [{ role: 'user', content: 'find host' }],
-    async () => (async function* () {
-      yield { type: 'tool-call' as const, callId: 'one', name: 'mira_desktop_hosts', arguments: '{}' };
-      yield { type: 'tool-call' as const, callId: 'two', name: 'read_file', arguments: '{}' };
-      yield { type: 'finish' as const, reason: 'tool_calls' };
-    })(),
+    async () => {
+      round += 1;
+      if (round === 1) {
+        return (async function* () {
+          yield { type: 'tool-call' as const, callId: 'one', name: 'mira_desktop_hosts', arguments: '{}' };
+          yield { type: 'tool-call' as const, callId: 'two', name: 'read_file', arguments: '{}' };
+          yield { type: 'finish' as const, reason: 'tool_calls' };
+        })();
+      }
+      return (async function* () {
+        yield { type: 'text-delta' as const, delta: 're-issued separately' };
+        yield { type: 'finish' as const, reason: 'stop' };
+      })();
+    },
   );
-  await expect(collect(run)).rejects.toMatchObject({
-    code: 'CLOUD_HOST_DISCOVERY_EXCLUSIVE',
-  });
+  const events = await collect(run);
   expect(called).not.toHaveBeenCalled();
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      type: 'tool-result',
+      callId: 'one',
+      name: 'mira_desktop_hosts',
+      failed: true,
+      errorCode: 'CLOUD_HOST_DISCOVERY_EXCLUSIVE',
+    }),
+    expect.objectContaining({
+      type: 'tool-result',
+      callId: 'two',
+      name: 'read_file',
+      failed: true,
+      errorCode: 'CLOUD_HOST_DISCOVERY_EXCLUSIVE',
+    }),
+    { type: 'finish', reason: 'stop' },
+  ]));
 });

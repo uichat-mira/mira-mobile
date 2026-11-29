@@ -480,6 +480,41 @@ describe('Mira ID service registry catalog', () => {
     }]);
   });
 
+  it('preserves a standard MCP isError result with its code and detail', async () => {
+    const failure = {
+      content: [{ type: 'text', text: 'E_QUERY_REJECTED: query FAIL is not accepted' }],
+      structuredContent: {
+        code: 'E_QUERY_REJECTED',
+        detail: { field: 'query', max: 50 },
+      },
+      isError: true,
+    };
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{ serviceId: 'notes', revision: 2 }]),
+      toolsFor,
+      resultFor: () => failure,
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const ready = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(ready.status).toBe('ready');
+    if (ready.status !== 'ready') return;
+
+    const failed = await ready.gateway.callTool({
+      callId: 'bad-query',
+      name: 'notes_lookup',
+      arguments: '{"query":"FAIL"}',
+    });
+
+    expect(failed.isError).toBe(true);
+    expect(JSON.parse(failed.content)).toEqual(failure);
+    expect(fixture.mcpCalls).toEqual([{
+      endpoint: 'https://notes.example/mcp',
+      tool: 'notes_lookup',
+      arguments: { query: 'FAIL' },
+    }]);
+  });
+
   it('isolates identical tool names and service IDs belonging to different application instances', async () => {
     let now = NOW;
     const a = { serviceId: 'notes', appId: 'app-fixture-one', endpoint: 'https://one.example/mcp' };
