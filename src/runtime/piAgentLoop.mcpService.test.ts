@@ -149,6 +149,9 @@ const fetchFixture = () =>
       });
     }
     if (body.method === 'tools/call') {
+      if (body.params?.arguments?.value === 'lost-response') {
+        throw new Error('fixture: request received, response lost');
+      }
       if (body.params?.arguments?.query === 'FAIL') {
         return rpc(body.id, {
           content: [{
@@ -169,7 +172,7 @@ const fetchFixture = () =>
     return rpc(body.id, { isError: true });
   });
 
-const setupGateway = async (visibleTools?: 'all') => {
+const setupGateway = async (visibleTools?: 'all', allowWrite = false) => {
   const fetchImpl = fetchFixture();
   const client = new McpProtocolClient({
     endpoint: ENDPOINT,
@@ -185,12 +188,13 @@ const setupGateway = async (visibleTools?: 'all') => {
     serviceName: 'Fixture',
     toolDescriptors,
     capabilityResource: JSON.parse(contents[0].text),
-    grantedScopes: ['fixture.read'],
+    grantedScopes: allowWrite ? ['fixture.read', 'fixture.write'] : ['fixture.read'],
     requiredScopes: ['fixture.read'],
-    permittedAccess: ['read'],
+    permittedAccess: allowWrite ? ['read', 'write'] : ['read'],
     permittedToolNames: [
       'fixture_read_a',
       'fixture_read_b',
+      ...(allowWrite ? ['fixture_write_c'] : []),
     ],
   });
   let current = true;
@@ -345,6 +349,34 @@ describe('Pi Core real run over a trusted MCP service', () => {
       { type: 'text-delta', delta: 'recovered after the service rejected the first call' },
       { type: 'finish', reason: 'stop' },
     ]));
+  });
+
+  it('does not replay an MCP call or dispatch the next call when its execution result is unknown', async () => {
+    const { gateway, callTool } = await setupGateway('all', true);
+    const modelCall = jest.fn(async () => (async function* () {
+      yield toolCall('lost', 'fixture_write_c', { value: 'lost-response' });
+      yield toolCall('later', 'fixture_read_b', { id: 'item-1' });
+      yield toolsCall();
+    })());
+    const events: RuntimeEvent[] = [];
+    const run = await new PiCoreAgentLoop(gateway).run(
+      [{ role: 'user', content: 'write and read' }],
+      modelCall,
+    );
+    await expect((async () => {
+      for await (const event of run) events.push(event);
+    })()).rejects.toMatchObject({
+      code: 'TOOL_EXECUTION_UNCERTAIN',
+      retryable: false,
+    });
+    expect(modelCall).toHaveBeenCalledTimes(1);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'tool-result',
+      callId: 'lost',
+      failed: true,
+      errorCode: 'TOOL_EXECUTION_UNCERTAIN',
+    }));
   });
 
   it('discloses the real capability schema once, reuses two tools and continues the task', async () => {

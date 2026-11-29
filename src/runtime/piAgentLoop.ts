@@ -231,6 +231,7 @@ export const TOOL_APPROVAL_WAIT_TIMEOUT_MS = 5 * 60_000;
  */
 const FATAL_TOOL_GATEWAY_CODES = new Set([
   'TOOL_APPROVAL_UNCERTAIN',
+  'TOOL_EXECUTION_UNCERTAIN',
   'TOOL_CHANNEL_UNAVAILABLE',
   'TOOL_DISCLOSURE_DENIED',
   'TOOL_DISCLOSURE_POLICY_INVALID',
@@ -241,14 +242,20 @@ const FATAL_TOOL_GATEWAY_CODES = new Set([
   'TOOL_STREAM_INCOMPLETE',
 ]);
 
+const isUncertainToolExecution = (error: unknown): boolean =>
+  error instanceof ToolGatewayError &&
+  (error.code === 'TOOL_APPROVAL_UNCERTAIN' ||
+   error.code === 'TOOL_EXECUTION_UNCERTAIN');
+
 const isRecoverableToolCallError = (
   error: unknown,
 ): error is ToolGatewayError | RemoteHostError =>
+  !isUncertainToolExecution(error) && (
   error instanceof RecoverableToolCallError ||
   (error instanceof ToolGatewayError &&
     !FATAL_TOOL_GATEWAY_CODES.has(error.code)) ||
   (error instanceof RemoteHostError &&
-    !FATAL_TOOL_GATEWAY_CODES.has(error.code));
+    !FATAL_TOOL_GATEWAY_CODES.has(error.code)));
 
 // Some Host tools dispatch by operation and declare root oneOf object variants.
 // The Local Provider Chat Completions function contract requires an object root;
@@ -910,8 +917,7 @@ export class PiCoreAgentLoop {
               // The Host may already have executed the approved side effect.
               // Never misclassify this uncertainty as a harmless cancellation
               // or encourage the caller to retry automatically.
-              if (resolveError instanceof ToolGatewayError &&
-                resolveError.code === 'TOOL_APPROVAL_UNCERTAIN') {
+              if (isUncertainToolExecution(resolveError)) {
                 recordError(resolveError);
               }
               throw resolveError;
@@ -1039,6 +1045,19 @@ export class PiCoreAgentLoop {
             ...(isError ? { isError: true } : {}),
           };
         } catch (error) {
+          if (error instanceof ToolGatewayError && isUncertainToolExecution(error)) {
+            recordError(error);
+            queue.push({
+              type: 'tool-result',
+              callId,
+              name: manifest.name,
+              content: error.message,
+              failed: true,
+              errorCode: error.code,
+              ...(manifest.sensitiveResult ? { dataDisclosure: manifest.sensitiveResult } : {}),
+            });
+            throw error;
+          }
           if (signal?.aborted) throw error;
           if (error instanceof PiApprovalRejectedError) throw error;
           if (error instanceof ToolGatewayError &&
@@ -1239,6 +1258,9 @@ export class PiCoreAgentLoop {
             context: { ...context, tools: buildAgentTools(manifests) },
           }),
           beforeToolCall: async ({ assistantMessage, toolCall }) => {
+            if (isUncertainToolExecution(originalError)) {
+              return { block: true, terminate: true, reason: 'Execution result unknown' };
+            }
             try {
               const allCalls = assistantMessage.content.filter(
                 (block): block is ToolCall => block.type === 'toolCall',
@@ -1329,6 +1351,7 @@ export class PiCoreAgentLoop {
         yield { type: 'finish', reason: 'stop' };
         return;
       }
+      if (isUncertainToolExecution(originalError)) throw originalError;
       if (approvalExpired) {
         yield { type: 'run-paused', reason: 'approval-expired' };
         return;
@@ -1336,10 +1359,6 @@ export class PiCoreAgentLoop {
       if (timedOut) {
         yield { type: 'run-paused', reason: 'timeout' };
         return;
-      }
-      if (originalError instanceof ToolGatewayError &&
-        originalError.code === 'TOOL_APPROVAL_UNCERTAIN') {
-        throw originalError;
       }
       if (cancelled && !terminalEmitted) {
         yield {

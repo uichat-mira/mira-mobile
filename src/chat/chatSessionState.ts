@@ -165,6 +165,9 @@ export const getChatSendErrorMessage = (
     }
     if (error.code === 'TOOL_NOT_AVAILABLE') return '这个工具当前不可用';
     if (error.code === 'TOOL_STREAM_INCOMPLETE') return '工具连接中断，可重新发送';
+    if (error.code === 'TOOL_EXECUTION_UNCERTAIN') {
+      return '工具执行结果无法确认，操作可能已经生效。请先核对服务端实际状态，不要直接重试。';
+    }
     if (error.code === 'TOOL_APPROVAL_UNCERTAIN') {
       return '工具审批结果暂时无法确认，请刷新状态后再决定是否重试';
     }
