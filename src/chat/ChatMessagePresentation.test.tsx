@@ -35,6 +35,7 @@ describe('chat message presentation boundaries', () => {
       renderer = ReactTestRenderer.create(
         <ChatMessageRow
           item={userMessage}
+          colors={themePresets.default.light}
           threadId="thread-1"
           showAttachments
           failureMessage="请求失败"
@@ -60,6 +61,7 @@ describe('chat message presentation boundaries', () => {
       renderer = ReactTestRenderer.create(
         <ChatMessageRow
           item={{ ...userMessage, id: 'assistant-1', role: 'assistant', content: 'Reply' }}
+          colors={themePresets.default.light}
           threadId="thread-1"
           showAttachments={false}
           failureMessage="Not a user failure"

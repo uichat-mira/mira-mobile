@@ -901,6 +901,7 @@ export function ChatScreen() {
     ({ item }: { item: ChatMessage }) => (
       <ChatMessageRow
         item={item}
+        colors={colors}
         threadId={sessionId}
         showAttachments={!isCloudHost}
         failureMessage={item.role === 'user' ? failedMessages.get(item.id) : undefined}
@@ -908,7 +909,7 @@ export function ChatScreen() {
         onRetry={handleRetry}
       />
     ),
-    [failedMessages, handleRetry, isCloudHost, searchFocusMessageId, sessionId],
+    [colors, failedMessages, handleRetry, isCloudHost, searchFocusMessageId, sessionId],
   );
 
   const renderFooter = useCallback(() => {

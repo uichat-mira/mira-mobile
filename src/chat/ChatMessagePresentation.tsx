@@ -1,7 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ChatMessage } from '../types';
-import { useTheme } from '../theme/ThemeContext';
+import type { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, spacing } from '../theme/tokens';
 import { AssistantMarkdown } from './AssistantMarkdown';
 import { MessageAttachments } from './MessageAttachments';
@@ -9,6 +9,7 @@ import { ThinkingIndicator } from './ChatLoadingIndicators';
 
 interface ChatMessageRowProps {
   item: ChatMessage;
+  colors: ReturnType<typeof useTheme>['colors'];
   threadId: string;
   showAttachments: boolean;
   failureMessage?: string;
@@ -18,13 +19,13 @@ interface ChatMessageRowProps {
 
 export function ChatMessageRow({
   item,
+  colors,
   threadId,
   showAttachments,
   failureMessage,
   searchFocused,
   onRetry,
 }: ChatMessageRowProps) {
-  const { colors } = useTheme();
   const isUser = item.role === 'user';
   const isFailed = isUser && failureMessage !== undefined;
 
