@@ -15,15 +15,29 @@ import { validateSensitiveResultPolicies } from '../tools/dataDisclosure';
 export const discoverPiToolCatalog = async (
   gateway: ToolGatewayClient,
   onUnavailable: 'fail' | 'continue-without-tools' = 'fail',
+  discoverySignal?: AbortSignal,
 ) => {
   let manifests: readonly ToolManifest[];
   let hostCandidates: readonly ToolDiscoveryHostCandidate[] = [];
   let notices: RuntimeEvent[] = [];
   let services: readonly ToolServiceDescriptor[] = [];
   let catalogRevision: string | undefined;
+  const discover = <T>(operation: () => Promise<T>): Promise<T> => {
+    if (discoverySignal?.aborted) return Promise.reject(abortError());
+    if (!discoverySignal) return operation();
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(abortError());
+      discoverySignal.addEventListener('abort', onAbort, { once: true });
+      Promise.resolve().then(() => {
+        if (discoverySignal.aborted) throw abortError();
+        return operation();
+      }).then(resolve, reject).finally(() => discoverySignal.removeEventListener('abort', onAbort));
+    });
+  };
   try {
-    if (gateway.discoverTools) {
-      const discovery = await gateway.discoverTools();
+    const discoverTools = gateway.discoverTools?.bind(gateway);
+    if (discoverTools) {
+      const discovery = await discover(() => discoverTools(discoverySignal));
       manifests = discovery.tools;
       hostCandidates = discovery.hostCandidates ?? [];
       services = discovery.services ?? [];
@@ -33,15 +47,16 @@ export const discoverPiToolCatalog = async (
         code: notice.code,
       }));
     } else {
-      manifests = await gateway.listTools();
+      manifests = await discover(() => gateway.listTools(discoverySignal));
     }
   } catch (error) {
-    if (onUnavailable !== 'continue-without-tools' || !isDegradableToolChannelError(error)) {
+    if (discoverySignal?.aborted || onUnavailable !== 'continue-without-tools' || !isDegradableToolChannelError(error)) {
       throw error;
     }
     manifests = [];
     notices = [{ type: 'notice', code: 'tool-channel-unavailable' }];
   }
+  if (discoverySignal?.aborted) throw abortError();
   if (services.length > 0) {
     validateToolServiceCatalog(services, manifests);
   }

@@ -237,6 +237,24 @@ describe('Mira Cloud OAuth/API contract', () => {
     });
   });
 
+  it('propagates Host-directory caller cancellation to the actual fetch signal', async () => {
+    const fetchMock = jest.fn((_url: string, _init: RequestInit) =>
+      new Promise<Response>(() => {}),
+    );
+    const api = new CloudAuthApi(
+      'https://test.cloud-auth.tomzlab.cn',
+      fetchMock as unknown as typeof fetch,
+    );
+    const controller = new AbortController();
+    const pending = api.listHosts(issued.sessionToken, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'MIRA_REQUEST_CANCELLED' });
+    expect(fetchMock.mock.calls[0][1].signal?.aborted).toBe(true);
+    await expect(api.listHosts(issued.sessionToken, controller.signal))
+      .rejects.toMatchObject({ code: 'MIRA_REQUEST_CANCELLED' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('times out a Cloud request stalled before response headers', async () => {
     jest.useFakeTimers();
     try {

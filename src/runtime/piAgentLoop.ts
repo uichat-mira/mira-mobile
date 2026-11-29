@@ -45,9 +45,6 @@ export class PiCoreAgentLoop {
     options: PiAgentLoopOptions = {},
   ): Promise<AsyncIterable<RuntimeEvent>> {
     const gateway = this.gateway;
-    const catalog = await discoverPiToolCatalog(gateway, options.onToolChannelUnavailable);
-    const { notices, serviceContext } = catalog;
-    const queue = createPiRuntimeEventStream();
     const strengthId = options.strength ?? DEFAULT_AGENT_EXECUTION_STRENGTH;
     const strength = getAgentExecutionStrength(strengthId);
     const maxToolRounds = options.maxToolRounds ?? strength.maxToolRounds;
@@ -78,8 +75,6 @@ export class PiCoreAgentLoop {
         return;
       }
 
-      for (const notice of notices) yield notice;
-
       let cancelled = false;
       let approvalRejected = false;
       let fatalError: string | null = null;
@@ -98,7 +93,9 @@ export class PiCoreAgentLoop {
       let hostSelectionReply: string | null = null;
       let unsubscribe = () => {};
 
+      const discoveryController = new AbortController();
       const abortRun = () => {
+        discoveryController.abort();
         agent?.abort();
       };
       const onExternalAbort = () => {
@@ -107,194 +104,208 @@ export class PiCoreAgentLoop {
       };
       externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
       const clock = createPiRunClock(initialDeadline, abortRun);
-      const requestGatewayTool = createPiApprovalExecutor({
-        gateway,
-        approvalRecipient: options.approvalRecipient,
-        requestApproval: options.requestApproval,
-        emit: event => queue.push(event),
-        beginApprovalWait: clock.beginApprovalWait,
-        endApprovalWait: clock.endApprovalWait,
-        onRejected: () => { approvalRejected = true; },
-        recordError,
-      });
-
-      const executeTool = async (
-        manifest: ToolManifest,
-        callId: string,
-        params: unknown,
-        signal?: AbortSignal,
-      ): Promise<AgentToolResult> => {
-        try {
-          const request = {
-            callId,
-            name: manifest.name,
-            arguments: JSON.stringify(params ?? {}),
+      const queue = createPiRuntimeEventStream();
+      try {
+        const catalog = await discoverPiToolCatalog(
+          gateway, options.onToolChannelUnavailable, discoveryController.signal,
+        );
+        const { notices, serviceContext } = catalog;
+        for (const notice of notices) yield notice;
+        const discoveryTimedOut = clock.timedOut || Date.now() >= clock.deadline;
+        if (discoveryController.signal.aborted || shouldPause() || discoveryTimedOut) {
+          yield {
+            type: 'run-paused',
+            reason: discoveryTimedOut ? 'timeout' : shouldPause() ? 'app-suspended' : 'cancelled',
           };
-          const result = manifest.name === TOOL_DISCLOSURE_TOOL
-            ? await catalog.executeDisclosure(params, signal)
-            : await requestGatewayTool(manifest, request, signal);
-          if (signal?.aborted) throw abortError();
-          catalog.applyRefresh(result);
-          if (result.hostSelectionRequired) {
-            const candidates = result.hostCandidates ?? catalog.hostCandidates;
-            if (candidates.length < 2) {
-              throw new ToolGatewayError(
-                'CLOUD_HOST_SELECTION_STALE',
-                'Desktop selection list is no longer valid',
-              );
-            }
-            hostSelectionReply = hostSelectionPrompt(candidates);
-          }
-          const limited = limitToolResult(result.content, maxToolResultBytes);
-          const isError = result.isError === true;
-          // The model owns semantic decisions over tool results. `sensitiveResult`
-          // only identifies the existing explicit disclosure/privacy contract;
-          // it never narrows the authorized tool set for later model rounds.
-          return {
-            content: [{ type: 'text', text: limited }],
-            details: { truncated: limited !== result.content },
-            ...(isError ? { isError: true } : {}),
-          };
-        } catch (error) {
-          if (error instanceof ToolGatewayError && isUncertainToolExecution(error)) {
-            recordError(error);
-            queue.push({
-              type: 'tool-result',
-              callId,
-              name: manifest.name,
-              content: error.message,
-              failed: true,
-              errorCode: error.code,
-              ...(manifest.sensitiveResult ? { dataDisclosure: manifest.sensitiveResult } : {}),
-            });
-            throw error;
-          }
-          if (signal?.aborted) throw error;
-          if (error instanceof PiApprovalRejectedError) throw error;
-          if (error instanceof ToolGatewayError &&
-              error.code === 'TOOL_CANCELLED') {
-            cancelled = true;
-            throw error;
-          }
-          if (error instanceof RemoteHostError &&
-              error.code === 'REQUEST_ABORTED') {
-            cancelled = true;
-            throw error;
-          }
-          if (isRecoverableToolCallError(error)) {
-            const failure = error instanceof RecoverableToolCallError
-              ? error
-              : new RecoverableToolCallError(
-                  error.code,
-                  error.message,
-                  error instanceof ToolGatewayError ? error.retryable : undefined,
-                  error instanceof ToolGatewayError ? error.suggestedAction : undefined,
-                );
-            // Return a Pi error result with the diagnostic code in the actual
-            // model-facing content. Throwing here would let Pi replace the
-            // content with the bare message and lose the stable code.
-            const content = `${failure.code}: ${failure.message}`;
-            const limited = limitToolResult(content, maxToolResultBytes);
-            return {
-              content: [{ type: 'text', text: limited }],
-              details: { truncated: limited !== content, errorCode: failure.code },
-              isError: true,
-            };
-          }
-          recordError(error);
-          throw error;
-        }
-      };
-
-      const buildAgentTools = (items: readonly ToolManifest[]): AgentTool[] => items.map((manifest) => ({
-        name: manifest.name,
-        description: manifest.description ?? '',
-        parameters: manifest.parameters,
-        label: manifest.name,
-        execute: async (callId, params, signal) =>
-          executeTool(manifest, callId, params, signal),
-      }));
-
-      const preflightCalls = (calls: readonly ToolCall[]): void => {
-        if (notices.some((item) =>
-          item.type === 'notice' && item.code === 'tool-channel-unavailable'
-        ) && calls.length > 0) {
-          throw new ToolGatewayError(
-            'TOOL_CHANNEL_UNAVAILABLE',
-            'The model requested tools while the tool channel was unavailable',
-          );
-        }
-      };
-      const streamFn = createPiStreamFn(
-        modelCall,
-        (messages) => withBudgetFacts(messages, {
-          strength: strength.id,
-          remainingToolRounds: maxToolRounds - toolRounds,
-          remainingTimeMs: clock.deadline - Date.now(),
-        }),
-        () => toolRounds >= maxToolRounds,
-        preflightCalls,
-        recordError,
-      );
-
-      const disclosureFor = (toolName: string) =>
-        catalog.manifests.find(item => item.name === toolName)?.sensitiveResult ?? null;
-
-      // Pi emits tool_execution_start before beforeToolCall and calls finishTurn
-      // only after the entire sequential batch. A terminal run must not dispatch
-      // a sibling tool or present that skipped tool as running.
-      const runStopped = (): boolean =>
-        cancelled || approvalRejected || clock.approvalExpired || clock.timedOut ||
-        limitReached || fatalError !== null || hostSelectionReply !== null;
-
-      const handleEvent = (event: AgentEvent): void => {
-        const progress = projectPiProgressEvent(event, runStopped());
-        if (progress) queue.push(progress);
-        if (event.type === 'tool_execution_end') {
-          if (approvalRejected || limitReached || clock.approvalExpired || clock.timedOut || cancelled) return;
-          const blockedCode = blockedCallCodes.get(event.toolCallId);
-          blockedCallCodes.delete(event.toolCallId);
-          const result = projectPiToolResult(event, blockedCode, disclosureFor(event.toolName), fatalError !== null);
-          if (result) queue.push(result);
           return;
         }
-        if (event.type === 'message_end' && event.message.role === 'assistant') {
-          const message = event.message as AssistantMessage;
-          lastStopReason = message.stopReason;
-          if (message.stopReason === 'aborted') {
-            terminalEmitted = true;
-            if (clock.approvalExpired) {
-              queue.push({ type: 'run-paused', reason: 'approval-expired' });
-            } else if (!clock.timedOut) {
+        const requestGatewayTool = createPiApprovalExecutor({
+          gateway,
+          approvalRecipient: options.approvalRecipient,
+          requestApproval: options.requestApproval,
+          emit: event => queue.push(event),
+          beginApprovalWait: clock.beginApprovalWait,
+          endApprovalWait: clock.endApprovalWait,
+          onRejected: () => { approvalRejected = true; },
+          recordError,
+        });
+
+        const executeTool = async (
+          manifest: ToolManifest,
+          callId: string,
+          params: unknown,
+          signal?: AbortSignal,
+        ): Promise<AgentToolResult> => {
+          try {
+            const request = {
+              callId,
+              name: manifest.name,
+              arguments: JSON.stringify(params ?? {}),
+            };
+            const result = manifest.name === TOOL_DISCLOSURE_TOOL
+              ? await catalog.executeDisclosure(params, signal)
+              : await requestGatewayTool(manifest, request, signal);
+            if (signal?.aborted) throw abortError();
+            catalog.applyRefresh(result);
+            if (result.hostSelectionRequired) {
+              const candidates = result.hostCandidates ?? catalog.hostCandidates;
+              if (candidates.length < 2) {
+                throw new ToolGatewayError(
+                  'CLOUD_HOST_SELECTION_STALE',
+                  'Desktop selection list is no longer valid',
+                );
+              }
+              hostSelectionReply = hostSelectionPrompt(candidates);
+            }
+            const limited = limitToolResult(result.content, maxToolResultBytes);
+            const isError = result.isError === true;
+            // The model owns semantic decisions over tool results. `sensitiveResult`
+            // only identifies the existing explicit disclosure/privacy contract;
+            // it never narrows the authorized tool set for later model rounds.
+            return {
+              content: [{ type: 'text', text: limited }],
+              details: { truncated: limited !== result.content },
+              ...(isError ? { isError: true } : {}),
+            };
+          } catch (error) {
+            if (error instanceof ToolGatewayError && isUncertainToolExecution(error)) {
+              recordError(error);
               queue.push({
-                type: 'run-paused',
-                reason: shouldPause() ? 'app-suspended' : 'cancelled',
+                type: 'tool-result',
+                callId,
+                name: manifest.name,
+                content: error.message,
+                failed: true,
+                errorCode: error.code,
+                ...(manifest.sensitiveResult ? { dataDisclosure: manifest.sensitiveResult } : {}),
+              });
+              throw error;
+            }
+            if (signal?.aborted) throw error;
+            if (error instanceof PiApprovalRejectedError) throw error;
+            if (error instanceof ToolGatewayError &&
+                error.code === 'TOOL_CANCELLED') {
+              cancelled = true;
+              throw error;
+            }
+            if (error instanceof RemoteHostError &&
+                error.code === 'REQUEST_ABORTED') {
+              cancelled = true;
+              throw error;
+            }
+            if (isRecoverableToolCallError(error)) {
+              const failure = error instanceof RecoverableToolCallError
+                ? error
+                : new RecoverableToolCallError(
+                    error.code,
+                    error.message,
+                    error instanceof ToolGatewayError ? error.retryable : undefined,
+                    error instanceof ToolGatewayError ? error.suggestedAction : undefined,
+                  );
+              // Return a Pi error result with the diagnostic code in the actual
+              // model-facing content. Throwing here would let Pi replace the
+              // content with the bare message and lose the stable code.
+              const content = `${failure.code}: ${failure.message}`;
+              const limited = limitToolResult(content, maxToolResultBytes);
+              return {
+                content: [{ type: 'text', text: limited }],
+                details: { truncated: limited !== content, errorCode: failure.code },
+                isError: true,
+              };
+            }
+            recordError(error);
+            throw error;
+          }
+        };
+
+        const buildAgentTools = (items: readonly ToolManifest[]): AgentTool[] => items.map((manifest) => ({
+          name: manifest.name,
+          description: manifest.description ?? '',
+          parameters: manifest.parameters,
+          label: manifest.name,
+          execute: async (callId, params, signal) =>
+            executeTool(manifest, callId, params, signal),
+        }));
+
+        const preflightCalls = (calls: readonly ToolCall[]): void => {
+          if (notices.some((item) =>
+            item.type === 'notice' && item.code === 'tool-channel-unavailable'
+          ) && calls.length > 0) {
+            throw new ToolGatewayError(
+              'TOOL_CHANNEL_UNAVAILABLE',
+              'The model requested tools while the tool channel was unavailable',
+            );
+          }
+        };
+        const streamFn = createPiStreamFn(
+          modelCall,
+          (messages) => withBudgetFacts(messages, {
+            strength: strength.id,
+            remainingToolRounds: maxToolRounds - toolRounds,
+            remainingTimeMs: clock.deadline - Date.now(),
+          }),
+          () => toolRounds >= maxToolRounds,
+          preflightCalls,
+          recordError,
+        );
+
+        const disclosureFor = (toolName: string) =>
+          catalog.manifests.find(item => item.name === toolName)?.sensitiveResult ?? null;
+
+        // Pi emits tool_execution_start before beforeToolCall and calls finishTurn
+        // only after the entire sequential batch. A terminal run must not dispatch
+        // a sibling tool or present that skipped tool as running.
+        const runStopped = (): boolean =>
+          cancelled || approvalRejected || clock.approvalExpired || clock.timedOut ||
+          limitReached || fatalError !== null || hostSelectionReply !== null;
+
+        const handleEvent = (event: AgentEvent): void => {
+          const progress = projectPiProgressEvent(event, runStopped());
+          if (progress) queue.push(progress);
+          if (event.type === 'tool_execution_end') {
+            if (approvalRejected || limitReached || clock.approvalExpired || clock.timedOut || cancelled) return;
+            const blockedCode = blockedCallCodes.get(event.toolCallId);
+            blockedCallCodes.delete(event.toolCallId);
+            const result = projectPiToolResult(event, blockedCode, disclosureFor(event.toolName), fatalError !== null);
+            if (result) queue.push(result);
+            return;
+          }
+          if (event.type === 'message_end' && event.message.role === 'assistant') {
+            const message = event.message as AssistantMessage;
+            lastStopReason = message.stopReason;
+            if (message.stopReason === 'aborted') {
+              terminalEmitted = true;
+              if (clock.approvalExpired) {
+                queue.push({ type: 'run-paused', reason: 'approval-expired' });
+              } else if (!clock.timedOut) {
+                queue.push({
+                  type: 'run-paused',
+                  reason: shouldPause() ? 'app-suspended' : 'cancelled',
+                });
+              }
+            } else if (message.stopReason === 'error') {
+              terminalEmitted = true;
+              if (!fatalError) recordError(new Error(
+                message.errorMessage ?? 'Pi Agent request failed',
+              ));
+            } else if (toolRounds >= maxToolRounds && message.stopReason === 'length') {
+              // The one tool-less final request did not complete. Preserve text
+              // without presenting a successful run or initiating another request.
+              terminalEmitted = true;
+              if (!clock.timedOut && !cancelled) {
+                queue.push({ type: 'run-paused', reason: 'budget-exhausted' });
+              }
+            } else {
+              queue.push({
+                type: 'finish',
+                reason: message.stopReason === 'toolUse'
+                  ? 'tool_calls'
+                  : message.stopReason === 'length' ? 'length' : 'stop',
               });
             }
-          } else if (message.stopReason === 'error') {
-            terminalEmitted = true;
-            if (!fatalError) recordError(new Error(
-              message.errorMessage ?? 'Pi Agent request failed',
-            ));
-          } else if (toolRounds >= maxToolRounds && message.stopReason === 'length') {
-            // The one tool-less final request did not complete. Preserve text
-            // without presenting a successful run or initiating another request.
-            terminalEmitted = true;
-            if (!clock.timedOut && !cancelled) {
-              queue.push({ type: 'run-paused', reason: 'budget-exhausted' });
-            }
-          } else {
-            queue.push({
-              type: 'finish',
-              reason: message.stopReason === 'toolUse'
-                ? 'tool_calls'
-                : message.stopReason === 'length' ? 'length' : 'stop',
-            });
           }
-        }
-      };
+        };
 
-      try {
         agent = new Agent({
           initialState: {
             model: PI_MODEL,
@@ -377,6 +388,12 @@ export class PiCoreAgentLoop {
           .finally(() => queue.end(null));
         for await (const event of queue) yield event;
         await run;
+      } catch (error) {
+        if (!discoveryController.signal.aborted) throw error;
+        if (!clock.timedOut && !clock.approvalExpired && !cancelled) throw error;
+        // Discovery cancellation has no Pi event stream; emit the run's own
+        // terminal outcome below. A genuine uncertain execution still wins.
+        if (isUncertainToolExecution(error)) recordError(error);
       } finally {
         queue.end(null);
         clock.dispose();

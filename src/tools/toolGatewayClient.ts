@@ -207,13 +207,13 @@ export class RecoverableToolCallError extends ToolGatewayError {}
  * stays behind an adapter; model/provider credentials never enter this contract.
  */
 export interface ToolGatewayClient {
-  listTools(): Promise<readonly ToolManifest[]>;
+  listTools(signal?: AbortSignal): Promise<readonly ToolManifest[]>;
   /**
    * Discovery with partial-availability information. Gateways that can degrade
    * (for example local tools staying usable while the Host is unreachable)
    * implement this; callers fall back to `listTools()` when absent.
    */
-  discoverTools?(): Promise<ToolDiscoveryResult>;
+  discoverTools?(signal?: AbortSignal): Promise<ToolDiscoveryResult>;
   /**
    * Loads schemas for tools already declared by the trusted service catalog.
    * The model may skip this call for tools it already sees. Implementations

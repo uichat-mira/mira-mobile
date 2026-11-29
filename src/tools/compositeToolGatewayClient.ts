@@ -43,21 +43,21 @@ export class CompositeToolGatewayClient implements ToolGatewayClient {
     private readonly remote: ToolGatewayClient,
   ) {}
 
-  async listTools(): Promise<readonly ToolManifest[]> {
-    return (await this.discoverTools()).tools;
+  async listTools(signal?: AbortSignal): Promise<readonly ToolManifest[]> {
+    return (await this.discoverTools(signal)).tools;
   }
 
-  async discoverTools(): Promise<ToolDiscoveryResult> {
-    const localTools = await this.local.listTools();
+  async discoverTools(signal?: AbortSignal): Promise<ToolDiscoveryResult> {
+    const localTools = await this.local.listTools(signal);
     let remoteTools: readonly ToolManifest[] = [];
     let notices: ToolDiscoveryResult['notices'] = [];
     try {
-      remoteTools = await this.remote.listTools();
+      remoteTools = await this.remote.listTools(signal);
     } catch (error) {
       // Local-only Agent mode is a supported state: an unpaired or temporarily
       // unreachable Host must not hide the local read-only toolset. Everything
       // else is rethrown so the real failure reaches the user-facing mapper.
-      if (!isHostAvailabilityError(error)) throw error;
+      if (signal?.aborted || !isHostAvailabilityError(error)) throw error;
       notices = [{ code: 'toolset-degraded' }];
     }
 

@@ -1573,6 +1573,30 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
     expect(discovered?.services?.[0].toolNames).toContain('whoyou_mail_search');
   });
 
+  it('propagates run cancellation into independent MCP discovery', async () => {
+    const controller = new AbortController();
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    let transportSignal: AbortSignal | undefined;
+    const discover: McpServiceDiscovery['discover'] = async ({ signal }) => {
+      transportSignal = signal;
+      entered();
+      await new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener('abort', () =>
+          reject(new McpProtocolError('cancelled', 'fixture transport aborted')), { once: true });
+      });
+      throw new Error('unexpected discovery completion');
+    };
+    const selected = gateway(discoveryFixture(), {
+      local: localGateway(), mcp: { discover },
+    });
+    const pending = selected.discoverTools(controller.signal);
+    await started;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'TOOL_CANCELLED' });
+    expect(transportSignal?.aborted).toBe(true);
+  });
+
   it('keeps independent bindings usable when a sibling service fails', async () => {
     const selected = gateway(discoveryFixture(), {
       local: localGateway(),

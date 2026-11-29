@@ -690,7 +690,7 @@ export const createCloudDesktopMcpDiscovery = (input: {
     const threadId = normalizeThreadId(input.threadId);
     const entry = input.entry ?? cloudRelayEntry;
     const json = input.json ?? requestCloudRelayJson;
-    const access = await entry.discoverHost(input.hostId);
+    const access = await entry.discoverHost(input.hostId, signal);
     assertCloudBinding(
       access,
       input.accountId,

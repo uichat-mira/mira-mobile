@@ -87,7 +87,7 @@ export interface IssuedRelayTransportTicket {
 }
 
 export interface CloudRelayApiLike {
-  listHosts(sessionToken: string): Promise<CloudDesktopHost[]>;
+  listHosts(sessionToken: string, signal?: AbortSignal): Promise<CloudDesktopHost[]>;
   issueRelayClientTicket(
     sessionToken: string,
     room: string,
@@ -96,7 +96,7 @@ export interface CloudRelayApiLike {
    * Optional best-effort device-label join for Host candidates. Host discovery
    * must still work when this read fails or is not implemented by a mock.
    */
-  listDevices?(sessionToken: string): Promise<MiraDevice[]>;
+  listDevices?(sessionToken: string, signal?: AbortSignal): Promise<MiraDevice[]>;
 }
 
 export interface OAuthCodeExchangeRequest {
@@ -139,7 +139,7 @@ export interface CloudAuthApiLike {
   getSession(sessionToken: string): Promise<CloudSessionSummary>;
   renewSession(sessionToken: string): Promise<IssuedCloudSession>;
   logout(sessionToken: string): Promise<void>;
-  listDevices(sessionToken: string): Promise<MiraDevice[]>;
+  listDevices(sessionToken: string, signal?: AbortSignal): Promise<MiraDevice[]>;
   /** Optional only for legacy injected client mocks; production API implements it. */
   registerDevice?(
     sessionToken: string,
@@ -723,8 +723,17 @@ export class CloudAuthApi implements CloudAuthApiLike {
     read: (response: Response) => Promise<T>,
   ): Promise<T> {
     const controller = new AbortController();
+    const callerSignal = init.signal;
+    const cancelled = () => new CloudAuthRequestError('network', 'Mira Cloud request cancelled', 'MIRA_REQUEST_CANCELLED');
+    if (callerSignal?.aborted) throw cancelled();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
+      onAbort = () => {
+        controller.abort();
+        reject(cancelled());
+      };
+      callerSignal?.addEventListener('abort', onAbort, { once: true });
       timer = setTimeout(() => {
         controller.abort();
         reject(
@@ -752,6 +761,7 @@ export class CloudAuthApi implements CloudAuthApiLike {
       return await Promise.race([request, deadline]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+      if (onAbort) callerSignal?.removeEventListener('abort', onAbort);
     }
   }
 
@@ -910,9 +920,9 @@ export class CloudAuthApi implements CloudAuthApiLike {
     });
   }
 
-  async listDevices(sessionToken: string): Promise<MiraDevice[]> {
+  async listDevices(sessionToken: string, signal?: AbortSignal): Promise<MiraDevice[]> {
     return this.send(cloudAuthActiveSessionDevicesUrl(this.baseUrl), {
-      method: 'GET',
+      method: 'GET', signal,
       headers: {
         accept: 'application/json',
         authorization: `Bearer ${sessionToken}`,
@@ -959,9 +969,9 @@ export class CloudAuthApi implements CloudAuthApiLike {
     });
   }
 
-  async listHosts(sessionToken: string): Promise<CloudDesktopHost[]> {
+  async listHosts(sessionToken: string, signal?: AbortSignal): Promise<CloudDesktopHost[]> {
     return this.send(cloudAuthHostsUrl(this.baseUrl), {
-      method: 'GET',
+      method: 'GET', signal,
       headers: {
         accept: 'application/json',
         authorization: `Bearer ${sessionToken}`,

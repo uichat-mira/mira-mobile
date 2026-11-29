@@ -601,16 +601,17 @@ describe('PiCoreAgentLoop', () => {
     };
     const loop = new PiCoreAgentLoop(gateway);
 
+    const model = jest.fn(async () => (async function* () {
+      yield { type: 'finish' as const, reason: 'stop' };
+    })());
     await expect(
-      loop.run(
+      collect(await loop.run(
         [{ role: 'user', content: 'test' }],
-        async () =>
-          (async function* () {
-            yield { type: 'finish' as const, reason: 'stop' };
-          })(),
+        model,
         { onToolChannelUnavailable: 'continue-without-tools' },
-      ),
+      )),
     ).rejects.toMatchObject({ code: 'REMOTE_SCOPE_REQUIRED' });
+    expect(model).not.toHaveBeenCalled();
   });
 
   it('surfaces the tool-channel failure by default instead of silently continuing', async () => {
@@ -625,15 +626,16 @@ describe('PiCoreAgentLoop', () => {
     };
     const loop = new PiCoreAgentLoop(gateway);
 
+    const model = jest.fn(async () => (async function* () {
+      yield { type: 'finish' as const, reason: 'stop' };
+    })());
     await expect(
-      loop.run(
+      collect(await loop.run(
         [{ role: 'user', content: 'test' }],
-        async () =>
-          (async function* () {
-            yield { type: 'finish' as const, reason: 'stop' };
-          })(),
-      ),
+        model,
+      )),
     ).rejects.toMatchObject({ code: 'TOOL_CHANNEL_UNAVAILABLE' });
+    expect(model).not.toHaveBeenCalled();
   });
 });
 
@@ -806,7 +808,7 @@ it('fails closed before model invocation when a disclosure policy names an untru
     }),
     callTool: jest.fn(async () => ({ content: 'unexpected' })),
   };
-  await expect(new PiCoreAgentLoop(gateway).run([{ role: 'user', content: 'test' }], model))
+  await expect(collect(await new PiCoreAgentLoop(gateway).run([{ role: 'user', content: 'test' }], model)))
     .rejects.toMatchObject({ code: 'TOOL_DISCLOSURE_POLICY_INVALID' });
   expect(model).not.toHaveBeenCalled();
 });
