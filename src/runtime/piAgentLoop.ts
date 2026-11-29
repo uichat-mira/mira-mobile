@@ -109,7 +109,7 @@ export class PiCoreAgentLoop {
         const catalog = await discoverPiToolCatalog(
           gateway, options.onToolChannelUnavailable, discoveryController.signal,
         );
-        const { notices, serviceContext } = catalog;
+        const { notices } = catalog;
         for (const notice of notices) yield notice;
         const discoveryTimedOut = clock.timedOut || Date.now() >= clock.deadline;
         if (discoveryController.signal.aborted || shouldPause() || discoveryTimedOut) {
@@ -237,9 +237,15 @@ export class PiCoreAgentLoop {
             );
           }
         };
+        // Each Pi round projects one committed catalog. Keep its execution
+        // identity for results even if a trusted call replaces the catalog.
+        let roundManifests = catalog.manifests;
+        let roundServiceContext = catalog.serviceContext;
         const streamFn = createPiStreamFn(
           modelCall,
-          (messages) => withBudgetFacts(messages, {
+          (messages) => withBudgetFacts(roundServiceContext
+            ? [{ role: 'system', content: roundServiceContext }, ...messages]
+            : messages, {
             strength: strength.id,
             remainingToolRounds: maxToolRounds - toolRounds,
             remainingTimeMs: clock.deadline - Date.now(),
@@ -250,7 +256,7 @@ export class PiCoreAgentLoop {
         );
 
         const disclosureFor = (toolName: string) =>
-          catalog.manifests.find(item => item.name === toolName)?.sensitiveResult ?? null;
+          roundManifests.find(item => item.name === toolName)?.sensitiveResult ?? null;
 
         // Pi emits tool_execution_start before beforeToolCall and calls finishTurn
         // only after the entire sequential batch. A terminal run must not dispatch
@@ -309,9 +315,7 @@ export class PiCoreAgentLoop {
         agent = new Agent({
           initialState: {
             model: PI_MODEL,
-            messages: toAgentMessages(serviceContext
-              ? [{ role: 'system' as const, content: serviceContext }, ...initialMessages]
-              : initialMessages),
+            messages: toAgentMessages(initialMessages),
             tools: maxToolRounds === 0 ? [] : buildAgentTools(catalog.manifests),
           },
           streamFn,
@@ -319,12 +323,16 @@ export class PiCoreAgentLoop {
           // Pi declares this executable tool set in its transcript before each
           // request. The Provider bridge consumes that same native declaration,
           // including the tool-less final summary, not a separate manifest list.
-          prepareNextTurnWithContext: ({ context }) => ({
-            context: {
-              ...context,
-              tools: toolRounds >= maxToolRounds ? [] : buildAgentTools(catalog.manifests),
-            },
-          }),
+          prepareNextTurnWithContext: ({ context }) => {
+            roundManifests = catalog.manifests;
+            roundServiceContext = catalog.serviceContext;
+            return {
+              context: {
+                ...context,
+                tools: toolRounds >= maxToolRounds ? [] : buildAgentTools(roundManifests),
+              },
+            };
+          },
           beforeToolCall: async ({ assistantMessage, toolCall }) => {
             if (runStopped()) {
               return {

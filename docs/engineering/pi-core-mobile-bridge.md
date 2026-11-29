@@ -56,6 +56,15 @@ MCP bindings and Cloud Host directory requests. Late discovery results from a
 cancelled run do not enter Pi. Existing service-level discovery timeouts and
 independent degradation remain distinct from a caller-cancelled Run.
 
+MOB-115 catalog refresh validates ownership, sensitive-result policies and
+disclosure availability before atomically replacing manifests, service
+descriptors, revision and derived service context. Pi's next round uses the
+same committed snapshot for tool declarations and its model-facing service
+context (never an accumulated historical system message). Late disclosure
+from a replaced snapshot is rejected. Result privacy identity comes from
+the executing round, not a replacement catalog. Gateway authority and
+existing approval policy remain unchanged.
+
 ## Execution strength
 
 The sole Local Provider execution-strength table lives in
