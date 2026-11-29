@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { Pressable, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
 import type { ChatMessage } from '../types';
 import { AssistantMarkdown } from './AssistantMarkdown';
 import { MessageAttachments } from './MessageAttachments';
@@ -47,7 +47,8 @@ describe('chat message presentation boundaries', () => {
     expect(renderer.root.findAllByType(Text).some(node => node.props.children === 'Original question')).toBe(true);
     expect(renderer.root.findAllByType(Text).some(node => node.props.children === '请求失败')).toBe(true);
     expect(renderer.root.findAllByType(MessageAttachments)).toHaveLength(1);
-    const retry = renderer.root.findByType(Pressable);
+    const retry = renderer.root.findAll(node => typeof node.props.onPress === 'function')[0];
+    expect(retry).toBeDefined();
     await act(async () => retry.props.onPress());
     expect(onRetry).toHaveBeenCalledTimes(1);
     expect(onRetry).toHaveBeenCalledWith(userMessage);
@@ -72,7 +73,7 @@ describe('chat message presentation boundaries', () => {
     });
     expect(renderer.root.findByType(AssistantMarkdown).props.content).toBe('Reply');
     expect(renderer.root.findAllByType(MessageAttachments)).toHaveLength(0);
-    expect(renderer.root.findAllByType(Pressable)).toHaveLength(0);
+    expect(renderer.root.findAll(node => typeof node.props.onPress === 'function')).toHaveLength(0);
     expect(onRetry).not.toHaveBeenCalled();
     await act(async () => renderer.unmount());
   });
