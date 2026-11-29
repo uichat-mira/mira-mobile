@@ -35,27 +35,34 @@ const task: ShiyanCaptureTaskView = {
   stages: [failure],
 };
 
+const renderProgress = (
+  input: Partial<React.ComponentProps<typeof ShiyanProcessingProgress>> = {},
+) => (
+  <ShiyanProcessingProgress
+    task={task}
+    colors={themePresets.default.light}
+    expanded={false}
+    retryBusy={false}
+    onToggle={jest.fn()}
+    onRetryStage={jest.fn()}
+    {...input}
+  />
+);
+
 describe('Shiyan processing stage presentation', () => {
   it('keeps collapse/expand delegated to the parent without dispatching retries', async () => {
     const onToggle = jest.fn();
     const onRetryStage = jest.fn();
     let view!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
-      view = ReactTestRenderer.create(
-      <ShiyanProcessingProgress
-        task={task}
-        colors={themePresets.default.light}
-        expanded={false}
-        retryBusy={false}
-        onToggle={onToggle}
-        onRetryStage={onRetryStage}
-      />,
-      );
+      view = ReactTestRenderer.create(renderProgress({ onToggle, onRetryStage }));
     });
     expect(view.root.findAllByType(Text).some(t => t.props.children === '处理进度')).toBe(true);
     const pressables = view.root.findAllByType(Pressable);
     expect(pressables).toHaveLength(1);
-    await act(async () => pressables[0].props.onPress());
+    await act(async () => {
+      pressables[0].props.onPress();
+    });
     expect(onToggle).toHaveBeenCalledTimes(1);
     expect(onRetryStage).not.toHaveBeenCalled();
     await act(async () => {
@@ -66,22 +73,20 @@ describe('Shiyan processing stage presentation', () => {
   it('renders retry for failed retryable stages and prevents it while busy', async () => {
     const onRetryStage = jest.fn();
     let view!: ReactTestRenderer.ReactTestRenderer;
-    const render = (retryBusy: boolean) => (
-      <ShiyanProcessingProgress
-        task={task}
-        colors={themePresets.default.light}
-        expanded
-        retryBusy={retryBusy}
-        onToggle={jest.fn()}
-        onRetryStage={onRetryStage}
-      />
-    );
+    const render = (retryBusy: boolean) => renderProgress({
+      expanded: true,
+      retryBusy,
+      onRetryStage,
+    });
     await act(async () => {
-      view = ReactTestRenderer.create(render(false)));
+      view = ReactTestRenderer.create(render(false));
+    });
     expect(view.root.findAllByType(Text).some(t => t.props.children === '重试转写')).toBe(true);
     const retry = view.root.findAllByType(Pressable)[1];
     expect(retry.props.disabled).toBe(false);
-    await act(async () => retry.props.onPress());
+    await act(async () => {
+      retry.props.onPress();
+    });
     expect(onRetryStage).toHaveBeenCalledTimes(1);
     expect(onRetryStage).toHaveBeenCalledWith(failure);
     await act(async () => {
@@ -96,16 +101,10 @@ describe('Shiyan processing stage presentation', () => {
   it('does not show retry for a non-retryable failure', async () => {
     let view!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {
-      view = ReactTestRenderer.create(
-      <ShiyanProcessingProgress
-        task={{ ...task, stages: [{ ...failure, retryable: false }] }}
-        colors={themePresets.default.light}
-        expanded
-        retryBusy={false}
-        onToggle={jest.fn()}
-        onRetryStage={jest.fn()}
-      />,
-      );
+      view = ReactTestRenderer.create(renderProgress({
+        task: { ...task, stages: [{ ...failure, retryable: false }] },
+        expanded: true,
+      }));
     });
     expect(view.root.findAllByType(Pressable)).toHaveLength(1);
     await act(async () => {
