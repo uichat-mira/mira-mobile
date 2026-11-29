@@ -1,10 +1,8 @@
-# Mobile 任务卡索引
+# Mobile 历史任务卡索引
 
-本目录补充 `docs/workbench/00-work-ledger.md` 的 Mobile / 跨仓任务。旧任务编号不改号、不重开；拾言（Shiyan）虽然跨 `uichat-mira-mobile`、`mira-shiyan-cloud`、`mira-shiyan` 三仓施工，但任务编号、状态、依赖与验收统一回写 Mobile 总台账。
+> 本目录仅保存早期任务卡及当时的状态、验收证据。以下表格不是当前任务排期或验收状态，不再维护 Markdown 状态镜像。当前任务合同、状态与结论以 [GitHub Issues](https://github.com/uichat-mira/mira-mobile/issues) 为准；历史工作台账见 [归档记录](../workbench/00-work-ledger.md)。
 
-> `docs/workbench/00-work-ledger.md` 是唯一状态台账。本页只做索引与快速状态镜像。
-
-## 当前状态
+## 历史状态快照
 
 | ID | 任务 | 状态 | 执行仓库 / 下一动作 |
 |---|---|---|---|
