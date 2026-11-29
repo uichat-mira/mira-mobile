@@ -263,8 +263,11 @@ describe('Pi Core service/capability/tool disclosure', () => {
     ));
 
     expect(offered[0]).toEqual([TOOL_DISCLOSURE_TOOL]);
-    expect(offered[1]).toEqual(['remote_search', TOOL_DISCLOSURE_TOOL]);
-    expect(offered[2]).toEqual(['remote_search', TOOL_DISCLOSURE_TOOL]);
+    // Pi's transcript preserves an existing declaration's position and appends
+    // newly disclosed tools. Verify the actual provider projection, not a
+    // separately ordered manifest array.
+    expect(offered[1]).toEqual([TOOL_DISCLOSURE_TOOL, 'remote_search']);
+    expect(offered[2]).toEqual([TOOL_DISCLOSURE_TOOL, 'remote_search']);
     expect(offered[3]).toEqual(['remote_search', 'remote_admin']);
     expect(discloseTools).toHaveBeenCalledTimes(2);
     expect(callTool.mock.calls.map(call => call[0].name))

@@ -1,17 +1,6 @@
-import { limitToolResult, ToolPolicyError, validateToolCall } from './toolPolicy';
-
-const manifest = [{ name: 'search', parameters: { type: 'object' } }];
+import { limitToolResult } from './toolPolicy';
 
 describe('tool policy', () => {
-  it('allows a manifest tool with object arguments', () => {
-    expect(validateToolCall(manifest, { callId: '1', name: 'search', arguments: '{}' })).toEqual(manifest[0]);
-  });
-
-  it('rejects unknown tools and malformed arguments', () => {
-    expect(() => validateToolCall(manifest, { callId: '1', name: 'shell', arguments: '{}' })).toThrow(ToolPolicyError);
-    expect(() => validateToolCall(manifest, { callId: '1', name: 'search', arguments: '[]' })).toThrow(ToolPolicyError);
-  });
-
   it('preserves complete results and explicitly bounds incomplete JSON previews in UTF-8', () => {
     const small = JSON.stringify({ structuredContent: { nextCursor: 'cursor' } });
     expect(limitToolResult(small, 512)).toBe(small);

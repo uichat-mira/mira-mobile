@@ -1,7 +1,8 @@
 import type { OpenAiMessage, OpenAiStandardClient } from '../provider/openAiStandardClient';
 import type { RuntimeEvent } from './conversationRuntime';
 import { LocalAgentRunController } from './localAgentRunController';
-import { PiCoreAgentLoop, TOOL_APPROVAL_WAIT_TIMEOUT_MS } from './piAgentLoop';
+import { PiCoreAgentLoop } from './piAgentLoop';
+import { TOOL_APPROVAL_WAIT_TIMEOUT_MS } from './piAgentBudget';
 import {
   ToolApprovalRequiredError,
   ToolGatewayError,

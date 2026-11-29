@@ -349,7 +349,7 @@ device tests and real Tool Gateway measurements.
 src/runtime/
   conversationRuntime.ts       # runtime-neutral interface and events
   runtimeRegistry.ts           # selects Remote Host or Local Provider
-  piAgentLoop.ts                # Pi Core bounded foreground loop
+  piAgentLoop.ts                # Mobile adapter for the Pi Core foreground Agent
 
 src/provider/
   openAiCompatibleClient.ts     # provider HTTP/SSE adapter
@@ -367,7 +367,7 @@ src/local/
 
 ### 13.1 Implemented bounded-loop boundary
 
-`src/runtime/piAgentLoop.ts` now provides the protocol-neutral foreground
+`src/runtime/piAgentLoop.ts` adapts Pi Core for the protocol-neutral foreground
 loop used by `LocalProviderRuntime` when the thread's effective execution
 strength is non-plain and a `ToolGatewayClient` is injected. The central
 strength table supplies the tool-round cap and timeout (including the deep
