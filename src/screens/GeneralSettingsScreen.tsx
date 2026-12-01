@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import Slider from '@react-native-community/slider';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bot, ChevronDown, History, MessageCircle, Type } from 'lucide-react-native';
+import { Bot, ChevronDown, History, MessageCircle, ShieldCheck, Type } from 'lucide-react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, spacing, type TextScaleId } from '../theme/tokens';
@@ -28,6 +28,11 @@ import {
   AGENT_EXECUTION_STRENGTHS,
   type AgentExecutionStrengthId,
 } from '../settings/agentExecutionStrength';
+import {
+  TOOL_AUTO_APPROVAL_THRESHOLDS,
+  isToolAutoApprovalSettingVisible,
+  type ToolAutoApprovalThreshold,
+} from '../settings/toolAutoApproval';
 
 const defaultSessionSourceOptions: readonly SettingsChoice<DefaultSessionSource>[] = [
   { value: 'ask', label: '每次询问（默认）' },
@@ -55,6 +60,15 @@ const agentStrengthOptions: readonly SettingsChoice<AgentExecutionStrengthId>[] 
     description: strength.description,
   }));
 
+// The same table backs the contract and the single global picker; there is no
+// per-tool, per-service or per-session override.
+const autoApprovalOptions: readonly SettingsChoice<ToolAutoApprovalThreshold>[] =
+  TOOL_AUTO_APPROVAL_THRESHOLDS.map((threshold) => ({
+    value: threshold.id,
+    label: threshold.label,
+    description: threshold.description,
+  }));
+
 const errorMessage = (error: unknown) =>
   error instanceof Error && error.message ? error.message : '无法保存常规设置，请稍后重试。';
 
@@ -66,6 +80,7 @@ export function GeneralSettingsScreen() {
   const [launchOpen, setLaunchOpen] = useState(false);
   const [textScaleOpen, setTextScaleOpen] = useState(false);
   const [agentStrengthOpen, setAgentStrengthOpen] = useState(false);
+  const [autoApprovalOpen, setAutoApprovalOpen] = useState(false);
   const [persistenceError, setPersistenceError] = useState<string | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [hydrated, setHydrated] = useState(false);
@@ -158,6 +173,9 @@ export function GeneralSettingsScreen() {
       case 'agent-execution-strength':
         setAgentStrengthOpen(true);
         break;
+      case 'tool-auto-approval':
+        setAutoApprovalOpen(true);
+        break;
     }
   }, []);
 
@@ -174,6 +192,11 @@ export function GeneralSettingsScreen() {
     agentStrengthOptions.find(
       (option) => option.value === settings.agentExecutionStrength,
     )?.label ?? '';
+  const autoApprovalLabel =
+    autoApprovalOptions.find(
+      (option) => option.value === settings.toolAutoApprovalThreshold,
+    )?.label ?? '';
+  const showAutoApprovalSetting = isToolAutoApprovalSettingVisible();
 
   return (
     <SafeAreaView
@@ -249,6 +272,29 @@ export function GeneralSettingsScreen() {
           仅作用于本机 Local Provider 对话。新线程默认跟随此强度，已有线程可继承或单独覆盖；
           修改只影响之后的运行，不限制模型推理档位或费用。
         </Text>
+
+        {showAutoApprovalSetting ? (
+          <React.Fragment>
+            <SettingsSectionHeader>自动审批</SettingsSectionHeader>
+            <SettingsGroup onAction={handleAction}>
+              <SettingsRow
+                icon={ShieldCheck}
+                title="自动审批策略"
+                subtitle={autoApprovalLabel}
+                actionId="tool-auto-approval"
+                isFirst
+                isLast
+                right={<ChevronDown size={20} color={colors.text.soft} />}
+                showChevron={false}
+              />
+            </SettingsGroup>
+            <Text style={[styles.help, { color: colors.text.muted }]}>
+              仅对本机 Mobile 有权代你确认的操作生效，不会扩大 Agent 的实际权限，也不改变
+              Host 或服务端的审批。每档累计覆盖同级及更低风险，未知风险始终由你确认；
+              修改只影响之后的操作，不改变已完成的决定。
+            </Text>
+          </React.Fragment>
+        ) : null}
 
         <SettingsSectionHeader>显示</SettingsSectionHeader>
         <SettingsGroup onAction={handleAction}>
@@ -377,6 +423,17 @@ export function GeneralSettingsScreen() {
         }
         onClose={() => setAgentStrengthOpen(false)}
       />
+      {showAutoApprovalSetting ? (
+        <SettingsChoiceModal
+          visible={autoApprovalOpen}
+          value={settings.toolAutoApprovalThreshold}
+          options={autoApprovalOptions}
+          onChange={(value) =>
+            applySettings({ ...settings, toolAutoApprovalThreshold: value })
+          }
+          onClose={() => setAutoApprovalOpen(false)}
+        />
+      ) : null}
     </SafeAreaView>
   );
 }

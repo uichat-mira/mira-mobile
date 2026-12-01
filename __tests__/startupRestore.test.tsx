@@ -334,6 +334,7 @@ describe('startup session restore', () => {
         hapticsEnabled: true,
         hapticsStrength: 60,
         agentExecutionStrength: 'standard',
+        toolAutoApprovalThreshold: 'off',
       },
       localKeyValueStore,
     );
@@ -348,6 +349,7 @@ describe('startup session restore', () => {
         hapticsEnabled: true,
         hapticsStrength: 60,
         agentExecutionStrength: 'standard',
+        toolAutoApprovalThreshold: 'off',
       },
       localKeyValueStore,
     );

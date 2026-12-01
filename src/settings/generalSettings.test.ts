@@ -3,6 +3,7 @@ import {
   DEFAULT_GENERAL_SETTINGS,
   applyStartupTextScale,
   loadGeneralSettings,
+  loadToolAutoApprovalPolicy,
   saveGeneralSettings,
 } from './generalSettings';
 import { fontSize, setTextScale } from '../theme/tokens';
@@ -30,6 +31,7 @@ describe('generalSettings', () => {
       hapticsEnabled: false,
       hapticsStrength: 42,
       agentExecutionStrength: 'enhanced',
+      toolAutoApprovalThreshold: 'medium',
     } as const;
 
     await saveGeneralSettings(settings, store);
@@ -120,6 +122,54 @@ describe('generalSettings', () => {
     await expect(loadGeneralSettings(store)).resolves.toMatchObject({
       agentExecutionStrength: 'deep',
     });
+  });
+
+  it('fails closed to off when the auto-approval threshold is missing or invalid', async () => {
+    const store = makeStore();
+    const preE2Settings: Record<string, unknown> = { ...DEFAULT_GENERAL_SETTINGS };
+    delete preE2Settings.toolAutoApprovalThreshold;
+    await store.set('mira.mobile.general.v1', JSON.stringify(preE2Settings));
+    await expect(loadGeneralSettings(store)).resolves.toMatchObject({
+      toolAutoApprovalThreshold: 'off',
+    });
+
+    for (const invalid of ['everything', '', 1, null, {}, ['high']]) {
+      await store.set('mira.mobile.general.v1', JSON.stringify({
+        ...DEFAULT_GENERAL_SETTINGS,
+        toolAutoApprovalThreshold: invalid,
+      }));
+      await expect(loadGeneralSettings(store)).resolves.toMatchObject({
+        toolAutoApprovalThreshold: 'off',
+      });
+    }
+  });
+
+  it('exposes the single auto-approval read interface with the saved threshold', async () => {
+    const store = makeStore();
+    await saveGeneralSettings({
+      ...DEFAULT_GENERAL_SETTINGS,
+      toolAutoApprovalThreshold: 'medium',
+    }, store);
+
+    const policy = await loadToolAutoApprovalPolicy(store);
+    expect(policy.threshold).toBe('medium');
+    expect(policy.autoApproves('low')).toBe(true);
+    expect(policy.autoApproves('medium')).toBe(true);
+    expect(policy.autoApproves('high')).toBe(false);
+    expect(policy.autoApproves('unknown')).toBe(false);
+  });
+
+  it('fails closed to an off auto-approval policy when storage throws', async () => {
+    const failingStore = {
+      isAvailable: () => false,
+      get: () => Promise.reject(new Error('storage unavailable')),
+      set: () => Promise.reject(new Error('storage unavailable')),
+      remove: () => Promise.reject(new Error('storage unavailable')),
+    };
+
+    const policy = await loadToolAutoApprovalPolicy(failingStore);
+    expect(policy.threshold).toBe('off');
+    expect(policy.autoApproves('low')).toBe(false);
   });
 
 
