@@ -500,15 +500,9 @@ describe('MOB-104 ChatComposer', () => {
 
     await focus(tree);
     expectExpanded();
-    // Explicit dismissal (back/system hide plus real blur) still collapses.
-    await act(async () => {
-      DeviceEventEmitter.emit('keyboardDidHide', {
-        endCoordinates: { screenX: 0, screenY: 800, width: 360, height: 0 },
-        duration: 0,
-        easing: 'keyboard',
-      });
-      tree.root.findByType(TextInput).props.onBlur();
-    });
+    // Android can hide the IME on Back without emitting TextInput onBlur.
+    // Outside a menu this must still return to the compact composer.
+    await hideKeyboard();
     expect(
       tree.root.findAllByProps({ testID: 'composer-compact' }).length,
     ).toBeGreaterThan(0);
