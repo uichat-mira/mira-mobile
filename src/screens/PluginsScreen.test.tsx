@@ -108,6 +108,12 @@ it('shows a verified remote brand icon and falls back to the initial when loadin
   list.mockResolvedValueOnce([branded]);
   await focus(true);
   expect(strings()).toContain('B');
+
+  await focus(false);
+  jest.mocked(loadPluginBrandIcon).mockRejectedValueOnce(new Error('native bridge unavailable'));
+  list.mockResolvedValueOnce([branded]);
+  await focus(true);
+  expect(strings()).toContain('B');
 });
 
 it('distinguishes failure from empty and retries without hiding the local plugin', async () => {

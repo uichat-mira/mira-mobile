@@ -37,6 +37,8 @@ function PluginRow({ title, subtitle, local, iconUrl, onPress }: {
     if (!iconUrl || local) return () => { active = false; };
     loadPluginBrandIcon(iconUrl).then(value => {
       if (active) setBrandIcon(value);
+    }, () => {
+      if (active) setBrandIcon(null);
     });
     return () => { active = false; };
   }, [iconUrl, local]);
