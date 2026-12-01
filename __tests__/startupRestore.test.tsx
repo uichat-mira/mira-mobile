@@ -27,10 +27,28 @@ const mockInitialRouteNames: string[] = [];
 const mockNavigationStacks: MockRoute[][] = [];
 const mockNavigations: MockNavigation[] = [];
 const mockScreenListeners: Record<string, MockScreenListenerFactory | undefined> = {};
+let mockNavigationStateChanged: (() => void) | undefined;
 
-jest.mock('@react-navigation/native', () => ({
-  NavigationContainer: ({ children }: { children: React.ReactNode }) => children ?? null,
-}));
+jest.mock('@react-navigation/native', () => {
+  const ReactActual = jest.requireActual('react') as typeof import('react');
+  const navigationRef = {
+    current: null,
+    getCurrentRoute: () => mockNavigationStacks[0]?.at(-1),
+    navigate: (name: string, params?: Record<string, unknown>) => mockNavigations[0]?.navigate(name, params),
+  };
+  return {
+    useNavigationContainerRef: () => navigationRef,
+    NavigationContainer: ({ children, onReady, onStateChange }: {
+      children: React.ReactNode;
+      onReady?: () => void;
+      onStateChange?: () => void;
+    }) => {
+      mockNavigationStateChanged = onStateChange;
+      ReactActual.useEffect(() => { onReady?.(); }, [onReady]);
+      return children ?? null;
+    },
+  };
+});
 
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children ?? null,
@@ -56,20 +74,22 @@ jest.mock('@react-navigation/native-stack', () => {
           const navigation: MockNavigation = {
             navigate: (name, params) => {
               stack.push({ name, params });
+              mockNavigationStateChanged?.();
             },
             goBack: () => {
               if (stack.length > 1) stack.pop();
+              mockNavigationStateChanged?.();
             },
             canGoBack: () => stack.length > 1,
           };
 
+          mockInitialRouteNames.push(initialRouteName as string);
           mockNavigationStacks.push(stack);
           mockNavigations.push(navigation);
           const initialListeners = mockScreenListeners[initialRouteName as string]?.({ navigation });
           initialListeners?.focus?.();
         }, [initialRouteName]);
 
-        mockInitialRouteNames.push(initialRouteName as string);
         return children ?? null;
       },
       Screen: ({
@@ -246,27 +266,35 @@ const flushMicrotasks = async (rounds = 12): Promise<void> => {
   }
 };
 
-const renderApp = async (): Promise<ReactTestRenderer.ReactTestRenderer> => {
+let mountedApp: ReactTestRenderer.ReactTestRenderer | undefined;
+const renderApp = async (advanceFrames = true): Promise<ReactTestRenderer.ReactTestRenderer> => {
   let component: ReactTestRenderer.ReactTestRenderer | undefined;
   await ReactTestRenderer.act(async () => {
     component = ReactTestRenderer.create(<App />);
     await flushMicrotasks();
   });
   await ReactTestRenderer.act(async () => {
+    if (advanceFrames) jest.advanceTimersByTime(50);
     await flushMicrotasks();
   });
+  await ReactTestRenderer.act(async () => {
+    await flushMicrotasks();
+  });
+  mountedApp = component;
   return component!;
 };
 
 describe('startup session restore', () => {
   beforeEach(async () => {
+    jest.useFakeTimers();
+    mockNavigationStateChanged = undefined;
     useDesktopConnectionStore.setState({ mode: 'none', hydrated: false, transitioning: false });
     await localKeyValueStore.set('mira.mobile.desktopConnection.v1', 'direct');
     mockInitialRouteNames.length = 0;
     mockNavigationStacks.length = 0;
     mockNavigations.length = 0;
     for (const key of Object.keys(mockScreenListeners)) delete mockScreenListeners[key];
-    useHostStore.getState().setConnectionStatus('connected');
+    useHostStore.getState().setConnectionStatus('disconnected');
     const remote = jest.requireMock('../src/api/remoteMiraHost').remoteMiraHostClient;
     remote.restoreConnection.mockReset();
     remote.restoreConnection.mockResolvedValue({ hostUrl: 'https://host.example' });
@@ -281,6 +309,9 @@ describe('startup session restore', () => {
   });
 
   afterEach(async () => {
+    await ReactTestRenderer.act(async () => { mountedApp?.unmount(); });
+    mountedApp = undefined;
+    jest.useRealTimers();
     jest.restoreAllMocks();
     useHostStore.getState().setConnectionStatus('disconnected');
     await localKeyValueStore.remove('mira.mobile.desktopConnection.v1');
@@ -474,6 +505,58 @@ describe('startup session restore', () => {
     await renderApp();
 
     expect(mockInitialRouteNames).toEqual(['SessionList']);
+    expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
+  });
+
+  it('mounts SessionList before the first-frame background requests and stays available while both hang', async () => {
+    await enableAutoUpdateCheck();
+    const { remoteMiraHostClient } = jest.requireMock('../src/api/remoteMiraHost');
+    const { fetchLatestRelease } = jest.requireMock('../src/update/appUpdate');
+    remoteMiraHostClient.restoreConnection.mockImplementation(() => new Promise(() => undefined));
+    fetchLatestRelease.mockImplementation(() => new Promise(() => undefined));
+    await renderApp(false);
+    expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
+    expect(remoteMiraHostClient.restoreConnection).not.toHaveBeenCalled();
+    expect(fetchLatestRelease).not.toHaveBeenCalled();
+
+    await ReactTestRenderer.act(async () => {
+      jest.advanceTimersByTime(50);
+      await flushMicrotasks();
+    });
+    expect(remoteMiraHostClient.restoreConnection).toHaveBeenCalledTimes(1);
+    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
+    mockNavigations[0].navigate('Settings');
+    expect(mockNavigationStacks[0].at(-1)?.name).toBe('Settings');
+  });
+
+  it('restores a local session even if Desktop recovery never returns', async () => {
+    const { remoteMiraHostClient } = jest.requireMock('../src/api/remoteMiraHost');
+    remoteMiraHostClient.restoreConnection.mockImplementation(() => new Promise(() => undefined));
+    jest.spyOn(runtimeRegistry.local, 'listSessions').mockResolvedValue([
+      { id: 'local-42', title: '本地会话', updatedAt: new Date(), source: 'local-provider' },
+    ]);
+    await enableLastSessionLaunch();
+    await saveLastOpenedSession({ sessionId: 'local-42', source: 'local-provider' }, localKeyValueStore);
+    await renderApp();
+    expect(mockNavigationStacks[0].at(-1)).toEqual({
+      name: 'Chat', params: expect.objectContaining({ sessionId: 'local-42' }),
+    });
+  });
+
+  it('never pushes a delayed remote restore over a user-selected route, even after returning to the list', async () => {
+    const { remoteMiraHostClient } = jest.requireMock('../src/api/remoteMiraHost');
+    let finishRestore!: (value: unknown) => void;
+    remoteMiraHostClient.restoreConnection.mockImplementation(() => new Promise(resolve => { finishRestore = resolve; }));
+    await enableLastSessionLaunch();
+    await saveLastOpenedSession({ sessionId: 'thread-42', source: 'remote-host' }, localKeyValueStore);
+    await renderApp();
+    expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
+    mockNavigations[0].navigate('Settings');
+    mockNavigations[0].goBack();
+    await ReactTestRenderer.act(async () => {
+      finishRestore({ hostUrl: 'https://host.example' });
+      await flushMicrotasks();
+    });
     expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
   });
 

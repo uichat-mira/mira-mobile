@@ -94,6 +94,37 @@ describe('fetchLatestRelease', () => {
     ).rejects.toThrow('network unreachable');
   });
 
+  it('bounds an unresponsive manifest fetch and aborts it for retry', async () => {
+    jest.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined | null;
+      const pending = fetchLatestRelease('dev', (_url, init) => {
+        signal = init?.signal;
+        return new Promise<Response>(() => undefined);
+      });
+      jest.advanceTimersByTime(10_000);
+      await expect(pending).rejects.toThrow('请求超时');
+      expect(signal?.aborted).toBe(true);
+      await expect(fetchLatestRelease('dev', async () => jsonResponse(manifest('dev')))).resolves.toMatchObject({ displayVersion: '0.2.10-dev' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('bounds reading a stalled manifest body too', async () => {
+    jest.useFakeTimers();
+    try {
+      const pending = fetchLatestRelease('dev', async () => ({
+        ok: true, status: 200, json: () => new Promise(() => undefined),
+      }) as Response);
+      await Promise.resolve();
+      jest.advanceTimersByTime(10_000);
+      await expect(pending).rejects.toThrow('请求超时');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('rejects a non-object manifest', async () => {
     await expect(
       fetchLatestRelease('dev', async () => jsonResponse([])),

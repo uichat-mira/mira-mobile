@@ -36,7 +36,7 @@ const listsSession = (
  */
 export const resolveLocalRestoreVerdict = async (
   target: LastOpenedSession,
-  deps: RestoreTargetDeps,
+  deps: Pick<RestoreTargetDeps, 'listLocalSessions'>,
 ): Promise<RestoreVerdict> =>
   deps
     .listLocalSessions()
@@ -52,7 +52,7 @@ export const resolveLocalRestoreVerdict = async (
  */
 export const resolveRemoteRestoreVerdict = async (
   target: LastOpenedSession,
-  deps: RestoreTargetDeps,
+  deps: Pick<RestoreTargetDeps, 'isRemoteConnected' | 'listRemoteSessions'>,
 ): Promise<RestoreVerdict> => {
   if (!deps.isRemoteConnected()) return 'restore';
 
@@ -66,8 +66,8 @@ export const resolveRemoteRestoreVerdict = async (
  * Resolves the cold-start restore target once, during bootstrap. Returns the
  * stored record when it can be restored, and null only when the owning authority
  * has authoritatively confirmed it no longer exists. This is the single decision
- * point for the "last session" launch behavior and must run before the navigator
- * commits its initial route.
+ * point for the "last session" launch behavior. A remote verdict may arrive
+ * after the shell mounts; callers must fence delayed navigation.
  */
 export const resolveRestoreTarget = async (
   deps: RestoreTargetDeps,

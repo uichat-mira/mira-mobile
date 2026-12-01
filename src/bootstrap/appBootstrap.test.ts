@@ -1,385 +1,196 @@
-import type { ConnectionStatus } from '../types';
-import {
-  DEFAULT_GENERAL_SETTINGS,
-  type GeneralSettings,
-} from '../settings/generalSettings';
+import { DEFAULT_GENERAL_SETTINGS } from '../settings/generalSettings';
 import type { LastOpenedSession } from '../session/lastOpenedSession';
 import type { AppRelease } from '../update/appUpdate';
-import type { SemverVersion } from '../update/semver';
-import { runAppBootstrap, type AppBootstrapDeps } from './appBootstrap';
+import {
+  runAppBootstrap,
+  restoreStartupConnection,
+  checkStartupUpdate,
+  type AppBootstrapDeps,
+  type StartupConnectionDeps,
+  type StartupUpdateDeps,
+} from './appBootstrap';
 
 const remoteTarget: LastOpenedSession = {
-  sessionId: 'thread-1',
-  title: '会话',
-  source: 'remote-host',
-  providerName: null,
-  providerModel: null,
+  sessionId: 'thread-1', title: '会话', source: 'remote-host',
+  providerName: null, providerModel: null,
 };
-
-const generalSettings = (
-  overrides: Partial<GeneralSettings> = {},
-): GeneralSettings => ({
-  ...DEFAULT_GENERAL_SETTINGS,
-  autoCheckUpdates: false,
+const localTarget: LastOpenedSession = {
+  ...remoteTarget, sessionId: 'local-1', source: 'local-provider',
+};
+const localDeps = (overrides: Partial<AppBootstrapDeps> = {}): AppBootstrapDeps => ({
+  loadGeneralSettings: async () => ({ ...DEFAULT_GENERAL_SETTINGS, autoCheckUpdates: false }),
+  loadLastOpenedSession: jest.fn(async () => localTarget),
+  listLocalSessions: jest.fn(async () => [{ id: localTarget.sessionId }]),
   ...overrides,
 });
-
-const release = (major: number, minor: number, patch: number): AppRelease => ({
-  version: { major, minor, patch },
-  displayVersion: `${major}.${minor}.${patch}-dev`,
-  notes: null,
-  apkUrl: 'https://assets.tomz.io/apk',
-  sha256: 'a'.repeat(64),
-});
-
-const current = (major: number, minor: number, patch: number): SemverVersion => ({
-  major,
-  minor,
-  patch,
-});
-
-interface Harness {
-  deps: AppBootstrapDeps;
-  order: string[];
-  setStatus: jest.Mock;
-  loadDeviceCredential: jest.Mock;
-  restoreConnection: jest.Mock;
-  resolveRestoreTarget: jest.Mock;
-  fetchLatestRelease: jest.Mock;
-  presentUpdatePrompt: jest.Mock;
-}
-
-const buildHarness = (overrides: Partial<AppBootstrapDeps> = {}): Harness => {
-  const order: string[] = [];
-  const step = (name: string) => {
-    order.push(name);
-  };
-
-  const setStatus = jest.fn((status: ConnectionStatus) => {
-    step(`status:${status}`);
-  });
-  const loadDeviceCredential = jest.fn(async () => {
-    step('loadDeviceCredential');
-    return { credential: 'device-credential' };
-  });
-  const restoreConnection = jest.fn(async () => {
-    step('restoreConnection');
-    return { manifest: {} };
-  });
-  const resolveRestoreTarget = jest.fn(async () => {
-    step('resolveRestoreTarget');
-    return remoteTarget;
-  });
-  const fetchLatestRelease = jest.fn(async () => {
-    step('fetchLatestRelease');
-    return null as AppRelease | null;
-  });
-  const presentUpdatePrompt = jest.fn((_latest: AppRelease) => {
-    step('presentUpdatePrompt');
-  });
-
-  const deps: AppBootstrapDeps = {
-    isSecureStorageAvailable: jest.fn(() => {
-      step('isSecureStorageAvailable');
-      return true;
-    }),
-    loadDeviceCredential,
-    restoreConnection,
-    setConnectionStatus: setStatus,
-    loadGeneralSettings: jest.fn(async () => {
-      step('loadGeneralSettings');
-      return generalSettings();
-    }),
-    resolveRestoreTarget,
-    fetchLatestRelease,
-    parseCurrentVersion: jest.fn(() => {
-      step('parseCurrentVersion');
-      return current(0, 3, 11);
-    }),
-    presentUpdatePrompt,
-    ...overrides,
-  };
-
-  return {
-    deps,
-    order,
-    setStatus,
-    loadDeviceCredential,
-    restoreConnection,
-    resolveRestoreTarget,
-    fetchLatestRelease,
-    presentUpdatePrompt,
-  };
+const lastSession = { ...DEFAULT_GENERAL_SETTINGS, launchBehavior: 'last-session' as const };
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
 };
 
-describe('runAppBootstrap', () => {
-  it('runs the startup steps in the documented order and commits once', async () => {
-    const { deps, order, setStatus } = buildHarness();
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: true,
-      restoreTarget: null,
-    });
-
-    expect(order).toEqual([
-      'isSecureStorageAvailable',
-      'loadDeviceCredential',
-      'restoreConnection',
-      'status:connected',
-      'loadGeneralSettings',
-    ]);
-    expect(setStatus).toHaveBeenCalledTimes(1);
-  });
-
-  it('resolves the restore target after settings when launch behavior is last-session', async () => {
-    const { deps, order, resolveRestoreTarget } = buildHarness({
-      loadGeneralSettings: async () => generalSettings({ launchBehavior: 'last-session' }),
-    });
-
+describe('local startup preparation', () => {
+  it('reads settings first and does not read the last session for home launch', async () => {
+    const deps = localDeps();
     const result = await runAppBootstrap(deps);
-
-    expect(result.restoreTarget).toEqual(remoteTarget);
-    expect(resolveRestoreTarget).toHaveBeenCalledTimes(1);
-    expect(order.indexOf('resolveRestoreTarget')).toBeGreaterThan(
-      order.indexOf('loadGeneralSettings'),
-    );
+    expect(result.restoreTarget).toBeNull();
+    expect(result.pendingRemoteRestore).toBeNull();
+    expect(deps.loadLastOpenedSession).not.toHaveBeenCalled();
+    expect(deps.listLocalSessions).not.toHaveBeenCalled();
   });
 
-  it('does not resolve a restore target for the default home launch behavior', async () => {
-    const { deps, resolveRestoreTarget } = buildHarness();
-    await runAppBootstrap(deps);
-    expect(resolveRestoreTarget).not.toHaveBeenCalled();
+  it('restores a real local session without Desktop or R2 dependencies', async () => {
+    const result = await runAppBootstrap(localDeps({ loadGeneralSettings: async () => lastSession }));
+    expect(result.restoreTarget).toEqual(localTarget);
   });
 
-  it('reports disconnected with no credential when secure storage is unavailable', async () => {
-    const { deps, setStatus, loadDeviceCredential } = buildHarness({
-      isSecureStorageAvailable: () => false,
-    });
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: null,
-    });
-    expect(setStatus).toHaveBeenCalledWith('disconnected');
-    expect(loadDeviceCredential).not.toHaveBeenCalled();
+  it('drops a deleted local session and isolates storage failures', async () => {
+    const deps = localDeps({ loadGeneralSettings: async () => lastSession, listLocalSessions: async () => [] });
+    expect((await runAppBootstrap(deps)).restoreTarget).toBeNull();
+    expect((await runAppBootstrap({ ...deps, listLocalSessions: async () => { throw new Error('disk'); } })).restoreTarget).toBeNull();
+    expect((await runAppBootstrap({ ...deps, loadLastOpenedSession: async () => { throw new Error('disk'); } })).restoreTarget).toBeNull();
+    expect((await runAppBootstrap({ ...deps, loadGeneralSettings: async () => { throw new Error('disk'); } })).settings).toEqual(DEFAULT_GENERAL_SETTINGS);
   });
 
-  it('reports disconnected with no credential when nothing is stored', async () => {
-    const { deps, setStatus, restoreConnection } = buildHarness({
-      loadDeviceCredential: async () => null,
-    });
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: null,
-    });
-    expect(setStatus).toHaveBeenCalledWith('disconnected');
-    expect(restoreConnection).not.toHaveBeenCalled();
+  it('preserves a remote launch intent without listing the Host or waiting for its connection', async () => {
+    const deps = localDeps({ loadGeneralSettings: async () => lastSession, loadLastOpenedSession: async () => remoteTarget });
+    const result = await runAppBootstrap(deps);
+    expect(result.restoreTarget).toBeNull();
+    expect(result.pendingRemoteRestore).toEqual(remoteTarget);
+    expect(deps.listLocalSessions).not.toHaveBeenCalled();
   });
 
-  it('isolates a credential read failure instead of rejecting', async () => {
-    const { deps, setStatus } = buildHarness({
-      loadDeviceCredential: async () => {
-        throw new Error('credential store unavailable');
-      },
-    });
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: null,
-    });
-    expect(setStatus).toHaveBeenCalledWith('disconnected');
+  it('retains the existing Direct-only remote restore boundary', async () => {
+    const result = await runAppBootstrap(localDeps({
+      loadGeneralSettings: async () => lastSession,
+      loadLastOpenedSession: async () => ({ ...remoteTarget, source: 'cloud-host' }),
+    }));
+    expect(result.restoreTarget).toBeNull();
+    expect(result.pendingRemoteRestore).toBeNull();
   });
 
-  it('reports disconnected with no credential when restore resolves to null', async () => {
-    const { deps, setStatus } = buildHarness({
-      restoreConnection: async () => null,
-    });
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: null,
-    });
-    expect(setStatus).toHaveBeenCalledWith('disconnected');
-  });
-
-  it('restores local sessions and checks updates without Desktop pairing', async () => {
-    const localTarget: LastOpenedSession = {
-      sessionId: 'local-1',
-      title: 'My local session',
-      source: 'local-provider',
-      providerName: 'My Provider',
-      providerModel: 'test-model',
-    };
-    const { deps, restoreConnection, fetchLatestRelease } = buildHarness({
-      loadDeviceCredential: async () => null,
-      loadGeneralSettings: async () =>
-        generalSettings({ launchBehavior: 'last-session', autoCheckUpdates: true }),
-      resolveRestoreTarget: async () => localTarget,
-    });
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: localTarget,
-    });
-    expect(restoreConnection).not.toHaveBeenCalled();
-    expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
-  });
-
-  it('restores local sessions when Desktop credential storage is unavailable', async () => {
-    const localTarget: LastOpenedSession = {
-      sessionId: 'local-2',
-      title: 'Offline local session',
-      source: 'local-provider',
-      providerName: 'My Provider',
-      providerModel: 'test-model',
-    };
-    const { deps, loadDeviceCredential } = buildHarness({
-      isSecureStorageAvailable: () => false,
-      loadGeneralSettings: async () =>
-        generalSettings({ launchBehavior: 'last-session' }),
-      resolveRestoreTarget: async () => localTarget,
-    });
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: localTarget,
-    });
-    expect(loadDeviceCredential).not.toHaveBeenCalled();
-  });
-
-  it('keeps the credential and reports reconnecting when restore fails', async () => {
-    const { deps, setStatus } = buildHarness({
-      restoreConnection: async () => {
-        throw new Error('host unreachable');
-      },
-    });
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: true,
-      restoreTarget: null,
-    });
-    expect(setStatus).toHaveBeenCalledWith('reconnecting');
-  });
-
-  it('falls back to default settings when hydration fails and still checks for updates', async () => {
-    const latest = release(0, 4, 0);
-    const harness = buildHarness({
-      loadGeneralSettings: async () => {
-        throw new Error('settings unavailable');
-      },
-    });
-    harness.fetchLatestRelease.mockResolvedValue(latest);
-
-    await expect(runAppBootstrap(harness.deps)).resolves.toEqual({
-      hasDeviceCredential: true,
-      restoreTarget: null,
-    });
-    expect(harness.fetchLatestRelease).toHaveBeenCalledTimes(1);
-    expect(harness.presentUpdatePrompt).toHaveBeenCalledWith(latest);
-  });
-
-  it('does not check for updates when the setting is disabled', async () => {
-    const { deps, fetchLatestRelease } = buildHarness({
-      loadGeneralSettings: async () => generalSettings({ autoCheckUpdates: false }),
-    });
-
-    await runAppBootstrap(deps);
-    expect(fetchLatestRelease).not.toHaveBeenCalled();
-  });
-
-  it('isolates a failed release fetch and still commits', async () => {
-    const { deps, presentUpdatePrompt } = buildHarness({
-      loadGeneralSettings: async () => generalSettings({ autoCheckUpdates: true }),
-      fetchLatestRelease: async () => {
-        throw new Error('network down');
-      },
-    });
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: true,
-      restoreTarget: null,
-    });
-    expect(presentUpdatePrompt).not.toHaveBeenCalled();
-  });
-
-  const updateCases: Array<{ level: string; latest: AppRelease; prompts: boolean }> = [
-    { level: 'major', latest: release(1, 0, 0), prompts: true },
-    { level: 'minor', latest: release(0, 4, 0), prompts: true },
-    { level: 'patch', latest: release(0, 3, 12), prompts: false },
-    { level: 'equal', latest: release(0, 3, 11), prompts: false },
-  ];
-
-  it.each(updateCases)(
-    'prompts=$prompts for a $level update',
-    async ({ latest, prompts }) => {
-      const { deps, presentUpdatePrompt } = buildHarness({
-        loadGeneralSettings: async () => generalSettings({ autoCheckUpdates: true }),
-        fetchLatestRelease: async () => latest,
-      });
-
-      await runAppBootstrap(deps);
-
-      if (prompts) {
-        expect(presentUpdatePrompt).toHaveBeenCalledWith(latest);
-      } else {
-        expect(presentUpdatePrompt).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it('does not prompt when the installed version cannot be parsed', async () => {
-    const { deps, presentUpdatePrompt } = buildHarness({
-      loadGeneralSettings: async () => generalSettings({ autoCheckUpdates: true }),
-      fetchLatestRelease: async () => release(0, 4, 0),
-      parseCurrentVersion: () => null,
-    });
-
-    await runAppBootstrap(deps);
-    expect(presentUpdatePrompt).not.toHaveBeenCalled();
-  });
-
-  it('isolates a restore target resolution failure', async () => {
-    const { deps } = buildHarness({
-      loadGeneralSettings: async () => generalSettings({ launchBehavior: 'last-session' }),
-      resolveRestoreTarget: async () => {
-        throw new Error('resolution failed');
-      },
-    });
-
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: true,
-      restoreTarget: null,
-    });
-  });
-
-  it('stops after cancellation without running later side effects', async () => {
+  it('does not commit a late local restore after cancellation', async () => {
+    const listing = deferred<{ id: string }[]>();
     let cancelled = false;
-    const { deps, restoreConnection, resolveRestoreTarget } = buildHarness({
-      loadDeviceCredential: async () => {
-        cancelled = true;
-        return { credential: 'device-credential' };
-      },
-      loadGeneralSettings: async () => generalSettings({ launchBehavior: 'last-session' }),
-    });
+    const result = runAppBootstrap(localDeps({
+      loadGeneralSettings: async () => lastSession,
+      listLocalSessions: () => listing.promise,
+    }), () => cancelled);
+    cancelled = true;
+    listing.resolve([{ id: localTarget.sessionId }]);
+    expect((await result).restoreTarget).toBeNull();
+  });
+});
 
-    await expect(runAppBootstrap(deps, () => cancelled)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: null,
-    });
-    expect(restoreConnection).not.toHaveBeenCalled();
-    expect(resolveRestoreTarget).not.toHaveBeenCalled();
+describe('background connection restore', () => {
+  const connectionDeps = (overrides: Partial<StartupConnectionDeps> = {}): StartupConnectionDeps => ({
+    restoreIntent: jest.fn(async () => undefined),
+    connectionKey: () => 'direct:1',
+    setConnectionStatus: jest.fn(),
+    reconnect: jest.fn(async () => ({ manifest: {} })),
+    ...overrides,
   });
 
-  it('never rejects even when an injected effect throws', async () => {
-    const { deps } = buildHarness({
-      loadDeviceCredential: async () => null,
-      setConnectionStatus: () => {
-        throw new Error('store failure');
-      },
-    });
+  it('does not connect without a selected authorized mode', async () => {
+    const deps = connectionDeps({ connectionKey: () => null });
+    expect(await restoreStartupConnection(deps)).toBeNull();
+    expect(deps.reconnect).not.toHaveBeenCalled();
+    expect(deps.setConnectionStatus).not.toHaveBeenCalled();
+  });
 
-    await expect(runAppBootstrap(deps)).resolves.toEqual({
-      hasDeviceCredential: false,
-      restoreTarget: null,
-    });
+  it('does not connect when intent restoration fails', async () => {
+    const deps = connectionDeps({ restoreIntent: async () => { throw new Error('storage'); } });
+    expect(await restoreStartupConnection(deps)).toBeNull();
+    expect(deps.reconnect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['connected', { manifest: {} }],
+    ['disconnected', null],
+  ])('reports %s only after the selected authority resolves', async (status, value) => {
+    const deps = connectionDeps({ reconnect: async () => value });
+    expect(await restoreStartupConnection(deps)).toBe('direct:1');
+    expect(deps.setConnectionStatus).toHaveBeenNthCalledWith(1, 'connecting');
+    expect(deps.setConnectionStatus).toHaveBeenLastCalledWith(status);
+  });
+
+  it('reports reconnecting on a transient failure', async () => {
+    const deps = connectionDeps({ reconnect: async () => { throw new Error('host unreachable'); } });
+    expect(await restoreStartupConnection(deps)).toBe('direct:1');
+    expect(deps.setConnectionStatus).toHaveBeenLastCalledWith('reconnecting');
+  });
+
+  it('does not commit a stale completion after transport generation changes', async () => {
+    const pending = deferred<unknown>();
+    let key = 'direct:1';
+    const deps = connectionDeps({ connectionKey: () => key, reconnect: () => pending.promise });
+    const result = restoreStartupConnection(deps);
+    await Promise.resolve();
+    expect(deps.setConnectionStatus).toHaveBeenCalledWith('connecting');
+    key = 'cloud:2';
+    pending.resolve({ manifest: {} });
+    expect(await result).toBeNull();
+    expect(deps.setConnectionStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not commit a late completion after cancellation', async () => {
+    const pending = deferred<unknown>();
+    let cancelled = false;
+    const deps = connectionDeps({ reconnect: () => pending.promise });
+    const result = restoreStartupConnection(deps, () => cancelled);
+    await Promise.resolve();
+    cancelled = true;
+    pending.resolve({ manifest: {} });
+    expect(await result).toBeNull();
+    expect(deps.setConnectionStatus).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('background update check', () => {
+  const release = (major: number, minor: number, patch: number): AppRelease => ({
+    version: { major, minor, patch }, displayVersion: `${major}.${minor}.${patch}`,
+    notes: null, apkUrl: 'https://assets.tomz.io/apk', sha256: 'a'.repeat(64),
+  });
+  const updateDeps = (overrides: Partial<StartupUpdateDeps> = {}): StartupUpdateDeps => ({
+    fetchLatestRelease: jest.fn(async () => release(0, 4, 0)),
+    parseCurrentVersion: () => ({ major: 0, minor: 3, patch: 11 }),
+    presentUpdatePrompt: jest.fn(),
+    ...overrides,
+  });
+
+  it('does not request updates when disabled', async () => {
+    const deps = updateDeps();
+    await checkStartupUpdate(deps, false);
+    expect(deps.fetchLatestRelease).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['major', release(1, 0, 0), true],
+    ['minor', release(0, 4, 0), true],
+    ['patch', release(0, 3, 12), false],
+    ['equal', release(0, 3, 11), false],
+  ])('keeps the existing %s prompt policy', async (_level, latest, prompts) => {
+    const deps = updateDeps({ fetchLatestRelease: async () => latest });
+    await checkStartupUpdate(deps, true);
+    expect(deps.presentUpdatePrompt).toHaveBeenCalledTimes(prompts ? 1 : 0);
+    if (prompts) expect(deps.presentUpdatePrompt).toHaveBeenCalledWith(latest);
+  });
+  it('isolates network errors and invalid installed versions', async () => {
+    const failed = updateDeps({ fetchLatestRelease: async () => { throw new Error('network down'); } });
+    await checkStartupUpdate(failed, true);
+    expect(failed.presentUpdatePrompt).not.toHaveBeenCalled();
+    const invalid = updateDeps({ parseCurrentVersion: () => null });
+    await checkStartupUpdate(invalid, true);
+    expect(invalid.presentUpdatePrompt).not.toHaveBeenCalled();
+  });
+  it('does not show a late prompt after unmount', async () => {
+    const pending = deferred<AppRelease>();
+    let cancelled = false;
+    const deps = updateDeps({ fetchLatestRelease: () => pending.promise });
+    const result = checkStartupUpdate(deps, true, () => cancelled);
+    cancelled = true;
+    pending.resolve(release(1, 0, 0));
+    await result;
+    expect(deps.presentUpdatePrompt).not.toHaveBeenCalled();
   });
 });

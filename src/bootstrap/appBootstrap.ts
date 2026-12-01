@@ -6,119 +6,99 @@ import {
 import type { LastOpenedSession } from '../session/lastOpenedSession';
 import { classifyAvailableUpdate, type AppRelease } from '../update/appUpdate';
 import type { SemverVersion } from '../update/semver';
+import { resolveLocalRestoreVerdict } from './restoreTarget';
 
-/**
- * The single committed output of a cold start. `hasDeviceCredential` decides the
- * connectivity state, never entry permission. A Local Provider user must
- * reach SessionList without Desktop pairing. `restoreTarget` is the one-shot
- * Chat target SessionList consumes on first focus.
- */
+/** Local launch intent is independent of Desktop availability. */
 export interface AppBootstrapResult {
-  hasDeviceCredential: boolean;
+  settings: GeneralSettings;
   restoreTarget: LastOpenedSession | null;
+  pendingRemoteRestore: LastOpenedSession | null;
 }
 
-/**
- * Every effect the startup sequence needs, injected so the ordering and failure
- * isolation can be exercised without React, native storage or the network.
- */
 export interface AppBootstrapDeps {
-  isSecureStorageAvailable(): boolean;
-  loadDeviceCredential(): Promise<unknown | null>;
-  restoreConnection(): Promise<unknown | null>;
-  setConnectionStatus(status: ConnectionStatus): void;
   loadGeneralSettings(): Promise<GeneralSettings>;
-  resolveRestoreTarget(): Promise<LastOpenedSession | null>;
+  loadLastOpenedSession(): Promise<LastOpenedSession | null>;
+  listLocalSessions(): Promise<{ id: string }[]>;
+}
+
+/** Only local storage participates in preparing the initial navigation intent. */
+export const runAppBootstrap = async (
+  deps: AppBootstrapDeps,
+  isCancelled: () => boolean = () => false,
+): Promise<AppBootstrapResult> => {
+  const settings = await deps.loadGeneralSettings().catch(() => DEFAULT_GENERAL_SETTINGS);
+  const result: AppBootstrapResult = {
+    settings,
+    restoreTarget: null,
+    pendingRemoteRestore: null,
+  };
+  if (isCancelled() || settings.launchBehavior !== 'last-session') return result;
+
+  const target = await deps.loadLastOpenedSession().catch(() => null);
+  if (isCancelled() || !target) return result;
+  if (target.source === 'remote-host') {
+    // The existing Direct restore contract needs the owning transport's
+    // authorization and session list. Never put those requests on the UI path.
+    return { ...result, pendingRemoteRestore: target };
+  }
+  if (target.source !== 'local-provider') return result;
+  const verdict = await resolveLocalRestoreVerdict(target, deps);
+  if (!isCancelled() && verdict === 'restore') {
+    return { ...result, restoreTarget: target };
+  }
+  return result;
+};
+
+export interface StartupConnectionDeps {
+  restoreIntent(): Promise<void>;
+  connectionKey(): string | null;
+  setConnectionStatus(status: ConnectionStatus): void;
+  reconnect(): Promise<unknown | null>;
+}
+
+/** Restore the selected transport in the background, using the existing
+ * connection authority and generation. No new connection registry. */
+export const restoreStartupConnection = async (
+  deps: StartupConnectionDeps,
+  isCancelled: () => boolean = () => false,
+): Promise<string | null> => {
+  try {
+    await deps.restoreIntent();
+  } catch {
+    return null;
+  }
+  const key = deps.connectionKey();
+  if (!key || isCancelled()) return null;
+  const ownsResult = () => !isCancelled() && deps.connectionKey() === key;
+  deps.setConnectionStatus('connecting');
+  try {
+    const restored = await deps.reconnect();
+    if (!ownsResult()) return null;
+    deps.setConnectionStatus(restored != null ? 'connected' : 'disconnected');
+  } catch {
+    if (!ownsResult()) return null;
+    deps.setConnectionStatus('reconnecting');
+  }
+  return ownsResult() ? key : null;
+};
+
+export interface StartupUpdateDeps {
   fetchLatestRelease(): Promise<AppRelease | null>;
   parseCurrentVersion(): SemverVersion | null;
   presentUpdatePrompt(latest: AppRelease): void;
 }
 
-const promptUpdateIfNeeded = async (
-  deps: AppBootstrapDeps,
-  isCancelled: () => boolean,
+/** A release check is independent of connectivity and navigation. */
+export const checkStartupUpdate = async (
+  deps: StartupUpdateDeps,
+  enabled: boolean,
+  isCancelled: () => boolean = () => false,
 ): Promise<void> => {
-  // The prompt must never fire for an unmounted tree, so bootstrap's own
-  // cancellation flag also guards this alert.
+  if (!enabled || isCancelled()) return;
   const latest = await deps.fetchLatestRelease().catch(() => null);
   if (isCancelled() || !latest) return;
-
-  // Only major/minor bumps interrupt the user. A patch-only release is
-  // quiet-notified through the About badge (same source of truth) and must not
-  // auto-prompt. A broken installed semver is treated as "cannot decide" rather
-  // than silently as no update.
   const current = deps.parseCurrentVersion();
   if (!current) return;
-
   const level = classifyAvailableUpdate(current, latest);
-  if (level === 'major' || level === 'minor') {
-    deps.presentUpdatePrompt(latest);
-  }
-};
-
-/**
- * Runs the cold-start sequence once and resolves the initial navigation inputs.
- *
- * Ordering is a behavior contract: connection restore → settings hydration →
- * last-opened restore → automatic update check. Each step is failure-isolated so
- * a single failure cannot block an unrelated startup path, and the function
- * never rejects: an unexpected failure still commits whatever was resolved so
- * the navigator can mount instead of being stranded on a blank tree.
- */
-export const runAppBootstrap = async (
-  deps: AppBootstrapDeps,
-  isCancelled: () => boolean = () => false,
-): Promise<AppBootstrapResult> => {
-  let hasDeviceCredential = false;
-  let restoreTarget: LastOpenedSession | null = null;
-  const snapshot = (): AppBootstrapResult => ({ hasDeviceCredential, restoreTarget });
-
-  try {
-    // Remote pairing is optional; local restoration and updates still run.
-    if (!deps.isSecureStorageAvailable()) {
-      deps.setConnectionStatus('disconnected');
-    } else {
-      let stored: unknown | null = null;
-      try {
-        stored = await deps.loadDeviceCredential();
-      } catch {
-        stored = null;
-      }
-      if (isCancelled()) return snapshot();
-
-      if (!stored) {
-        deps.setConnectionStatus('disconnected');
-      } else {
-        hasDeviceCredential = true;
-        try {
-          const restored = await deps.restoreConnection();
-          if (isCancelled()) return snapshot();
-          const connected = restored != null;
-          hasDeviceCredential = connected;
-          deps.setConnectionStatus(connected ? 'connected' : 'disconnected');
-        } catch {
-          if (isCancelled()) return snapshot();
-          hasDeviceCredential = true;
-          deps.setConnectionStatus('reconnecting');
-        }
-      }
-    }
-    if (isCancelled()) return snapshot();
-
-    const settings = await deps.loadGeneralSettings().catch(() => DEFAULT_GENERAL_SETTINGS);
-    if (isCancelled()) return snapshot();
-
-    if (settings.launchBehavior === 'last-session') {
-      restoreTarget = await deps.resolveRestoreTarget().catch(() => null);
-      if (isCancelled()) return snapshot();
-    }
-
-    if (settings.autoCheckUpdates) {
-      await promptUpdateIfNeeded(deps, isCancelled);
-    }
-  } catch {
-    // Defensive: a bootstrap step must never reject and strand the navigator.
-  }
-
-  return snapshot();
+  if (level === 'major' || level === 'minor') deps.presentUpdatePrompt(latest);
 };
