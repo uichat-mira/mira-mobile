@@ -7,6 +7,7 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.bridge.WritableMap
+import android.util.Base64
 import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.CookieJar
@@ -61,7 +62,11 @@ class MiraWebFetcherModule(
     val url = options.optionalString("url")
     val maxBytes = options.optionalInt("maxBytes")
     val timeoutMs = options.optionalInt("timeoutMs")
+    val responseMode = options.optionalString("responseMode") ?: RESPONSE_MODE_TEXT
+    val allowRedirects = options.optionalBoolean("allowRedirects") ?: true
+    val httpsOnly = options.optionalBoolean("httpsOnly") ?: false
     if (requestId == null || url == null || maxBytes == null || timeoutMs == null ||
+      responseMode !in RESPONSE_MODES ||
       maxBytes <= 0 || maxBytes > HARD_MAX_BYTES ||
       timeoutMs <= 0 || timeoutMs > HARD_MAX_TIMEOUT_MS
     ) {
@@ -78,7 +83,9 @@ class MiraWebFetcherModule(
     executor.execute {
       try {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.toLong())
-        val result = fetchBounded(control, url, maxBytes, deadline)
+        val result = fetchBounded(
+          control, url, maxBytes, deadline, responseMode, allowRedirects, httpsOnly,
+        )
         promise.resolve(result)
       } catch (error: MiraWebFetchException) {
         promise.reject(error.code, error.message ?: error.code)
@@ -131,8 +138,14 @@ class MiraWebFetcherModule(
     url: String,
     maxBytes: Int,
     deadline: Long,
+    responseMode: String,
+    allowRedirects: Boolean,
+    httpsOnly: Boolean,
   ): WritableMap {
     var current = MiraPublicAddress.validateHttpUrl(url)
+    if (httpsOnly && current.scheme != "https") {
+      throw MiraWebFetchException("WEB_URL_FORBIDDEN", "This request requires HTTPS.")
+    }
     var redirects = 0
     while (true) {
       if (control.cancelled) {
@@ -149,19 +162,27 @@ class MiraWebFetcherModule(
         .writeTimeout(remainingMs, TimeUnit.MILLISECONDS)
         .callTimeout(remainingMs, TimeUnit.MILLISECONDS)
         .build()
-      val request = Request.Builder()
+      val requestBuilder = Request.Builder()
         .url(current)
         .get()
-        .header("Accept", ACCEPT)
-        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
-        .header("User-Agent", USER_AGENT)
+        .header("Accept", if (responseMode == RESPONSE_MODE_BASE64) IMAGE_ACCEPT else ACCEPT)
+        .header("User-Agent", if (responseMode == RESPONSE_MODE_BASE64) IMAGE_USER_AGENT else USER_AGENT)
         .header("Cache-Control", "no-cache")
-        .build()
+      if (responseMode == RESPONSE_MODE_TEXT) {
+        requestBuilder.header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.7")
+      }
+      val request = requestBuilder.build()
       val call = client.newCall(request)
       control.call = call
       call.execute().use { response ->
         val status = response.code
         if (status in REDIRECT_STATUSES) {
+          if (!allowRedirects) {
+            throw MiraWebFetchException(
+              "WEB_REDIRECT_FORBIDDEN",
+              "This request does not allow redirects.",
+            )
+          }
           val location = response.header("Location")
             ?: throw MiraWebFetchException(
               "WEB_UPSTREAM_FAILED",
@@ -180,7 +201,11 @@ class MiraWebFetcherModule(
               "The redirect target is not a valid public HTTP(S) URL.",
             )
           current = try {
-            MiraPublicAddress.validateHttpUrl(next.toString())
+            MiraPublicAddress.validateHttpUrl(next.toString()).also { target ->
+              if (httpsOnly && target.scheme != "https") {
+                throw MiraWebFetchException("WEB_REDIRECT_FORBIDDEN", "Redirect downgraded HTTPS.")
+              }
+            }
           } catch (error: MiraWebFetchException) {
             throw MiraWebFetchException(
               "WEB_REDIRECT_FORBIDDEN",
@@ -194,10 +219,14 @@ class MiraWebFetcherModule(
         val contentTypeHeader = response.header("Content-Type") ?: ""
         val mime = contentTypeHeader.substringBefore(';').trim().lowercase()
         val normalizedMime = if (mime.isEmpty()) "text/plain" else mime
-        if (normalizedMime !in SUPPORTED_CONTENT_TYPES) {
+        val supported = if (responseMode == RESPONSE_MODE_BASE64) IMAGE_CONTENT_TYPES else SUPPORTED_CONTENT_TYPES
+        if (normalizedMime !in supported) {
           throw MiraWebFetchException(
             "WEB_UNSUPPORTED_CONTENT_TYPE",
-            "The page content type is not readable text: $normalizedMime",
+            if (responseMode == RESPONSE_MODE_BASE64)
+              "The response content type is not a supported image: $normalizedMime"
+            else
+              "The page content type is not readable text: $normalizedMime",
           )
         }
         if (control.cancelled) {
@@ -212,17 +241,21 @@ class MiraWebFetcherModule(
         }
 
         val bytes = readBounded(response, control, maxBytes)
-        val charset = charsetOf(contentTypeHeader)
-        val body = try {
-          String(bytes, charset)
-        } catch (error: Exception) {
-          throw MiraWebFetchException("WEB_UPSTREAM_FAILED", "The page text could not be decoded.")
-        }
         return Arguments.createMap().apply {
           putInt("status", status)
           putString("finalUrl", current.toString())
           putString("contentType", contentTypeHeader.ifEmpty { normalizedMime })
-          putString("body", body)
+          if (responseMode == RESPONSE_MODE_BASE64) {
+            putString("bodyBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+          } else {
+            val charset = charsetOf(contentTypeHeader)
+            val body = try {
+              String(bytes, charset)
+            } catch (error: Exception) {
+              throw MiraWebFetchException("WEB_UPSTREAM_FAILED", "The page text could not be decoded.")
+            }
+            putString("body", body)
+          }
           putBoolean("truncated", false)
           putInt("redirectCount", redirects)
         }
@@ -270,6 +303,9 @@ class MiraWebFetcherModule(
   private fun ReadableMap.optionalInt(key: String): Int? =
     if (hasKey(key) && !isNull(key)) getInt(key) else null
 
+  private fun ReadableMap.optionalBoolean(key: String): Boolean? =
+    if (hasKey(key) && !isNull(key)) getBoolean(key) else null
+
   private object PublicOnlyDns : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
       val addresses = InetAddress.getAllByName(hostname)
@@ -287,10 +323,16 @@ class MiraWebFetcherModule(
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val MAX_REDIRECTS = 5
     private const val USER_AGENT = "MiraMobile/0.4 web-tool"
+    private const val IMAGE_USER_AGENT = "MiraMobile/0.5 brand-icon"
+    private const val RESPONSE_MODE_TEXT = "text"
+    private const val RESPONSE_MODE_BASE64 = "base64"
+    private val RESPONSE_MODES = setOf(RESPONSE_MODE_TEXT, RESPONSE_MODE_BASE64)
+    private const val IMAGE_ACCEPT = "image/png,image/jpeg,image/webp"
     private const val ACCEPT =
       "text/html,application/xhtml+xml,text/plain,application/json,text/markdown," +
         "application/xml,text/xml,text/csv;q=0.9,*/*;q=0.1"
     private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
+    private val IMAGE_CONTENT_TYPES = setOf("image/png", "image/jpeg", "image/webp")
     private val SUPPORTED_CONTENT_TYPES = setOf(
       "text/html",
       "application/xhtml+xml",

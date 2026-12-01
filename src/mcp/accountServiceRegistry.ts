@@ -85,6 +85,7 @@ export interface AccountServiceEntry {
   definition: AccountServiceDefinition;
   /** Presentation metadata is not part of the service authorization contract. */
   appName: string | null;
+  appIconUrl: string | null;
   revision: number;
   manifestRevision: number;
 }
@@ -182,6 +183,22 @@ const failEndpoint = (): never => {
   throw invalidCatalog('SERVICE_CATALOG_ENDPOINT_INVALID');
 };
 
+const parseAppIconUrl = (value: unknown, resource: string): string | null => {
+  if (value === undefined) return null;
+  if (!nonEmpty(value, MAX_ENDPOINT_LENGTH) || value !== value.trim()) return null;
+  try {
+    const icon = new URL(value);
+    const service = new URL(resource);
+    if (icon.protocol !== 'https:' || !icon.hostname || icon.username || icon.password ||
+        icon.hash || /[\s\\*]/u.test(value) || icon.origin !== service.origin) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+};
+
 const parseProtocol = (value: unknown): AccountServiceProtocol => {
   if (!isRecord(value) ||
       !nonEmpty(value.name, 80) ||
@@ -275,10 +292,11 @@ export const parseAccountServiceCatalog = (value: unknown): AccountServiceEntry[
     try { definition = parseDefinition(raw); } catch { continue; }
     const appName = nonEmpty(raw.appName, 100) && raw.appName === raw.appName.trim()
       ? raw.appName : null;
+    const appIconUrl = parseAppIconUrl(raw.appIconUrl, definition.resource);
     const identity = JSON.stringify([definition.appId, definition.serviceId]);
     if (seen.has(identity)) { conflicts.add(identity); continue; }
     seen.add(identity);
-    entries.push({ definition, appName, revision: raw.revision, manifestRevision: raw.manifestRevision });
+    entries.push({ definition, appName, appIconUrl, revision: raw.revision, manifestRevision: raw.manifestRevision });
   }
   return entries.filter(entry => !conflicts.has(JSON.stringify([entry.definition.appId, entry.definition.serviceId])));
 };
@@ -1234,6 +1252,7 @@ export const createAccountMcpServiceDiscovery = (
 export interface AuthorizedApplicationListItem {
   readonly appId: string;
   readonly name: string;
+  readonly iconUrl: string | null;
 }
 
 export interface AccountMcpServiceDirectoryOptions {
@@ -1250,7 +1269,7 @@ export interface AccountMcpServiceDirectoryOptions {
 /**
  * Maps the account's registered service directory to generic MCP bindings.
  * Desktop remains owned by the independent Host Grant / Direct adapter.
- * Who You is registry-discovered and retains the exact existing mail disclosure policy.
+ * Registered cloud applications are consumed without service-specific business routing.
  */
 export class AccountMcpServiceDirectory implements McpServiceDirectory {
   private readonly deps: AccountServiceDiscoveryDeps;
@@ -1304,13 +1323,16 @@ export class AccountMcpServiceDirectory implements McpServiceDirectory {
   }): Promise<readonly AuthorizedApplicationListItem[]> {
     const { entries } = await this.compatibleCatalog(input);
     const applications = new Map<string, AuthorizedApplicationListItem>();
-    for (const { definition, appName } of entries) {
+    for (const { definition, appName, appIconUrl } of entries) {
       if (appName === null) throw invalidCatalog('SERVICE_CATALOG_APP_NAME_INVALID');
       const existing = applications.get(definition.appId);
       if (existing && existing.name !== appName) {
         throw invalidCatalog('SERVICE_CATALOG_APP_NAME_CONFLICT');
       }
-      applications.set(definition.appId, { appId: definition.appId, name: appName });
+      if (existing && existing.iconUrl !== appIconUrl) {
+        throw invalidCatalog('SERVICE_CATALOG_APP_ICON_CONFLICT');
+      }
+      applications.set(definition.appId, { appId: definition.appId, name: appName, iconUrl: appIconUrl });
     }
     return [...applications.values()];
   }

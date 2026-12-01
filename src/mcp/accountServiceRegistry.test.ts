@@ -125,10 +125,12 @@ const catalogBody = (services: Array<{
   scopes?: string[];
   capabilities?: Array<{ id: string; title: string; description?: string; toolRefs: string[] }>;
   toolGovernance?: Array<{ toolRef: string; riskHints?: string[]; confirmationHint?: 'recommended' }>;
+  appIconUrl?: string;
   revision?: number;
 }>) => ({
   services: services.map((entry) => ({
     ...definition(entry),
+    ...(entry.appIconUrl ? { appIconUrl: entry.appIconUrl } : {}),
     revision: entry.revision ?? 1,
     manifestRevision: 1,
   })),
@@ -343,16 +345,20 @@ describe('Mira ID service registry catalog', () => {
     const registry = directory({ fetchImpl: fixture.fetchImpl });
     expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID })).toEqual([]);
     const one = { ...definition({ serviceId: 'mail', appId: 'app-fixture-one', displayName: '狐邮邮件服务' }),
-      projectId: 'independent-mail', appName: '狐邮 Who You', revision: 1, manifestRevision: 1 };
-    const archive = { ...definition({ serviceId: 'archive', appId: one.appId, displayName: '归档服务' }),
-      projectId: one.projectId, appName: one.appName, revision: 2, manifestRevision: 1 };
-    const two = { ...one, appId: 'app-fixture-two', appName: 'Another Mail Application' };
+      projectId: 'independent-mail', appName: '狐邮 Who You',
+      appIconUrl: 'https://mail.example/brand/icon.png', revision: 1, manifestRevision: 1 };
+    const archive = { ...definition({ serviceId: 'archive', appId: one.appId, displayName: '归档服务',
+      resource: one.resource, endpoint: one.protocol.endpoint }), projectId: one.projectId, appName: one.appName,
+      appIconUrl: one.appIconUrl, revision: 2, manifestRevision: 1 };
+    const two = { ...one, appId: 'app-fixture-two', appName: 'Another Mail Application',
+      resource: 'https://two.example/mcp', protocol: { ...one.protocol, endpoint: 'https://two.example/mcp' },
+      appIconUrl: 'https://two.example/icon.png' };
     services = [one, archive, two, { ...one, appId: 'app-fixture-desktop', targets: ['desktop'] },
       { ...one, appId: 'app-fixture-legacy', protocol: { ...one.protocol, version: '2025-06-18' } }];
     const visible = await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true });
     expect(visible).toEqual([
-      { appId: one.appId, name: '狐邮 Who You' },
-      { appId: two.appId, name: 'Another Mail Application' },
+      { appId: one.appId, name: '狐邮 Who You', iconUrl: one.appIconUrl },
+      { appId: two.appId, name: 'Another Mail Application', iconUrl: two.appIconUrl },
     ]);
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([one, archive, two].map(accountServiceIdentity));
@@ -365,12 +371,19 @@ describe('Mira ID service registry catalog', () => {
       .toEqual([archive, two].map(accountServiceIdentity));
     services = [two];
     expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true })).toEqual([visible[1]]);
+    services = [{ ...two, appIconUrl: undefined }];
+    expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true })).toEqual([
+      { appId: two.appId, name: two.appName, iconUrl: null },
+    ]);
     expect(fixture.credentialCalls).toEqual([]);
   });
 
   it('rejects missing or conflicting application metadata without guessing a plugin name', async () => {
-    const one = { ...definition({ serviceId: 'mail', appId: 'app-fixture-one' }), revision: 1, manifestRevision: 1 };
-    const two = { ...definition({ serviceId: 'archive', appId: one.appId }), revision: 1, manifestRevision: 1 };
+    const one = { ...definition({ serviceId: 'mail', appId: 'app-fixture-one' }),
+      appIconUrl: 'https://mail.example/icon.png', revision: 1, manifestRevision: 1 };
+    const two = { ...definition({ serviceId: 'archive', appId: one.appId, resource: one.resource,
+      endpoint: one.protocol.endpoint }), appName: one.appName, appIconUrl: one.appIconUrl,
+      revision: 1, manifestRevision: 1 };
     let services: unknown[] = [{ ...one, appName: undefined }];
     const fixture = fetchFixture({ catalog: () => ({ services }), toolsFor });
     const registry = directory({ fetchImpl: fixture.fetchImpl });
@@ -378,11 +391,28 @@ describe('Mira ID service registry catalog', () => {
       .rejects.toMatchObject({ code: 'SERVICE_CATALOG_APP_NAME_INVALID' });
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([accountServiceIdentity(one)]);
-    services = [{ ...one, appName: one.appName }, { ...two, appName: 'Conflicting application' }];
+    services = [one, { ...two, appName: 'Conflicting application' }];
     await expect(registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true }))
       .rejects.toMatchObject({ code: 'SERVICE_CATALOG_APP_NAME_CONFLICT' });
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([one, two].map(accountServiceIdentity));
+
+    services = [one, { ...two, appIconUrl: undefined }];
+    await expect(registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true }))
+      .rejects.toMatchObject({ code: 'SERVICE_CATALOG_APP_ICON_CONFLICT' });
+
+    for (const appIconUrl of [
+      'http://mail.example/icon.png',
+      'https://user:pass@mail.example/icon.png',
+      'https://mail.example/icon.png#fragment',
+      'https://other.example/icon.png',
+    ]) {
+      services = [{ ...one, appIconUrl }];
+      expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true }))
+        .toEqual([{ appId: one.appId, name: one.appName, iconUrl: null }]);
+      expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
+        .toEqual([accountServiceIdentity(one)]);
+    }
   });
 
   it('invalidates an already discovered binding when a UI refresh observes revocation before TTL', async () => {

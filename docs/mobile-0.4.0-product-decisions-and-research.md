@@ -77,6 +77,7 @@
 - **Remote V1 保留非工具职责**：Cloud 设备发现、登录阶段 Host Grant、设备身份和权限、官方 Relay/Tailscale 传输、Thread/Message/Agent Run、审批恢复与 Artifact 仍由既有权威承载；**MCP 统一的是 Tool 协议面，不代表 Remote V1 的这些业务 API 已经可删除或已被 MCP 替代**。Desktop MCP 经 Direct/Relay 到 Mobile 的真实认证、路由、Streamable HTTP/SSE 转发和撤销时效需单独验证，不能把 Relay 票据当成 Tool 执行授权，也不能假定现有 Relay 已透明支持 MCP 流式传输。
 - **Mobile 职责**：保留 Local Provider 和 Host-owned Run 两种不同执行所有权；Mobile 的 Pi Core 适配与 MCP 客户端只承担通用标准 MCP 消费及可选能力 Resource 的解析、可信路由、渐进式模型 Schema 披露和缓存失效，不按 Desktop/狐邮名字硬编码工具组。**服务层级不构成三轮状态机**；对已知有效 Tool 可以直接执行，但每次真实执行仍需服务端重新判断权限、当前就绪与必要审批。
 - **实现与证据**：以 [当前工程说明](engineering/pi-core-mobile-bridge.md)、Desktop/服务端代码及各自 Issue 为准。Who-You OPS-046 是可选语义 Resource 的样例，不是其他 MCP Server 必须复制的业务分组；Desktop AGT-071 是受控 MCP 出口样例，不新增第二套工具标准。
+- **应用品牌展示（MOB-116）**：Mira ID 授权目录的 `appName` / 可选 `appIconUrl` 是应用级展示元信息。Mobile 按 APP_ID 聚合，不以 serviceId 或品牌名猜应用身份；远程图标仅经匿名、限时、限大小、禁止重定向的 HTTPS 读取后作为本地 data URI 交给 UI，失败使用通用首字符占位。品牌图标缓存不参与 service/grant/manifestRevision binding，图标变化不能改变工具权限或执行路径。
 
 ### D12：工具治理归服务提供者，Mobile 运行时去业务化（2026-11-27 维护者裁决）
 
