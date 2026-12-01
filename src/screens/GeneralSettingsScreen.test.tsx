@@ -139,3 +139,54 @@ it('persists the selected execution strength without free-form budget controls',
     tree.unmount();
   });
 });
+
+it('offers one global auto-approval threshold and persists the chosen level', async () => {
+  saveMock.mockClear();
+  let tree!: ReactTestRenderer;
+  await act(async () => {
+    tree = renderer.create(<GeneralSettingsScreen />);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  const rows = tree.root.findAll((node) =>
+    node.props.accessibilityLabel === '自动审批策略' &&
+    typeof node.props.onPress === 'function',
+  );
+  expect(rows).toHaveLength(1);
+
+  const helpText = tree.root.findAll(
+    (node) => typeof node.props.children === 'string' &&
+      node.props.children.includes('未知风险始终由你确认'),
+  );
+  expect(helpText.length).toBeGreaterThan(0);
+
+  await act(async () => {
+    rows[0].props.onPress();
+    await Promise.resolve();
+  });
+
+  for (const value of ['off', 'low', 'medium', 'high']) {
+    expect(tree.root.findAll((node) =>
+      node.props.accessibilityLabel === `choice-${value}`,
+    ).length).toBeGreaterThan(0);
+  }
+
+  const high = tree.root.find((node) =>
+    node.props.accessibilityLabel === 'choice-high' &&
+    typeof node.props.onPress === 'function',
+  );
+  await act(async () => {
+    high.props.onPress();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+
+  expect(saveMock).toHaveBeenLastCalledWith(expect.objectContaining({
+    toolAutoApprovalThreshold: 'high',
+  }));
+
+  await act(async () => {
+    tree.unmount();
+  });
+});

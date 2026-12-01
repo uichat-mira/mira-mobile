@@ -7,6 +7,13 @@ import {
   migrateLegacyAgentBudgetToStrength,
   type AgentExecutionStrengthId,
 } from './agentExecutionStrength';
+import {
+  DEFAULT_TOOL_AUTO_APPROVAL_THRESHOLD,
+  createToolAutoApprovalPolicy,
+  isToolAutoApprovalThreshold,
+  type ToolAutoApprovalPolicy,
+  type ToolAutoApprovalThreshold,
+} from './toolAutoApproval';
 
 export type DefaultSessionSource = 'ask' | SessionSource;
 export type LaunchBehavior = 'home' | 'last-session';
@@ -33,6 +40,11 @@ export interface GeneralSettings {
   hapticsStrength: number;
   /** Default for threads that inherit the global strength. */
   agentExecutionStrength: AgentExecutionStrengthId;
+  /**
+   * Global ceiling for approvals Mobile may make on the user's behalf. Stored
+   * here but read by E3 only through `loadToolAutoApprovalPolicy`.
+   */
+  toolAutoApprovalThreshold: ToolAutoApprovalThreshold;
 }
 
 export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
@@ -43,6 +55,7 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
   hapticsEnabled: true,
   hapticsStrength: HAPTICS_STRENGTH_DEFAULT,
   agentExecutionStrength: DEFAULT_AGENT_EXECUTION_STRENGTH,
+  toolAutoApprovalThreshold: DEFAULT_TOOL_AUTO_APPROVAL_THRESHOLD,
 };
 
 const GENERAL_SETTINGS_KEY = 'mira.mobile.general.v1';
@@ -100,6 +113,13 @@ const sanitizeGeneralSettings = (value: unknown): GeneralSettings => {
             Math.max(HAPTICS_STRENGTH_MIN, Math.round(candidate.hapticsStrength)),
           )
         : DEFAULT_GENERAL_SETTINGS.hapticsStrength,
+    // Missing (pre-E2) or invalid values fail closed to off; never infer a
+    // broader threshold from another setting or an unknown string.
+    toolAutoApprovalThreshold: isToolAutoApprovalThreshold(
+      candidate.toolAutoApprovalThreshold,
+    )
+      ? candidate.toolAutoApprovalThreshold
+      : DEFAULT_GENERAL_SETTINGS.toolAutoApprovalThreshold,
   };
 };
 
@@ -113,6 +133,24 @@ export async function loadGeneralSettings(
     return sanitizeGeneralSettings(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_GENERAL_SETTINGS };
+  }
+}
+
+/**
+ * The single read entry for E3. Call it when deciding one tool call so the
+ * current threshold applies to the next decision; a previous decision is never
+ * revoked. Do not read or cache the threshold elsewhere.
+ */
+export async function loadToolAutoApprovalPolicy(
+  store: LocalKeyValueStore = localKeyValueStore,
+): Promise<ToolAutoApprovalPolicy> {
+  try {
+    const settings = await loadGeneralSettings(store);
+    return createToolAutoApprovalPolicy(settings.toolAutoApprovalThreshold);
+  } catch {
+    // A decision cannot wait on a broken settings read. Manual approval stays
+    // safe, so an unreadable threshold must behave exactly like off.
+    return createToolAutoApprovalPolicy(DEFAULT_TOOL_AUTO_APPROVAL_THRESHOLD);
   }
 }
 
