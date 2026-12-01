@@ -8,6 +8,7 @@ import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -19,28 +20,53 @@ class MiraImageShareModule(
   override fun getName(): String = MODULE_NAME
 
   @ReactMethod
-  fun shareImage(fileUri: String, title: String, promise: Promise) {
+  fun shareImages(fileUris: ReadableArray, title: String, promise: Promise) {
     try {
-      val sourceFile = resolveShareFile(fileUri)
-      if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
-        promise.reject("IMAGE_SHARE_FILE_MISSING", "Share image file is missing or empty")
-        return
-      }
-      if (!isInsideAppCache(sourceFile)) {
-        promise.reject("IMAGE_SHARE_FILE_OUTSIDE_CACHE", "Share image must come from Mira cache")
+      if (fileUris.size() == 0) {
+        promise.reject("IMAGE_SHARE_EMPTY", "No share images were provided")
         return
       }
 
-      val shareFile = prepareShareFile(sourceFile)
-      val contentUri = FileProvider.getUriForFile(
-        reactApplicationContext,
-        "${reactApplicationContext.packageName}.mira.share",
-        shareFile,
+      val sourceFiles = (0 until fileUris.size()).map { index ->
+        val value = fileUris.getString(index)
+          ?: throw IllegalArgumentException("Share image URI is missing")
+        resolveShareFile(value)
+      }
+      for (sourceFile in sourceFiles) {
+        if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
+          promise.reject("IMAGE_SHARE_FILE_MISSING", "Share image file is missing or empty")
+          return
+        }
+        if (!isInsideAppCache(sourceFile)) {
+          promise.reject("IMAGE_SHARE_FILE_OUTSIDE_CACHE", "Share image must come from Mira cache")
+          return
+        }
+      }
+
+      val shareFiles = sourceFiles.mapIndexed { index, sourceFile ->
+        prepareShareFile(sourceFile, index)
+      }
+      val contentUris = ArrayList(
+        shareFiles.map { shareFile ->
+          FileProvider.getUriForFile(
+            reactApplicationContext,
+            "${reactApplicationContext.packageName}.mira.share",
+            shareFile,
+          )
+        },
       )
-      val sendIntent = Intent(Intent.ACTION_SEND).apply {
+      val clipData = ClipData.newRawUri(
+        "Mira conversation share images",
+        contentUris.first(),
+      )
+      contentUris.drop(1).forEach { uri ->
+        clipData.addItem(ClipData.Item(uri))
+      }
+
+      val sendIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
         type = "image/png"
-        putExtra(Intent.EXTRA_STREAM, contentUri)
-        clipData = ClipData.newRawUri("Mira conversation share image", contentUri)
+        putParcelableArrayListExtra(Intent.EXTRA_STREAM, contentUris)
+        this.clipData = clipData
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
       }
       val chooser = Intent.createChooser(
@@ -55,7 +81,7 @@ class MiraImageShareModule(
         reactApplicationContext.startActivity(chooser)
       }
       // Android does not provide a reliable completion signal for the chosen
-      // target here. Keep the copied file available after launching the chooser;
+      // target here. Keep the copied files available after launching the chooser;
       // stale copies are cleaned on a later share attempt.
       promise.resolve(null)
     } catch (error: Exception) {
@@ -86,16 +112,19 @@ class MiraImageShareModule(
     }
   }
 
-  private fun prepareShareFile(sourceFile: File): File {
+  private fun prepareShareFile(sourceFile: File, index: Int): File {
     val shareDirectory = File(reactApplicationContext.cacheDir, SHARE_DIRECTORY_NAME)
     if (!shareDirectory.exists() && !shareDirectory.mkdirs()) {
       throw IOException("Unable to create Mira share cache directory")
     }
     cleanupStaleShareFiles(shareDirectory)
 
+    // Keep the page index in the file name so targets that sort by name still
+    // present a multi-page export in reading order.
+    val pageLabel = (index + 1).toString().padStart(2, '0')
     val shareFile = File(
       shareDirectory,
-      "conversation-${UUID.randomUUID()}.png",
+      "conversation-$pageLabel-${UUID.randomUUID()}.png",
     )
     sourceFile.copyTo(shareFile, overwrite = false)
     if (!shareFile.exists() || shareFile.length() <= 0L) {

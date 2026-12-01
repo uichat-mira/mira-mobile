@@ -1,16 +1,16 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Check } from 'lucide-react-native';
 import type { ChatMessage } from '../types';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, spacing } from '../theme/tokens';
-import { MAX_SHARE_CARD_MESSAGES } from './shareCardModel';
+import { SHARE_CARD_MAX_PAGES } from './shareCardLayout';
+import { buildShareCardModel } from './shareCardModel';
 import {
   buildShareSelectionRows,
   countSelected,
   defaultShareSelection,
-  selectedExceedsCardCap,
   selectedShareMessageIds,
   toggleShareSelection,
   type ShareSelectionRow,
@@ -60,17 +60,22 @@ export function ShareMessageSelector({
   }, [visible, messages]);
 
   const selectedCount = countSelected(offeredRows, selected);
-  const exceedsCap = selectedExceedsCardCap(offeredRows, selected);
-  const confirmDisabled = busy || selectedCount === 0;
+  const plannedPages = useMemo(() => {
+    if (selectedCount === 0) return 0;
+    const selectedMessages = messages.filter((message) => selected.has(message.id));
+    return buildShareCardModel(selectedMessages)?.pages.length ?? 0;
+  }, [messages, selected, selectedCount]);
+  const exceedsPageLimit = plannedPages > SHARE_CARD_MAX_PAGES;
+  const confirmDisabled = busy || selectedCount === 0 || exceedsPageLimit;
 
   const handleToggle = useCallback((id: string) => {
     setSelected((current) => toggleShareSelection(current, id));
   }, []);
 
   const handleConfirm = useCallback(() => {
-    if (busy || selectedCount === 0) return;
+    if (busy || selectedCount === 0 || exceedsPageLimit) return;
     onConfirm(selectedShareMessageIds(offeredRows, selected));
-  }, [busy, onConfirm, offeredRows, selected, selectedCount]);
+  }, [busy, exceedsPageLimit, onConfirm, offeredRows, selected, selectedCount]);
 
   const renderRow = useCallback(
     ({ item }: { item: ShareSelectionRow }) => {
@@ -136,8 +141,12 @@ export function ShareMessageSelector({
             accessibilityRole="button"
             accessibilityLabel={
               confirmDisabled
-                ? '分享选中，至少选择一条消息'
-                : '分享选中的 ' + selectedCount + ' 条消息'
+                ? exceedsPageLimit
+                  ? '分享选中，内容超过最多 ' +
+                    SHARE_CARD_MAX_PAGES +
+                    ' 张图片上限，请减少选择'
+                  : '分享选中，至少选择一条消息'
+                : '分享选中的 ' + selectedCount + ' 条消息，将生成 ' + plannedPages + ' 张图片'
             }
             accessibilityState={{ disabled: confirmDisabled, busy }}
             disabled={confirmDisabled}
@@ -163,9 +172,21 @@ export function ShareMessageSelector({
           <Text style={[styles.footerText, { color: colors.text.soft }]}>
             {'已选 ' + selectedCount + ' / ' + offeredRows.length + ' 条'}
           </Text>
-          {exceedsCap ? (
+          {plannedPages > 0 ? (
+            <Text
+              style={[
+                styles.footerHint,
+                { color: exceedsPageLimit ? colors.status.warning : colors.text.soft },
+              ]}
+            >
+              {'将生成 ' + plannedPages + ' 张图片'}
+            </Text>
+          ) : null}
+          {exceedsPageLimit ? (
             <Text style={[styles.footerHint, { color: colors.status.warning }]}>
-              {'分享卡最多包含前 ' + MAX_SHARE_CARD_MESSAGES + ' 条'}
+              {'内容过多，最多生成 ' +
+                SHARE_CARD_MAX_PAGES +
+                ' 张图片。请减少选择，分段分享。'}
             </Text>
           ) : null}
         </View>

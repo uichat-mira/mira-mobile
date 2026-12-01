@@ -24,14 +24,28 @@ import Katex from 'react-native-katex';
 import { atomOneDark, atomOneLight } from 'react-syntax-highlighter/dist/cjs/styles/hljs';
 import { renderMermaidSVG } from 'beautiful-mermaid';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
-import type { ThemeColors } from '../theme/palette';
+import { lightColors, type ThemeColors } from '../theme/palette';
 import { useTheme } from '../theme/ThemeContext';
-import { fontSize, radius, spacing } from '../theme/tokens';
+import { colors, fontSize, radius, spacing } from '../theme/tokens';
+import {
+  SHARE_CARD_BODY_FONT_SIZE,
+  SHARE_CARD_BODY_LINE_HEIGHT,
+  SHARE_CARD_CODE_FONT_SIZE,
+  SHARE_CARD_CODE_LINE_HEIGHT,
+} from '../share/shareCardLayout';
 
 const INLINE_MATH_PREFIX = 'mira-inline-math:';
 const DISPLAY_MATH_LANGUAGE = 'mira-katex';
 const MAX_DIAGRAM_LENGTH = 12_000;
 const MAX_HIGHLIGHT_LENGTH = 30_000;
+
+/**
+ * The conversation share card is an exported artifact: it keeps the fixed brand
+ * light palette regardless of the user's runtime theme, and it avoids
+ * interactive or asynchronously loaded markdown surfaces (links, math/mermaid
+ * WebViews) that a one-shot bitmap capture cannot render reliably.
+ */
+export type AssistantMarkdownVariant = 'chat' | 'export';
 
 const mathViewportScript = `
   (function () {
@@ -331,9 +345,10 @@ interface CodeBlockProps {
   language?: string;
   colors: MarkdownPalette;
   dark: boolean;
+  variant: AssistantMarkdownVariant;
 }
 
-function CodeBlock({ source, language, colors, dark }: CodeBlockProps) {
+function CodeBlock({ source, language, colors, dark, variant }: CodeBlockProps) {
   const normalizedLanguage = language?.trim().toLowerCase() || 'text';
   const shouldHighlight = source.length <= MAX_HIGHLIGHT_LENGTH;
   return (
@@ -348,7 +363,13 @@ function CodeBlock({ source, language, colors, dark }: CodeBlockProps) {
           {normalizedLanguage}
         </Text>
       </View>
-      {shouldHighlight ? (
+      {variant === 'export' ? (
+        // Export code must wrap instead of living in a horizontally scrolled
+        // viewport: view-shot only captures the visible portion of a ScrollView.
+        <View style={styles.codeContent}>
+          <Text style={[styles.shareCodeText, { color: colors.codeText }]}>{source}</Text>
+        </View>
+      ) : shouldHighlight ? (
         <CodeHighlighter
           hljsStyle={dark ? atomOneDark : atomOneLight}
           language={normalizedLanguage}
@@ -382,6 +403,7 @@ class AssistantRenderer extends Renderer implements RendererInterface {
   constructor(
     private readonly colors: MarkdownPalette,
     private readonly dark: boolean,
+    private readonly variant: AssistantMarkdownVariant,
   ) {
     super();
   }
@@ -396,6 +418,34 @@ class AssistantRenderer extends Renderer implements RendererInterface {
 
   code(text: string, language?: string): ReactNode {
     const normalizedLanguage = language?.trim().toLowerCase();
+    if (this.variant === 'export') {
+      // Math and diagrams need an asynchronously loaded WebView; keep their
+      // source visible in the bitmap instead of capturing a blank placeholder.
+      if (normalizedLanguage === DISPLAY_MATH_LANGUAGE) {
+        return (
+          <CodeBlock
+            key={this.getKey()}
+            source={text}
+            language="math"
+            colors={this.colors}
+            dark={this.dark}
+            variant={this.variant}
+          />
+        );
+      }
+      if (normalizedLanguage === 'mermaid') {
+        return (
+          <CodeBlock
+            key={this.getKey()}
+            source={text}
+            language="mermaid"
+            colors={this.colors}
+            dark={this.dark}
+            variant={this.variant}
+          />
+        );
+      }
+    }
     if (normalizedLanguage === DISPLAY_MATH_LANGUAGE) {
       return (
         <MathExpression
@@ -416,16 +466,25 @@ class AssistantRenderer extends Renderer implements RendererInterface {
         language={normalizedLanguage}
         colors={this.colors}
         dark={this.dark}
+        variant={this.variant}
       />
     );
   }
 
   codespan(text: string, codeStyle?: TextStyle): ReactNode {
     if (text.startsWith(INLINE_MATH_PREFIX)) {
+      const expression = text.slice(INLINE_MATH_PREFIX.length);
+      if (this.variant === 'export') {
+        return (
+          <Text key={this.getKey()} style={codeStyle}>
+            {'$' + expression + '$'}
+          </Text>
+        );
+      }
       return (
         <MathExpression
           key={this.getKey()}
-          expression={text.slice(INLINE_MATH_PREFIX.length)}
+          expression={expression}
           displayMode={false}
           color={this.colors.text.ink}
         />
@@ -440,6 +499,13 @@ class AssistantRenderer extends Renderer implements RendererInterface {
 
   link(children: string | ReactNode[], href: string, linkStyle?: TextStyle): ReactNode {
     const isSafeLink = /^https?:\/\//i.test(href);
+    if (this.variant === 'export') {
+      return (
+        <Text key={this.getKey()} style={linkStyle}>
+          {children}
+        </Text>
+      );
+    }
     return (
       <Text
         selectable
@@ -460,40 +526,101 @@ class AssistantRenderer extends Renderer implements RendererInterface {
       </Text>
     );
   }
+
+  table(
+    header: ReactNode[][],
+    rows: ReactNode[][][],
+    tableStyle?: ViewStyle,
+    rowStyle?: ViewStyle,
+    cellStyle?: ViewStyle,
+  ): ReactNode {
+    if (this.variant !== 'export') return super.table(header, rows, tableStyle, rowStyle, cellStyle);
+
+    const borderColor = (tableStyle?.borderColor as string | undefined) ?? this.colors.border.default;
+    const columnCount = Math.max(
+      header.length,
+      ...rows.map((row) => row.length),
+    );
+    const renderRow = (
+      cells: ReactNode[],
+      key: string,
+      headerRow: boolean,
+    ) => (
+      <View key={key} style={[styles.exportTableRow, rowStyle]}>
+        {Array.from({ length: columnCount }, (_, index) => (
+          <View
+            key={`${key}-${index}`}
+            style={[
+              styles.exportTableCell,
+              { borderColor },
+              headerRow ? styles.exportTableHeaderCell : undefined,
+              cellStyle,
+            ]}
+          >
+            {cells[index] ?? null}
+          </View>
+        ))}
+      </View>
+    );
+
+    return (
+      <View key={this.getKey()} style={[styles.exportTable, { borderColor }, tableStyle]}>
+        {renderRow(header.flat(), 'header', true)}
+        {rows.map((row, index) => renderRow(row.flat(), `row-${index}`, false))}
+      </View>
+    );
+  }
 }
 
-export function AssistantMarkdown({ content }: { content: string }) {
-  const { colors, theme } = useTheme();
-  const markdownColors = useMemo<MarkdownPalette>(
-    () => ({
-      ...colors,
-      codeBackground: theme === 'dark' ? '#181715' : colors.bg.elevated,
-      codeBorder: theme === 'dark' ? '#3d3b36' : colors.border.default,
-      codeMuted: theme === 'dark' ? '#a09d96' : colors.text.muted,
-      codeText: theme === 'dark' ? '#faf9f5' : colors.text.ink,
-    }),
-    [colors, theme],
-  );
+export function AssistantMarkdown({
+  content,
+  variant = 'chat',
+}: {
+  content: string;
+  variant?: AssistantMarkdownVariant;
+}) {
+  const { colors: themeColors, theme } = useTheme();
+  const markdownColors = useMemo<MarkdownPalette>(() => {
+    if (variant === 'export') {
+      return {
+        ...lightColors,
+        codeBackground: colors.bg.soft,
+        codeBorder: colors.border.default,
+        codeMuted: colors.text.muted,
+        codeText: colors.text.ink,
+      };
+    }
+    return {
+      ...themeColors,
+      codeBackground: theme === 'dark' ? '#181715' : themeColors.bg.elevated,
+      codeBorder: theme === 'dark' ? '#3d3b36' : themeColors.border.default,
+      codeMuted: theme === 'dark' ? '#a09d96' : themeColors.text.muted,
+      codeText: theme === 'dark' ? '#faf9f5' : themeColors.text.ink,
+    };
+  }, [theme, themeColors, variant]);
   const renderer = useMemo(
-    () => new AssistantRenderer(markdownColors, theme === 'dark'),
-    [markdownColors, theme],
+    () => new AssistantRenderer(markdownColors, variant === 'chat' && theme === 'dark', variant),
+    [markdownColors, theme, variant],
   );
   const tokenizer = useMemo(() => new AssistantMarkdownTokenizer(), []);
-  const markdownStyles = useMemo<MarkedStyles>(
-    () => ({
-      text: { color: colors.text.ink, fontSize: fontSize.md, lineHeight: 24 },
+  const markdownStyles = useMemo<MarkedStyles>(() => {
+    if (variant === 'export') {
+      return createShareMarkdownStyles(markdownColors);
+    }
+    return {
+      text: { color: themeColors.text.ink, fontSize: fontSize.md, lineHeight: 24 },
       paragraph: { paddingVertical: spacing.xs },
-      strong: { color: colors.text.strong, fontSize: fontSize.md, lineHeight: 24 },
-      em: { color: colors.text.base, fontSize: fontSize.md, lineHeight: 24 },
-      link: { color: colors.primary, textDecorationLine: 'underline' },
+      strong: { color: themeColors.text.strong, fontSize: fontSize.md, lineHeight: 24 },
+      em: { color: themeColors.text.base, fontSize: fontSize.md, lineHeight: 24 },
+      link: { color: themeColors.primary, textDecorationLine: 'underline' },
       codespan: {
-        color: colors.text.strong,
-        backgroundColor: colors.bg.soft,
+        color: themeColors.text.strong,
+        backgroundColor: themeColors.bg.soft,
         fontFamily: 'monospace',
         fontSize: fontSize.caption,
       },
       blockquote: {
-        borderLeftColor: colors.primary,
+        borderLeftColor: themeColors.primary,
         borderLeftWidth: 3,
         paddingLeft: spacing.md,
         marginVertical: spacing.sm,
@@ -504,18 +631,17 @@ export function AssistantMarkdown({ content }: { content: string }) {
       h4: styles.headingSmall,
       h5: styles.headingSmall,
       h6: styles.headingSmall,
-      hr: { borderBottomColor: colors.border.default, marginVertical: spacing.md },
-      li: { color: colors.text.ink, fontSize: fontSize.md, lineHeight: 24 },
-      table: { borderColor: colors.border.default, borderRadius: radius.sm },
-      tableCell: { borderColor: colors.border.default, padding: spacing.sm },
-    }),
-    [colors],
-  );
+      hr: { borderBottomColor: themeColors.border.default, marginVertical: spacing.md },
+      li: { color: themeColors.text.ink, fontSize: fontSize.md, lineHeight: 24 },
+      table: { borderColor: themeColors.border.default, borderRadius: radius.sm },
+      tableCell: { borderColor: themeColors.border.default, padding: spacing.sm },
+    };
+  }, [markdownColors, themeColors, variant]);
   const elements = useMarkdown(content, {
     renderer,
     tokenizer,
     styles: markdownStyles,
-    colorScheme: theme,
+    colorScheme: variant === 'export' ? 'light' : theme,
   });
 
   return (
@@ -526,6 +652,53 @@ export function AssistantMarkdown({ content }: { content: string }) {
     </View>
   );
 }
+
+const createShareMarkdownStyles = (palette: MarkdownPalette): MarkedStyles => ({
+  text: {
+    color: palette.text.ink,
+    fontSize: SHARE_CARD_BODY_FONT_SIZE,
+    lineHeight: SHARE_CARD_BODY_LINE_HEIGHT,
+  },
+  paragraph: { paddingVertical: 3 },
+  strong: {
+    color: palette.text.strong,
+    fontSize: SHARE_CARD_BODY_FONT_SIZE,
+    lineHeight: SHARE_CARD_BODY_LINE_HEIGHT,
+  },
+  em: {
+    color: palette.text.base,
+    fontSize: SHARE_CARD_BODY_FONT_SIZE,
+    lineHeight: SHARE_CARD_BODY_LINE_HEIGHT,
+  },
+  link: { color: palette.primary, textDecorationLine: 'underline' },
+  codespan: {
+    color: palette.text.strong,
+    backgroundColor: palette.bg.soft,
+    fontFamily: 'monospace',
+    fontSize: SHARE_CARD_CODE_FONT_SIZE,
+    lineHeight: SHARE_CARD_CODE_LINE_HEIGHT,
+  },
+  blockquote: {
+    borderLeftColor: palette.primary,
+    borderLeftWidth: 4,
+    paddingLeft: 14,
+    marginVertical: 6,
+  },
+  h1: { fontSize: 26, lineHeight: 34, fontWeight: '700', marginVertical: 9 },
+  h2: { fontSize: 23, lineHeight: 30, fontWeight: '700', marginVertical: 8 },
+  h3: { fontSize: 20, lineHeight: 27, fontWeight: '700', marginVertical: 7 },
+  h4: { fontSize: 18, lineHeight: 26, fontWeight: '600', marginVertical: 6 },
+  h5: { fontSize: 18, lineHeight: 26, fontWeight: '600', marginVertical: 6 },
+  h6: { fontSize: 18, lineHeight: 26, fontWeight: '600', marginVertical: 6 },
+  hr: { borderBottomColor: palette.border.default, marginVertical: 9 },
+  li: {
+    color: palette.text.ink,
+    fontSize: SHARE_CARD_BODY_FONT_SIZE,
+    lineHeight: SHARE_CARD_BODY_LINE_HEIGHT,
+  },
+  table: { borderColor: palette.border.default, borderRadius: 8 },
+  tableCell: { borderColor: palette.border.default, padding: 8 },
+});
 
 const styles = StyleSheet.create({
   root: { flexShrink: 1, width: '100%' },
@@ -550,4 +723,13 @@ const styles = StyleSheet.create({
   codeLanguage: { fontSize: fontSize.sm, fontFamily: 'monospace' },
   codeContent: { padding: spacing.md, minWidth: '100%' },
   codeText: { fontFamily: 'monospace', fontSize: fontSize.caption, lineHeight: 20 },
+  shareCodeText: {
+    fontFamily: 'monospace',
+    fontSize: SHARE_CARD_CODE_FONT_SIZE,
+    lineHeight: SHARE_CARD_CODE_LINE_HEIGHT,
+  },
+  exportTable: { borderWidth: 1, borderRadius: radius.sm, marginVertical: spacing.sm, overflow: 'hidden' },
+  exportTableRow: { flexDirection: 'row', alignItems: 'stretch' },
+  exportTableCell: { flex: 1, padding: 8, borderRightWidth: StyleSheet.hairlineWidth },
+  exportTableHeaderCell: { backgroundColor: colors.bg.soft, borderBottomWidth: StyleSheet.hairlineWidth },
 });

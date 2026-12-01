@@ -64,6 +64,7 @@ import {
 } from '../agent/LocalAgentRunCard';
 import { buildShareCardModel, collectShareableMessages } from '../share/shareCardModel';
 import { ConversationShareCoordinator } from '../share/conversationShareCoordinator';
+import { SHARE_CARD_MAX_PAGES } from '../share/shareCardLayout';
 import { ShareMessageSelector } from '../share/ShareMessageSelector';
 import { AssistantMessageHapticsObserver } from '../haptics/newAssistantMessageHaptics';
 import { lightImpact } from '../haptics/haptics';
@@ -367,27 +368,41 @@ export function ChatScreen() {
 
   const handleConfirmShare = useCallback(
     async (selectedIds: string[]) => {
-      setIsShareSelecting(false);
       if (shareCoordinator.isActive || isSharing) return;
 
       const selected = new Set(selectedIds);
       // Build from the frozen snapshot the selector displayed, so messages that
       // streamed in while it was open can neither leak in nor shift order.
       const selectedMessages = shareSnapshot.filter((message) => selected.has(message.id));
-      setShareSnapshot([]);
       const model = buildShareCardModel(selectedMessages, sessionTitle);
       if (!model) {
         Alert.alert('暂无可分享内容', '请至少选择一条要分享的消息。');
+        return;
+      }
+      if (model.pages.length > SHARE_CARD_MAX_PAGES) {
+        // The selector already disables this case; keep the guard for any
+        // path that builds a model outside the selector.
+        Alert.alert(
+          '内容过多',
+          '所选内容需要超过 ' +
+            SHARE_CARD_MAX_PAGES +
+            ' 张图片。请减少选择，分段分享；当前选区会保留。',
+        );
         return;
       }
 
       setIsSharing(true);
       try {
         await shareCoordinator.share(model);
+        // Only close the selector after the share sheet has been opened or
+        // dismissed; a failure keeps the frozen snapshot and the user's
+        // selection so the same export can be retried immediately.
+        setIsShareSelecting(false);
+        setShareSnapshot([]);
       } catch {
         Alert.alert(
           '分享失败',
-          '未能生成分享图片或打开系统分享，请重试；若仍失败，可重新打开会话后再试。',
+          '未能生成分享图片或打开系统分享，请重试。当前选区已保留。',
         );
       } finally {
         setIsSharing(false);

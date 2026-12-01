@@ -1,10 +1,8 @@
 import type { ChatMessage } from '../types';
-import { MAX_SHARE_CARD_MESSAGES } from './shareCardModel';
 import {
   buildShareSelectionRows,
   countSelected,
   defaultShareSelection,
-  selectedExceedsCardCap,
   selectedShareMessageIds,
   toggleShareSelection,
 } from './shareSelection';
@@ -84,14 +82,17 @@ describe('share selection', () => {
     expect(countSelected(rows, selected)).toBe(2);
   });
 
-  it('flags a selection that exceeds the card cap', () => {
-    const many = Array.from({ length: MAX_SHARE_CARD_MESSAGES + 1 }, (_, index) =>
-      message(`m-${index}`, index % 2 === 0 ? 'user' : 'assistant', `内容 ${index}`),
-    );
-    const rows = buildShareSelectionRows(many);
-    expect(selectedExceedsCardCap(rows, defaultShareSelection(rows))).toBe(true);
+  it('keeps the full long message text for the offered preview and export', () => {
+    const longContent = '长'.repeat(1200);
+    const rows = buildShareSelectionRows([
+      message('u-1', 'user', longContent),
+      message('a-1', 'assistant', '简短回答'),
+    ]);
 
-    const within = buildShareSelectionRows(many.slice(0, MAX_SHARE_CARD_MESSAGES));
-    expect(selectedExceedsCardCap(within, defaultShareSelection(within))).toBe(false);
+    expect(rows[0]?.content).toBe(longContent);
+    expect(selectedShareMessageIds(rows, defaultShareSelection(rows))).toEqual([
+      'u-1',
+      'a-1',
+    ]);
   });
 });
