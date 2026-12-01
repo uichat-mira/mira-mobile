@@ -42,22 +42,6 @@ export const TOOL_AUTO_APPROVAL_THRESHOLDS: readonly ToolAutoApprovalThresholdOp
 
 export const DEFAULT_TOOL_AUTO_APPROVAL_THRESHOLD: ToolAutoApprovalThreshold = 'off';
 
-const THRESHOLD_RANK: Record<ToolAutoApprovalThreshold, number> = {
-  off: 0,
-  low: 1,
-  medium: 2,
-  high: 3,
-};
-
-const RISK_RANK: Record<ToolRiskLevel, number> = {
-  // unknown must stay below `off`; it is only eligible when the policy
-  // explicitly excludes it, never because its numeric rank happens to pass.
-  unknown: -1,
-  low: 1,
-  medium: 2,
-  high: 3,
-};
-
 export const isToolAutoApprovalThreshold = (
   value: unknown,
 ): value is ToolAutoApprovalThreshold =>
@@ -71,7 +55,10 @@ export const isToolAutoApprovalThreshold = (
 export const toolAutoApprovalCoversRisk = (
   threshold: ToolAutoApprovalThreshold,
   level: ToolRiskLevel,
-): boolean => level !== 'unknown' && RISK_RANK[level] <= THRESHOLD_RANK[threshold];
+): boolean => {
+  const riskRank = TOOL_AUTO_APPROVAL_THRESHOLDS.findIndex(option => option.id === level);
+  return riskRank > 0 && riskRank <= TOOL_AUTO_APPROVAL_THRESHOLDS.findIndex(option => option.id === threshold);
+};
 
 export interface ToolAutoApprovalPolicy {
   readonly threshold: ToolAutoApprovalThreshold;
@@ -91,9 +78,7 @@ export const createToolAutoApprovalPolicy = (
 });
 
 /**
- * E3 (#453) owns the real approval decision. Until it consumes
- * `loadToolAutoApprovalPolicy`, a threshold cannot change any decision, so
- * production builds must not offer the setting. Test/dev channels may expose it
- * for internal and same-candidate joint verification.
+ * No production adapter currently owns an explicitly delegable approval with
+ * trusted risk evidence. Keep this internal until a real eligible path exists.
  */
 export const isToolAutoApprovalSettingVisible = (): boolean => releaseChannel !== 'prod';

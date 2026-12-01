@@ -85,6 +85,7 @@ export function GeneralSettingsScreen() {
   const [loadFailed, setLoadFailed] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [testingVibration, setTestingVibration] = useState(false);
   // Last value known to be on disk. A failed write rolls back to this instead of
   // leaving the UI on an optimistic value the user can no longer recover from.
@@ -130,6 +131,8 @@ export function GeneralSettingsScreen() {
   }, []);
 
   const applySettings = useCallback((next: GeneralSettings) => {
+    if (savingRef.current || loadFailed) return;
+    savingRef.current = true;
     draftRef.current = next;
     setSettings(next);
     setPersistenceError(null);
@@ -145,9 +148,10 @@ export function GeneralSettingsScreen() {
         setPersistenceError(errorMessage(error));
       })
       .finally(() => {
+        savingRef.current = false;
         setSaving(false);
       });
-  }, []);
+  }, [loadFailed]);
 
   const toggleVibrationTest = useCallback(() => {
     if (testingVibration) {
@@ -160,6 +164,7 @@ export function GeneralSettingsScreen() {
   }, [testingVibration]);
 
   const handleAction = useCallback((actionId: string) => {
+    if (savingRef.current || loadFailed) return;
     switch (actionId) {
       case 'default-session-source':
         setSourceOpen(true);
@@ -177,7 +182,7 @@ export function GeneralSettingsScreen() {
         setAutoApprovalOpen(true);
         break;
     }
-  }, []);
+  }, [loadFailed]);
 
   if (!hydrated) return null;
 
@@ -192,9 +197,12 @@ export function GeneralSettingsScreen() {
     agentStrengthOptions.find(
       (option) => option.value === settings.agentExecutionStrength,
     )?.label ?? '';
+  const savedAutoApprovalThreshold = saving
+    ? persistedRef.current.toolAutoApprovalThreshold
+    : settings.toolAutoApprovalThreshold;
   const autoApprovalLabel =
     autoApprovalOptions.find(
-      (option) => option.value === settings.toolAutoApprovalThreshold,
+      (option) => option.value === savedAutoApprovalThreshold,
     )?.label ?? '';
   const showAutoApprovalSetting = isToolAutoApprovalSettingVisible();
 
@@ -235,7 +243,7 @@ export function GeneralSettingsScreen() {
             icon={MessageCircle}
             title="默认会话来源"
             subtitle={sourceLabel}
-            actionId="default-session-source"
+            actionId={loadFailed || saving ? undefined : 'default-session-source'}
             isFirst
             isLast={false}
             right={<ChevronDown size={20} color={colors.text.soft} />}
@@ -245,7 +253,7 @@ export function GeneralSettingsScreen() {
             icon={History}
             title="启动时打开"
             subtitle={launchLabel}
-            actionId="launch-behavior"
+            actionId={loadFailed || saving ? undefined : 'launch-behavior'}
             isLast
             right={<ChevronDown size={20} color={colors.text.soft} />}
             showChevron={false}
@@ -261,7 +269,7 @@ export function GeneralSettingsScreen() {
             icon={Bot}
             title="默认执行强度"
             subtitle={agentStrengthLabel}
-            actionId="agent-execution-strength"
+            actionId={loadFailed || saving ? undefined : 'agent-execution-strength'}
             isFirst
             isLast
             right={<ChevronDown size={20} color={colors.text.soft} />}
@@ -281,7 +289,7 @@ export function GeneralSettingsScreen() {
                 icon={ShieldCheck}
                 title="自动审批策略"
                 subtitle={autoApprovalLabel}
-                actionId="tool-auto-approval"
+                actionId={loadFailed || saving ? undefined : 'tool-auto-approval'}
                 isFirst
                 isLast
                 right={<ChevronDown size={20} color={colors.text.soft} />}
@@ -302,7 +310,7 @@ export function GeneralSettingsScreen() {
             icon={Type}
             title="文本大小"
             subtitle={textScaleLabel}
-            actionId="text-scale"
+            actionId={loadFailed || saving ? undefined : 'text-scale'}
             isFirst
             isLast
             right={<ChevronDown size={20} color={colors.text.soft} />}
@@ -429,7 +437,7 @@ export function GeneralSettingsScreen() {
           value={settings.toolAutoApprovalThreshold}
           options={autoApprovalOptions}
           onChange={(value) =>
-            applySettings({ ...settings, toolAutoApprovalThreshold: value })
+            applySettings({ ...draftRef.current, toolAutoApprovalThreshold: value })
           }
           onClose={() => setAutoApprovalOpen(false)}
         />

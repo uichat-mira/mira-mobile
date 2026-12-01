@@ -2,6 +2,7 @@ import type { ChatMessage } from '../types';
 import { getChatSendErrorMessage } from './chatSessionState';
 import type {
   ConversationRuntime,
+  ApprovalDecisionRecord,
   RuntimeEvent,
   RuntimeKind,
 } from '../runtime/conversationRuntime';
@@ -62,9 +63,10 @@ export type ConversationLifecycleEvent =
       name: string;
       status: ConversationActivityStatus;
       detail?: string;
+      approvalDecision?: ApprovalDecisionRecord;
     }
   | { type: 'approval-required'; approval: ConversationStreamApproval }
-  | { type: 'approval-resolved'; callId: string; name: string; approved: boolean }
+  | { type: 'approval-resolved'; callId: string; name: string; approved: boolean; decisionRecord: ApprovalDecisionRecord }
   | { type: 'phase'; phase: ConversationStreamPhase }
   | {
       type: 'notice';
@@ -199,13 +201,16 @@ export class ConversationOrchestrator {
                 event.callId,
                 event.name,
                 event.decision === 'approved' ? 'approved' : 'rejected',
+                undefined,
+                event.decisionRecord ?? { source: 'manual' },
               );
-              sink.emit({ type: 'clear-approval' });
+              if (event.decisionRecord?.source !== 'automatic') sink.emit({ type: 'clear-approval' });
               sink.emit({
                 type: 'approval-resolved',
                 callId: event.callId,
                 name: event.name,
                 approved: event.decision === 'approved',
+                decisionRecord: event.decisionRecord ?? { source: 'manual' },
               });
               sink.emit({
                 type: 'phase',
@@ -311,6 +316,7 @@ const emitActivity = (
   name: string,
   status: ConversationActivityStatus,
   detail?: string,
+  approvalDecision?: ApprovalDecisionRecord,
 ): void => {
   sink.emit({
     type: 'activity',
@@ -318,6 +324,7 @@ const emitActivity = (
     name,
     status,
     ...(detail ? { detail } : {}),
+    ...(approvalDecision ? { approvalDecision } : {}),
   });
 };
 

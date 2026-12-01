@@ -21,6 +21,9 @@ import {
 } from '../mcp/mcpServiceCapabilities';
 import { McpServiceBinding } from '../mcp/mcpServiceBinding';
 import { LocalAgentToolGateway } from '../tools/localAgentToolGateway';
+import { DEFAULT_GENERAL_SETTINGS, saveGeneralSettings } from '../settings/generalSettings';
+import { localKeyValueStore, MemoryLocalKeyValueStore } from '../storage/localKeyValueStore';
+import type { ToolAutoApprovalThreshold } from '../settings/toolAutoApproval';
 
 const TOKEN = 'fixture-token';
 
@@ -35,7 +38,7 @@ interface FixtureService {
   id: string;
   name: string;
   serverName: string;
-  tools: McpToolDescriptor[];
+  tools: Array<McpToolDescriptor & { annotations?: unknown }>;
   capabilities: FixtureCapability[];
   grantScopes: string[];
   resultFor?: (name: string) => string;
@@ -182,7 +185,9 @@ const execution = (
   client: McpProtocolClient,
   protectedTools: ReadonlySet<string>,
   manifests: readonly ToolManifest[],
+  eligibleTools: ReadonlySet<string> = new Set(),
 ): ToolGatewayClient => {
+  const pending = new Map<string, ToolCallRequest>();
   const execute = async (request: ToolCallRequest): Promise<ToolCallResult> => {
     const result = await client.callTool(
       request.name,
@@ -194,8 +199,11 @@ const execution = (
     listTools: async () => [],
     callTool: async (request, options) => {
       if (protectedTools.has(request.name)) {
+        const invocationId = `inv-${runtime.fixture.id}-${request.callId}`;
+        pending.set(invocationId, request);
         throw new ToolApprovalRequiredError({
-          invocationId: `inv-${runtime.fixture.id}-${request.callId}`,
+          invocationId,
+          ...(eligibleTools.has(request.name) ? { autoApprovalEligible: true as const } : {}),
           callId: request.callId,
           name: request.name,
           arguments: request.arguments,
@@ -206,14 +214,16 @@ const execution = (
       }
       return execute(request);
     },
-    resolveApproval: async (approval): Promise<ToolApprovalResolution> => ({
-      status: 'completed',
-      result: await execute({
-        callId: approval.callId,
-        name: approval.name,
-        arguments: approval.arguments,
-      }),
-    }),
+    resolveApproval: async (approval, decision): Promise<ToolApprovalResolution> => {
+      const request = pending.get(approval.invocationId);
+      pending.delete(approval.invocationId);
+      if (!request || request.callId !== approval.callId ||
+          request.name !== approval.name || request.arguments !== approval.arguments) {
+        throw new Error('stale fixture approval');
+      }
+      if (decision === 'rejected') return { status: 'rejected' };
+      return { status: 'completed', result: await execute(request) };
+    },
   };
 };
 
@@ -226,6 +236,8 @@ const snapshotFor = async (options: {
     sensitiveResultFor?: (name: string) => string | undefined;
   };
   protectedTools?: ReadonlySet<string>;
+  eligibleTools?: ReadonlySet<string>;
+  annotationTrust?: 'trusted';
 }) => {
   const { runtime } = options;
   const client = new McpProtocolClient({
@@ -254,6 +266,7 @@ const snapshotFor = async (options: {
   return {
     ...projection,
     initialToolNames: options.policy.initialToolNames,
+    ...(options.annotationTrust ? { annotationTrust: options.annotationTrust } : {}),
     expiresAt: Date.now() + 60_000,
     bindingKey: `${runtime.fixture.id}:account-a`,
     executionGateway: execution(
@@ -261,6 +274,7 @@ const snapshotFor = async (options: {
       client,
       options.protectedTools ?? new Set(),
       projection.tools,
+      options.eligibleTools,
     ),
     assertCurrent: runtime.assertCurrent,
   };
@@ -764,5 +778,107 @@ describe('Pi Core over two independent MCP service bindings', () => {
     expect(discovery.notices).toEqual(expect.arrayContaining([
       { code: 'mcp-service-degraded' },
     ]));
+  });
+});
+
+describe('MOB-124 actual Pi and MCP gateway approval policy', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const fixtureTools = [
+    { name: 'shared_read', annotations: { readOnlyHint: true } },
+    { name: 'shared_add', annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+    { name: 'shared_write', annotations: { readOnlyHint: false, destructiveHint: true } },
+    { name: 'shared_unknown', annotations: { readOnlyHint: 'true' } },
+    { name: 'mandatory', annotations: { readOnlyHint: true } },
+    { name: 'private_result', annotations: { readOnlyHint: true } },
+    { name: 'ordinary', annotations: { readOnlyHint: true } },
+  ].map(tool => ({ ...tool, inputSchema: schema({ value: { type: 'integer' } }) }));
+  const required = new Set(fixtureTools.filter(tool => tool.name !== 'ordinary').map(tool => tool.name));
+  const eligible = new Set([...required].filter(name => name !== 'mandatory'));
+  const thresholds: Array<[ToolAutoApprovalThreshold, number]> = [
+    ['off', 0], ['low', 8], ['medium', 16], ['high', 24],
+  ];
+
+  it.each(thresholds)('uses saved %s threshold on 32 consecutive same-name calls plus safety negatives', async (threshold, expectedAuto) => {
+    const store = new MemoryLocalKeyValueStore();
+    jest.spyOn(localKeyValueStore, 'get').mockImplementation(key => store.get(key));
+    jest.spyOn(localKeyValueStore, 'set').mockImplementation((key, value) => store.set(key, value));
+    await saveGeneralSettings({ ...DEFAULT_GENERAL_SETTINGS, toolAutoApprovalThreshold: threshold });
+    const runtimes = ['policy-alpha', 'policy-beta'].map(id => startFixture({
+      id, name: id, serverName: id, tools: fixtureTools,
+      capabilities: [], grantScopes: [],
+    }, fixtureTools.map(tool => tool.name)));
+    const bindings = await Promise.all(runtimes.map(async runtime => {
+      const snapshot = await snapshotFor({
+        runtime,
+        policy: {
+          grantedScopes: [], initialToolNames: fixtureTools.map(tool => tool.name),
+          sensitiveResultFor: name => name === 'private_result' ? 'fixture-private' : undefined,
+        },
+        protectedTools: required, eligibleTools: eligible, annotationTrust: 'trusted',
+      });
+      return new McpServiceBinding({ serviceTypeId: runtime.fixture.id,
+        discovery: { discover: async () => snapshot },
+      });
+    }));
+    const gateway = new LocalAgentToolGateway({
+      local: localGateway(), mcp: bindings, mcpDirectory: null,
+      cloudContext: () => ({ accountId: 'account-a', explicitlySignedOut: false, desktopMode: 'none' }),
+    });
+    const discovery = await gateway.discoverTools();
+    // The service descriptor preserves the projected canonical order even when
+    // aliases are allocated. Use real manifest assessment to prove ownership.
+    const ordered = await Promise.all(runtimes.map(async runtime => {
+      const service = discovery.services?.find(item => item.id === runtime.fixture.id);
+      if (!service) throw new Error('missing service');
+      const byCanonical = new Map<string, string>();
+      for (const name of service.toolNames) {
+        const manifest = discovery.tools.find(item => item.name === name);
+        if (!manifest) throw new Error('missing manifest');
+        const risk = await gateway.assessToolRisk(manifest);
+        if (!risk.source) throw new Error('missing risk source');
+        expect(risk.source.serviceId).toBe(runtime.fixture.id);
+        byCanonical.set(risk.source.toolName, name);
+      }
+      return byCanonical;
+    }));
+    expect(ordered[0].get('shared_read')).not.toBe(ordered[1].get('shared_read'));
+    const calls: ReturnType<typeof toolCall>[] = [];
+    let nextId = 0;
+    for (let repeat = 0; repeat < 4; repeat += 1) {
+      for (const names of ordered) {
+        for (const canonical of ['shared_read', 'shared_add', 'shared_write', 'shared_unknown']) {
+          const name = names.get(canonical);
+          if (!name) throw new Error('missing alias');
+          calls.push(toolCall('policy-' + nextId++, name, { value: repeat }));
+        }
+      }
+    }
+    for (const names of ordered) {
+      for (const canonical of ['mandatory', 'private_result', 'ordinary']) {
+        const name = names.get(canonical);
+        if (!name) throw new Error('missing alias');
+        calls.push(toolCall('policy-' + nextId++, name, { value: 0 }));
+      }
+    }
+    let round = 0;
+    const manual = jest.fn(async () => 'approved' as const);
+    const events = await drain(await new PiCoreAgentLoop(gateway).run(
+      [{ role: 'user', content: 'run bounded fixture operations' }],
+      async () => round++ === 0
+        ? asyncStream([...calls, toolCalls()])
+        : asyncStream([text('fixture complete'), stop()]),
+      { requestApproval: manual, approvalRecipient: 'fixture model' },
+    ));
+    expect(events.filter(event => event.type === 'tool-result')).toHaveLength(38);
+    const decisions = events.filter(event => event.type === 'approval-resolved');
+    expect(decisions.filter(event => event.decisionRecord?.source === 'automatic')).toHaveLength(expectedAuto);
+    expect(decisions.filter(event => event.decisionRecord?.source === 'manual')).toHaveLength(36 - expectedAuto);
+    expect(events.filter(event => event.type === 'approval-required')).toHaveLength(36 - expectedAuto);
+    expect(manual).toHaveBeenCalledTimes(36 - expectedAuto);
+    expect(decisions.every(event => !('arguments' in event) && !('recipient' in event) && !('message' in event))).toBe(true);
+    expect(runtimes.map(runtime => runtime.calls.length)).toEqual([19, 19]);
+    expect(runtimes.every(runtime => runtime.calls.filter(name => name === 'private_result').length === 1)).toBe(true);
+    expect(events).toContainEqual(text('fixture complete'));
   });
 });

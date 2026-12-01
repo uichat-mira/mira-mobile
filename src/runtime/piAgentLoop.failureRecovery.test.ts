@@ -157,6 +157,7 @@ describe('Pi Core tool failure recovery', () => {
         type: 'approval-resolved',
         callId: 'approved-call',
         decision: 'approved',
+        decisionRecord: { source: 'manual' },
       }),
       expect.objectContaining({
         type: 'tool-result',

@@ -36,6 +36,7 @@ import {
   type ToolApprovalResolution,
   type ToolCallRequest,
   type ToolCallResult,
+  type ToolCallOptions,
   type ToolDiscoveryHostCandidate,
   type ToolDiscoveryNoticeCode,
   type ToolDiscoveryResult,
@@ -605,9 +606,12 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
   async resolveApproval(
     approval: ToolApprovalRequest,
     decision: ToolApprovalDecision,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolApprovalResolution> {
     const mcpBinding = this.mcpBindingForTool(approval.name);
+    if (options?.autoApprovalManifest && !mcpBinding) {
+      throw new ToolGatewayError('TOOL_APPROVAL_STALE', 'The automatic approval binding is no longer current');
+    }
     if (mcpBinding) {
       return mcpBinding.gateway.resolveApproval(approval, decision, options);
     }

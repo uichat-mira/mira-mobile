@@ -520,6 +520,7 @@ export function ChatScreen() {
       name: string,
       status: LocalAgentActivity['status'],
       detail?: string,
+      approvalDecision?: LocalAgentActivity['approvalDecision'],
     ) => {
       setAgentActivities(prev => {
         const index = prev.findIndex(item => item.callId === callId);
@@ -528,6 +529,7 @@ export function ChatScreen() {
           name,
           status,
           ...(detail ? { detail } : {}),
+          ...(approvalDecision ? { approvalDecision } : {}),
         };
         if (index < 0) return [...prev, next];
         return [
@@ -609,6 +611,7 @@ export function ChatScreen() {
             event.name,
             event.status,
             event.detail,
+            event.approvalDecision,
           );
           break;
         case 'approval-required':

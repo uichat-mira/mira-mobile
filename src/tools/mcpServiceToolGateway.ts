@@ -339,6 +339,11 @@ export class McpServiceToolGateway implements ToolGatewayClient {
         return result;
       } catch (error) {
         if (error instanceof ToolApprovalRequiredError &&
+            error.approval.autoApprovalEligible === true &&
+            error.approval.name !== canonical) {
+          throw new ToolGatewayError('TOOL_APPROVAL_STALE', 'The approval does not belong to the current tool');
+        }
+        if (error instanceof ToolApprovalRequiredError &&
             error.approval.name !== request.name) {
           throw new ToolApprovalRequiredError({
             ...error.approval,
@@ -358,7 +363,19 @@ export class McpServiceToolGateway implements ToolGatewayClient {
     options?: ToolCallOptions,
   ): Promise<ToolApprovalResolution> {
     try {
-      await this.assertCurrent();
+      const automaticManifest = options?.autoApprovalManifest;
+      if (automaticManifest) {
+        if (decision !== 'approved' || approval.autoApprovalEligible !== true ||
+            this.byAlias.get(approval.name) !== automaticManifest ||
+            automaticManifest.sensitiveResult || approval.dataDisclosure !== undefined ||
+            approval.recipient !== undefined || !this.snapshot.assertRiskCurrent ||
+            this.snapshot.annotationTrust !== true) {
+          throw new ToolGatewayError('TOOL_APPROVAL_STALE', 'The automatic approval binding is no longer current');
+        }
+        await this.snapshot.assertRiskCurrent();
+      } else {
+        await this.assertCurrent();
+      }
       if (options?.signal?.aborted) {
         throw new ToolGatewayError('TOOL_CANCELLED', 'MCP approval was cancelled');
       }
@@ -379,7 +396,7 @@ export class McpServiceToolGateway implements ToolGatewayClient {
         const result = await this.resolveToolApproval(
           { ...approval, name: canonical },
           decision,
-          options,
+          automaticManifest ? { signal: options?.signal } : options,
         );
         await this.assertCurrent();
         return result;

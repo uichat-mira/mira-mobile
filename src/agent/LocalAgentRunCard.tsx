@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ToolApprovalDecision } from '../tools/toolGatewayClient';
+import type { ApprovalDecisionRecord } from '../runtime/conversationRuntime';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 
@@ -19,6 +20,7 @@ export interface LocalAgentActivity {
   name: string;
   status: LocalAgentActivityStatus;
   detail?: string;
+  approvalDecision?: ApprovalDecisionRecord;
 }
 
 export type LocalAgentRunPhase =
@@ -192,6 +194,11 @@ export function LocalAgentRunCard({
             >
               {activity.name}
             </Text>
+            {activity.approvalDecision?.source === 'automatic' ? (
+              <Text style={[styles.detail, { color: colors.text.soft }]}>
+                自动审批 · {activity.approvalDecision.riskLevel === 'low' ? '低' : activity.approvalDecision.riskLevel === 'medium' ? '中' : '高'}风险
+              </Text>
+            ) : null}
             {activity.detail ? (
               <Text
                 style={[styles.detail, { color: colors.text.soft }]}
