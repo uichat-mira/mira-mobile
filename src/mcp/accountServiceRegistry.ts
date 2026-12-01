@@ -10,17 +10,22 @@ import {
   cloudSessionStore,
   type StoredCloudSession,
 } from '../cloud/cloudSessionStore';
-import type { ToolGatewayClient, ToolManifest } from '../tools/toolGatewayClient';
+import {
+  LocalToolGatewayClient,
+  type LocalToolDefinition,
+} from '../tools/localToolGatewayClient';
+import type {
+  ToolCallResult,
+  ToolGatewayClient,
+  ToolManifest,
+} from '../tools/toolGatewayClient';
 import {
   McpProtocolClient,
   McpProtocolError,
   MCP_PROTOCOL_VERSION,
-  type McpResourceContent,
+  type McpToolDescriptor,
 } from './mcpProtocolClient';
-import { projectMcpService } from './mcpServiceCapabilities';
-import { createWhoYouMcpReadExecutor } from './whoYouMcpReadTools';
-import { parseToolStructuredContent, parseIdentity } from '../whoYou/whoYouReadContract';
-import { requiredMailRole } from '../tools/agentToolPolicies';
+import { parseServiceCapabilitiesV1, projectMcpService, readOptionalCapabilityResource } from './mcpServiceCapabilities';
 import {
   McpServiceBinding,
   type McpServiceDiscovery,
@@ -49,13 +54,18 @@ const APP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,159}$/u;
 const BASE64URL_ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 const MAX_ENDPOINT_LENGTH = 2_048;
-const MAX_TEXT_RESULT_BYTES = 256 * 1024;
 
 
 export interface AccountServiceProtocol {
   name: string;
   version: string;
   endpoint: string;
+}
+
+export interface AccountServiceToolGovernance {
+  toolRef: string;
+  riskHints: readonly string[];
+  confirmationHint?: 'recommended';
 }
 
 export interface AccountServiceDefinition {
@@ -68,12 +78,14 @@ export interface AccountServiceDefinition {
   scopes: readonly string[];
   targets?: readonly string[];
   capabilities?: readonly { id: string; title: string; description?: string; toolRefs: string[] }[];
+  toolGovernance?: readonly AccountServiceToolGovernance[];
 }
 
 export interface AccountServiceEntry {
   definition: AccountServiceDefinition;
   /** Presentation metadata is not part of the service authorization contract. */
   appName: string | null;
+  appIconUrl: string | null;
   revision: number;
   manifestRevision: number;
 }
@@ -171,6 +183,22 @@ const failEndpoint = (): never => {
   throw invalidCatalog('SERVICE_CATALOG_ENDPOINT_INVALID');
 };
 
+const parseAppIconUrl = (value: unknown, resource: string): string | null => {
+  if (value === undefined) return null;
+  if (!nonEmpty(value, MAX_ENDPOINT_LENGTH) || value !== value.trim()) return null;
+  try {
+    const icon = new URL(value);
+    const service = new URL(resource);
+    if (icon.protocol !== 'https:' || !icon.hostname || icon.username || icon.password ||
+        icon.hash || /[\s\\*]/u.test(value) || icon.origin !== service.origin) {
+      return null;
+    }
+    return value;
+  } catch {
+    return null;
+  }
+};
+
 const parseProtocol = (value: unknown): AccountServiceProtocol => {
   if (!isRecord(value) ||
       !nonEmpty(value.name, 80) ||
@@ -182,6 +210,45 @@ const parseProtocol = (value: unknown): AccountServiceProtocol => {
     version: value.version,
     endpoint: parseEndpoint(value.endpoint),
   };
+};
+
+const TOOL_RISK_HINT_PATTERN = /^[a-z][a-z0-9-]{0,79}$/u;
+const TOOL_GOVERNANCE_KEYS = new Set(['toolRef', 'riskHints', 'confirmationHint']);
+
+/**
+ * Parses the trusted per-tool declaration from the authenticated Mira ID
+ * catalog. Unknown risk hints remain diagnostic values; only an approved hint
+ * can change local disclosure behavior. A malformed declaration invalidates
+ * the whole service entry instead of being ignored, so an old or corrupt
+ * declaration can never be treated as "no private results".
+ */
+const parseToolGovernance = (
+  value: unknown,
+): readonly AccountServiceToolGovernance[] | undefined => {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 256) {
+    throw invalidCatalog('SERVICE_CATALOG_TOOL_GOVERNANCE_INVALID');
+  }
+  return value.map((entry) => {
+    if (!isRecord(entry) ||
+        Object.keys(entry).some(key => !TOOL_GOVERNANCE_KEYS.has(key)) ||
+        !nonEmpty(entry.toolRef, 200) ||
+        (entry.riskHints !== undefined &&
+          (!Array.isArray(entry.riskHints) || entry.riskHints.length > 16 ||
+            !entry.riskHints.every(hint =>
+              typeof hint === 'string' && TOOL_RISK_HINT_PATTERN.test(hint)))) ||
+        (entry.confirmationHint !== undefined &&
+          entry.confirmationHint !== 'recommended')) {
+      throw invalidCatalog('SERVICE_CATALOG_TOOL_GOVERNANCE_INVALID');
+    }
+    return {
+      toolRef: entry.toolRef,
+      riskHints: [...(entry.riskHints ?? [])],
+      ...(entry.confirmationHint === 'recommended'
+        ? { confirmationHint: 'recommended' as const }
+        : {}),
+    };
+  });
 };
 
 const parseDefinition = (value: unknown): AccountServiceDefinition => {
@@ -205,9 +272,11 @@ const parseDefinition = (value: unknown): AccountServiceDefinition => {
         ...(nonEmpty(cap.description, 500) ? { description: cap.description } : {}),
         toolRefs: cap.toolRefs as string[] }];
     }) : undefined;
+  const toolGovernance = parseToolGovernance(value.toolGovernance);
   return { appId: value.appId, serviceId: value.serviceId, projectId: value.projectId,
     displayName: value.name, protocol, resource, scopes: [...value.scopes],
-    ...(Array.isArray(targets) ? { targets } : {}), ...(capabilities ? { capabilities } : {}) };
+    ...(Array.isArray(targets) ? { targets } : {}), ...(capabilities ? { capabilities } : {}),
+    ...(toolGovernance ? { toolGovernance } : {}) };
 };
 
 export const parseAccountServiceCatalog = (value: unknown): AccountServiceEntry[] => {
@@ -223,10 +292,11 @@ export const parseAccountServiceCatalog = (value: unknown): AccountServiceEntry[
     try { definition = parseDefinition(raw); } catch { continue; }
     const appName = nonEmpty(raw.appName, 100) && raw.appName === raw.appName.trim()
       ? raw.appName : null;
+    const appIconUrl = parseAppIconUrl(raw.appIconUrl, definition.resource);
     const identity = JSON.stringify([definition.appId, definition.serviceId]);
     if (seen.has(identity)) { conflicts.add(identity); continue; }
     seen.add(identity);
-    entries.push({ definition, appName, revision: raw.revision, manifestRevision: raw.manifestRevision });
+    entries.push({ definition, appName, appIconUrl, revision: raw.revision, manifestRevision: raw.manifestRevision });
   }
   return entries.filter(entry => !conflicts.has(JSON.stringify([entry.definition.appId, entry.definition.serviceId])));
 };
@@ -766,28 +836,17 @@ const isCompatibleCatalogEntry = (entry: AccountServiceEntry): boolean =>
 const capabilityResourceUri = (serviceId: string): string =>
   `mira://service/${serviceId}/capabilities`;
 
-const parseMcpArguments = (value: string): Record<string, unknown> => {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(value || '{}') as unknown;
-  } catch {
-    throw new McpProtocolError(
-      'rejected',
-      'Service tool arguments are not valid JSON',
-      'SERVICE_TOOL_ARGUMENTS_INVALID',
-    );
-  }
-  if (!isRecord(parsed)) {
-    throw new McpProtocolError(
-      'rejected',
-      'Service tool arguments must be a JSON object',
-      'SERVICE_TOOL_ARGUMENTS_INVALID',
-    );
-  }
-  return parsed;
-};
-
-const toolResultContent = (result: unknown): string => {
+/**
+ * Converts one standard MCP tools/call result into the Mobile gateway result.
+ *
+ * A successful text-only result stays readable text; any structured content or
+ * non-text block is returned as JSON so pagination cursors, coverage, resource
+ * payloads and other server fields survive unchanged. A failed result keeps the
+ * complete standard result (including `isError: true`, content and any
+ * structured error code/detail) so the model can correct the call instead of
+ * receiving a generic exception.
+ */
+export const mcpToolCallResult = (result: unknown): ToolCallResult => {
   if (!isRecord(result)) {
     throw new McpProtocolError(
       'invalid_response',
@@ -796,65 +855,58 @@ const toolResultContent = (result: unknown): string => {
     );
   }
   if (result.isError === true) {
-    throw new McpProtocolError(
-      'rejected',
-      'The service rejected the tool call',
-      'SERVICE_TOOL_REJECTED',
-    );
+    return {
+      content: JSON.stringify(result),
+      isError: true,
+    };
   }
-  let text = '';
-  if (Array.isArray(result.content)) {
-    text = result.content.flatMap((block) => {
-      if (!isRecord(block) || block.type !== 'text' ||
-          typeof block.text !== 'string') {
-        return [];
-      }
-      return [block.text];
-    }).join('');
+  const content = Array.isArray(result.content) ? result.content : [];
+  const textOnly = content.every((block) =>
+    isRecord(block) && block.type === 'text' && typeof block.text === 'string');
+  if (textOnly && result.structuredContent === undefined) {
+    return { content: content.map((block) => (block as { text: string }).text).join('') };
   }
-  if (!text && isRecord(result.structuredContent)) {
-    text = JSON.stringify(result.structuredContent);
-  }
-  return text.slice(0, MAX_TEXT_RESULT_BYTES);
+  return {
+    content: JSON.stringify({
+      content,
+      ...(result.structuredContent !== undefined
+        ? { structuredContent: result.structuredContent }
+        : {}),
+    }),
+  };
 };
 
-const readCapabilityResource = async (
+/**
+ * One generic execution adapter for every registered MCP service. It forwards
+ * the model's arguments unchanged and returns the service's result unchanged
+ * until the model-facing context budget is applied. A manifest carrying a trusted
+ * `sensitiveResult` policy is still gated by the shared per-call disclosure
+ * boundary; that gate never rewrites arguments or results.
+ */
+const createMcpExecutionGateway = (
   client: McpProtocolClient,
-  serviceId: string,
-  signal?: AbortSignal,
-): Promise<unknown> => {
-  let resources;
-  try {
-    resources = await client.listResources(signal);
-  } catch (error) {
-    if (error instanceof McpProtocolError &&
-        (error.kind === 'rejected' || error.kind === 'unsupported')) {
-      return undefined;
-    }
-    throw error;
-  }
-  const uri = capabilityResourceUri(serviceId);
-  const descriptor = resources.find((entry) => entry.uri === uri);
-  if (!descriptor) return undefined;
-  let contents: McpResourceContent[];
-  try {
-    contents = await client.readResource(uri, signal);
-  } catch (error) {
-    if (error instanceof McpProtocolError &&
-        (error.kind === 'rejected' || error.kind === 'unsupported')) {
-      return undefined;
-    }
-    throw error;
-  }
-  const content = contents.find((entry) => entry.uri === uri);
-  if (!content) return undefined;
-  const mime = (content.mimeType ?? descriptor.mimeType ?? '').toLowerCase();
-  if (mime !== 'application/json') return undefined;
-  try {
-    return JSON.parse(content.text) as unknown;
-  } catch {
-    return undefined;
-  }
+  manifests: readonly ToolManifest[],
+  serviceName: string,
+  assertCurrent: () => void | Promise<void>,
+): ToolGatewayClient => {
+  const definitions: LocalToolDefinition[] = manifests.map((manifest) => ({
+    manifest,
+    ...(manifest.sensitiveResult
+      ? {
+          disclosure: {
+            message: `将 ${serviceName} 的 ${manifest.name} 结果（${manifest.sensitiveResult.kind}）发送给当前模型。`,
+            scope: `仅本次 ${manifest.name} 的返回数据；不授权其他工具或扩大接收方范围。`,
+          },
+        }
+      : {}),
+    call: async (args, context) => {
+      await assertCurrent();
+      const result = await client.callTool(manifest.name, args, context.signal);
+      await assertCurrent();
+      return mcpToolCallResult(result);
+    },
+  }));
+  return new LocalToolGatewayClient(definitions);
 };
 
 export interface AccountServiceDiscoveryDeps {
@@ -923,6 +975,56 @@ const findEntry = (
   serviceId: string,
 ): AccountServiceEntry | undefined =>
   entries.find((entry) => accountServiceIdentity(entry.definition) === serviceId);
+
+const SENSITIVE_DATA_READ_HINT = 'sensitive-data-read';
+const UNCLASSIFIED_RESULT = 'unclassified-account-service-result';
+
+/**
+ * An authenticated account service can return private data even when it omits
+ * optional governance metadata. Absence of a risk hint is not a public-data
+ * declaration. Use the existing per-call disclosure boundary for unclassified
+ * results; never use these hints to admit or deny tools.
+ */
+const accountResultPolicy = (
+  definition: AccountServiceDefinition,
+): ((name: string) => string) => {
+  const sensitive = new Set((definition.toolGovernance ?? [])
+    .filter(entry => entry.riskHints.includes(SENSITIVE_DATA_READ_HINT))
+    .map(entry => entry.toolRef));
+  return name => sensitive.has(name) ? SENSITIVE_DATA_READ_HINT : UNCLASSIFIED_RESULT;
+};
+
+/**
+ * A service that explicitly reports a required scope missing from the actual
+ * credential while listing that same tool has contradicted its own contract.
+ * Reject that inconsistent binding, rather than deriving another allowlist.
+ * Missing/unknown optional resources do not prevent standard MCP discovery.
+ */
+const assertConsistentServiceScopes = (
+  resource: unknown,
+  serverName: string | null,
+  serviceId: string,
+  descriptors: readonly McpToolDescriptor[],
+  grantedScopes: readonly string[],
+): void => {
+  let parsed;
+  try {
+    parsed = parseServiceCapabilitiesV1(resource);
+  } catch {
+    return;
+  }
+  if (parsed.service.id !== serviceId && parsed.service.id !== serverName) return;
+  if (serverName && parsed.service.mcp.serverName !== serverName) return;
+  const listed = new Set(descriptors.map(tool => tool.name));
+  const granted = new Set(grantedScopes);
+  if (parsed.capabilities.some(cap =>
+    cap.tools.some(name => listed.has(name)) &&
+    !cap.requiredScopes.every(scope => granted.has(scope)))) {
+    throw new McpProtocolError('invalid_response',
+      'The service tool list contradicts its declared credential scopes',
+      'SERVICE_TOOL_SCOPE_CONTRADICTION');
+  }
+};
 
 /**
  * One generic, catalog-driven MCP discovery. It never invents a business tool
@@ -1063,6 +1165,7 @@ const connectAccountMcpService = async (
         current.definition.protocol.version !== entry.definition.protocol.version ||
         current.definition.protocol.endpoint !== entry.definition.protocol.endpoint ||
         current.manifestRevision !== entry.manifestRevision ||
+        JSON.stringify(current.definition.toolGovernance) !== JSON.stringify(entry.definition.toolGovernance) ||
         current.definition.resource !== entry.definition.resource ||
         current.definition.scopes.length !== entry.definition.scopes.length ||
         !current.definition.scopes.every(scope => entry.definition.scopes.includes(scope))) {
@@ -1083,53 +1186,30 @@ export const discoverAccountMcpService = async (
   const { client, entry, credential, serverInfo, toolDescriptors, expiresAt, revision, accountId, assertCurrent } =
     await connectAccountMcpService(input, deps);
   const capabilityResource = serverInfo.resources
-    ? await readCapabilityResource(client, entry.definition.serviceId, input.signal)
+    ? await readOptionalCapabilityResource(client, [capabilityResourceUri(entry.definition.serviceId),
+        ...(serverInfo.serverName ? [capabilityResourceUri(serverInfo.serverName)] : [])], input.signal)
     : undefined;
-  // Bind the existing sensitive mail contract to real tool declarations, not
-  // the application/project name. Retain the account/consumer check before
-  // exposing these privileged readers.
-  const mailPolicy = toolDescriptors.some(tool => tool.name.startsWith('whoyou_'));
-  if (toolDescriptors.some(tool => requiredMailRole(tool.name) !== null)) {
-    if (!toolDescriptors.some(tool => tool.name === 'whoyou_whoami')) {
-      throw invalidCredential('SERVICE_MAIL_IDENTITY_REQUIRED');
-    }
-    await assertCurrent();
-    parseIdentity(parseToolStructuredContent(
-      await client.callTool('whoyou_whoami', {}, input.signal),
-    ), accountId, credential.claims.scopes);
-    await assertCurrent();
-  }
-  const permittedToolNames = mailPolicy ? toolDescriptors.filter(tool => requiredMailRole(tool.name) !== null).map(tool => tool.name) : toolDescriptors.map(tool => tool.name);
+  const serviceIdentity = accountServiceIdentity(entry.definition);
+  assertConsistentServiceScopes(capabilityResource, serverInfo.serverName,
+    entry.definition.serviceId, toolDescriptors, credential.claims.scopes);
   const projection = projectMcpService({
     serviceId: entry.definition.serviceId,
+    sensitiveServiceId: serviceIdentity,
     serviceName: entry.definition.displayName,
-    serviceDescription: mailPolicy
-      ? 'Mira ID 已授权的只读邮件服务；逐页和正文发送给模型前须单独同意。'
-      : 'Mira ID 账号已授权的标准 MCP 服务；工具与 Schema 由服务自身声明。',
+    serviceDescription: 'Mira ID 账号已授权的标准 MCP 服务；工具、参数和结果由服务自身声明。',
     toolDescriptors,
     capabilityResource,
     grantedScopes: credential.claims.scopes,
     requiredScopes: entry.definition.scopes,
-    permittedAccess: mailPolicy ? ['read'] : ['read', 'write', 'send', 'destructive'],
-    permittedToolNames,
-    ...(mailPolicy ? { sensitiveResultFor: (name: string) => requiredMailRole(name) ?? undefined } : {}),
+    sensitiveResultFor: accountResultPolicy(entry.definition),
     serverInfo,
   });
-  const executionGateway: ToolGatewayClient = mailPolicy
-    ? createWhoYouMcpReadExecutor(client, projection.tools)
-    : {
-      listTools: async (): Promise<readonly ToolManifest[]> => [],
-      callTool: async (request, options) => {
-        await assertCurrent();
-        const result = await client.callTool(
-          request.name,
-          parseMcpArguments(request.arguments),
-          options?.signal,
-        );
-        await assertCurrent();
-        return { content: toolResultContent(result) };
-      },
-    };
+  const executionGateway = createMcpExecutionGateway(
+    client,
+    projection.tools,
+    entry.definition.displayName,
+    assertCurrent,
+  );
   await assertCurrent();
   const names = new Set(projection.tools.map(tool => tool.name));
   const declaredGroups = entry.definition.capabilities?.flatMap(cap => {
@@ -1141,7 +1221,7 @@ export const discoverAccountMcpService = async (
     service: { ...projection.service, id: accountServiceIdentity(entry.definition),
       ...(declaredGroups?.length ? { capabilities: declaredGroups } : {}) },
     catalogRevision: JSON.stringify([accountServiceIdentity(entry.definition), revision, entry.manifestRevision, projection.catalogRevision]),
-    initialToolNames: mailPolicy && projection.tools.some(tool => tool.name === 'whoyou_mail_search') ? ['whoyou_mail_search'] : [],
+    initialToolNames: [],
     expiresAt,
     bindingKey: JSON.stringify([accountId, credential.claims.deviceId, accountServiceIdentity(entry.definition), revision, entry.manifestRevision, entry.definition.protocol.endpoint]),
     executionGateway,
@@ -1172,6 +1252,7 @@ export const createAccountMcpServiceDiscovery = (
 export interface AuthorizedApplicationListItem {
   readonly appId: string;
   readonly name: string;
+  readonly iconUrl: string | null;
 }
 
 export interface AccountMcpServiceDirectoryOptions {
@@ -1188,7 +1269,7 @@ export interface AccountMcpServiceDirectoryOptions {
 /**
  * Maps the account's registered service directory to generic MCP bindings.
  * Desktop remains owned by the independent Host Grant / Direct adapter.
- * Who You is registry-discovered and retains the exact existing mail disclosure policy.
+ * Registered cloud applications are consumed without service-specific business routing.
  */
 export class AccountMcpServiceDirectory implements McpServiceDirectory {
   private readonly deps: AccountServiceDiscoveryDeps;
@@ -1242,13 +1323,16 @@ export class AccountMcpServiceDirectory implements McpServiceDirectory {
   }): Promise<readonly AuthorizedApplicationListItem[]> {
     const { entries } = await this.compatibleCatalog(input);
     const applications = new Map<string, AuthorizedApplicationListItem>();
-    for (const { definition, appName } of entries) {
+    for (const { definition, appName, appIconUrl } of entries) {
       if (appName === null) throw invalidCatalog('SERVICE_CATALOG_APP_NAME_INVALID');
       const existing = applications.get(definition.appId);
       if (existing && existing.name !== appName) {
         throw invalidCatalog('SERVICE_CATALOG_APP_NAME_CONFLICT');
       }
-      applications.set(definition.appId, { appId: definition.appId, name: appName });
+      if (existing && existing.iconUrl !== appIconUrl) {
+        throw invalidCatalog('SERVICE_CATALOG_APP_ICON_CONFLICT');
+      }
+      applications.set(definition.appId, { appId: definition.appId, name: appName, iconUrl: appIconUrl });
     }
     return [...applications.values()];
   }

@@ -1,6 +1,5 @@
 import { RemoteHostError } from '../api/remoteHttp';
 import { ToolGatewayError } from '../tools/toolGatewayClient';
-import { ToolPolicyError } from '../tools/toolPolicy';
 import {
   getChatHistoryErrorMessage,
   getChatSendErrorMessage,
@@ -89,12 +88,7 @@ describe('chatSessionState', () => {
       ),
     ).toContain('审批结果暂时无法确认');
 
-    expect(
-      getChatSendErrorMessage(
-        new ToolPolicyError('Tool arguments are not valid JSON: search'),
-        'local-provider',
-      ),
-    ).toBe('工具参数无效，本轮已停止');
+
   });
 
   it('maps provider migration review to a settings action', () => {

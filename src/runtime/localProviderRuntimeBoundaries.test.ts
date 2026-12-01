@@ -85,9 +85,9 @@ const createHarness = async (options: {
       streamMessages: async (request: Harness['requests'][number]) => {
         perClientCalls += 1;
         requests.push(request);
-        // The first call on a fresh turn client is the model call; a later call
-        // is the detached consolidation request.
-        if (perClientCalls === 1) {
+        // Agent rounds carry a tool array (including an empty final array).
+        // A later call without tools on the same client is consolidation.
+        if (perClientCalls === 1 || request.tools !== undefined) {
           const events = options.chatEvents(modelCalls);
           modelCalls += 1;
           return streaming(events);
@@ -149,14 +149,13 @@ describe('#227 boundary routing', () => {
   });
 
   it('runs the Agent loop per model round when agent mode is enabled', async () => {
-    let rounds = 0;
     const gateway: ToolGatewayClient = {
       listTools: async () => [{ name: 'remote_tool', parameters: { type: 'object' } }],
-      callTool: async () => ({ content: 'ok' }),
+      callTool: jest.fn(async () => ({ content: 'ok' })),
     };
     const harness = await createHarness({
-      chatEvents: () =>
-        rounds === 0
+      chatEvents: (round) =>
+        round === 0
           ? [
               { type: 'tool-call', callId: 'call-1', name: 'remote_tool', arguments: '{}' },
               { type: 'finish', reason: 'tool_calls' },
@@ -174,7 +173,10 @@ describe('#227 boundary routing', () => {
 
     await drain(await harness.runtime.sendMessage(session.id, '跑一下'));
 
-    expect(harness.requests.length).toBeGreaterThanOrEqual(2);
+    expect(harness.modelCalls).toBe(2);
+    expect(gateway.callTool).toHaveBeenCalledTimes(1);
+    expect(harness.requests[1].messages).toContainEqual(expect.objectContaining({ role: 'tool', content: 'ok' }));
+    expect(await harness.repository.getMessages(session.id)).toContainEqual(expect.objectContaining({ role: 'assistant', content: 'done' }));
     expect(harness.requests[0].tools).toBeDefined();
   });
 

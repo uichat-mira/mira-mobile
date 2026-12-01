@@ -37,6 +37,7 @@ export type LocalAgentPauseReason =
   | 'timeout'
   | 'cancelled'
   | 'approval-rejected'
+  | 'approval-expired'
   | 'budget-exhausted';
 
 export type LocalAgentNoticeCode =
@@ -110,6 +111,7 @@ const pauseLabel: Record<LocalAgentPauseReason, string> = {
   timeout: '本轮运行已超时，可重新发送。',
   cancelled: '你已停止本轮运行。',
   'approval-rejected': '该工具调用已拒绝，本轮已停止。',
+  'approval-expired': '审批等待已过期，本轮已暂停；可重新发送以重新请求审批。',
   'budget-exhausted': '本轮执行强度已用尽，保留已有结果。',
 };
 

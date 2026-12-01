@@ -3,30 +3,7 @@ import {
   TOOL_DISCLOSURE_TOOL,
   ToolGatewayError,
   type ToolDiscoveryHostCandidate,
-  type ToolManifest,
 } from './toolGatewayClient';
-
-// Privileged tool names must not derive their privacy role from Host metadata.
-export const requiredMailRole = (name: string): 'mail-search' | 'mail-body' | null =>
-  name === 'whoyou_mail_search' ? 'mail-search'
-    : name === 'whoyou_mail_message_get' ? 'mail-body' : null;
-
-/**
- * Verifies that the existing mail disclosure contract still marks the two
- * privileged readers. This protects the privacy approval, not tool selection:
- * prior results never add, remove or disable an authorized tool.
- */
-export const validateMailManifests = (manifests: readonly ToolManifest[]): void => {
-  if (manifests.some((manifest) => {
-    const required = requiredMailRole(manifest.name);
-    return required !== null && manifest.sensitiveResult !== required;
-  })) {
-    throw new ToolGatewayError(
-      'MAIL_TOOL_POLICY_INVALID',
-      '狐邮邮件工具的隐私规则缺失，已拒绝执行。',
-    );
-  }
-};
 
 /**
  * Catalog-changing entries replace the run's tool set when they execute. Keep

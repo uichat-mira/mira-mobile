@@ -108,3 +108,41 @@ describe('OpenAiStandardClient transport', () => {
     });
   });
 });
+
+describe('MOB-115 request ownership', () => {
+  it('does not cancel a current request when a stale signal or iterator closes', async () => {
+    const first = new HangingXhr();
+    const second = new HangingXhr();
+    const xhrs = [first, second];
+    const client = new OpenAiStandardClient({
+      baseUrl: 'https://provider.example.com', apiKey: 'secret',
+      protocol: 'openai-responses',
+      xhrFactory: () => xhrs.shift() as unknown as XMLHttpRequest,
+    });
+    const oldSignal = new AbortController();
+    const old = await client.streamMessages(request('old'), oldSignal.signal);
+    const oldIterator = old[Symbol.asyncIterator]();
+    const oldRead = expect(oldIterator.next()).rejects.toMatchObject({ code: 'REQUEST_ABORTED' });
+    const current = await client.streamMessages(request('current'));
+    await oldRead;
+    expect(first.aborted).toBe(true);
+    oldSignal.abort();
+    await oldIterator.return?.();
+    expect(second.aborted).toBe(false);
+    await expect(client.streamMessages(request('pre-cancelled'), oldSignal.signal))
+      .rejects.toMatchObject({ code: 'REQUEST_ABORTED' });
+    expect(second.aborted).toBe(false);
+    await current[Symbol.asyncIterator]().return?.();
+    expect(second.aborted).toBe(true);
+  });
+
+  it('reports an XHR setup failure rather than leaving a stream waiting', async () => {
+    const client = new OpenAiStandardClient({
+      baseUrl: 'https://provider.example.com', apiKey: 'secret',
+      protocol: 'openai-chat-completions',
+      xhrFactory: () => { throw new Error('fixture setup failed'); },
+    });
+    await expect(collect(await client.streamMessages(request('fixture'))))
+      .rejects.toThrow('fixture setup failed');
+  });
+});

@@ -4,15 +4,21 @@ const { resolve } = require('node:path');
 const readSource = path => readFileSync(resolve(process.cwd(), path), 'utf8');
 const source = readSource('src/shiyan/ShiyanTaskDetailScreen.tsx');
 const orchestrationSource = readSource('src/shiyan/useShiyanTaskDetailOrchestration.ts');
+const processingSource = readSource('src/shiyan/ShiyanProcessingProgress.tsx');
+const reviewSource = readSource('src/shiyan/ShiyanReviewResultPanel.tsx');
+const editorSource = readSource('src/shiyan/ShiyanFinalDraftEditor.tsx');
 
 describe('MOB-032 Shiyan result-first review layout contract', () => {
   it('exposes the organized-result tab and processing summary as separate surfaces', () => {
-    const resultIndex = source.indexOf("'整理稿'");
-    const processingIndex = source.indexOf('>处理进度</Text>');
+    const resultIndex = source.indexOf('<ShiyanReviewResultPanel');
+    const processingIndex = source.indexOf('<ShiyanProcessingProgress');
 
     expect(resultIndex).toBeGreaterThan(-1);
     expect(processingIndex).toBeGreaterThan(-1);
-    expect(source).toContain("contentTab === 'organized'");
+    expect(processingSource).toContain('>处理进度</Text>');
+    expect(source).toContain('expanded={processingOpen}');
+    expect(reviewSource).toContain("'整理稿'");
+    expect(reviewSource).toContain("contentTab === 'organized'");
   });
 
   it('keeps the review-result tab selected and processing details collapsed by default', () => {
@@ -22,7 +28,8 @@ describe('MOB-032 Shiyan result-first review layout contract', () => {
     expect(source).toContain(
       "const [processingOpen, setProcessingOpen] = useState(false);",
     );
-    expect(source).toContain('{processingOpen ? (');
+    expect(source).toContain('expanded={processingOpen}');
+    expect(processingSource).toContain('{expanded ? (');
   });
 
   it('uses the review-result selector instead of flattening draft semantics', () => {
@@ -44,6 +51,10 @@ describe('MOB-032 Shiyan result-first review layout contract', () => {
     expect(orchestrationSource).toContain('setEditorBaselineMarkdown(seed.markdown);');
     expect(orchestrationSource).toContain('setEditorBaselineMarkdown(saved);');
     expect(source).toContain('reviewResult && !finalEditorOpen ? (');
+    expect(source).toContain('<ShiyanFinalDraftEditor');
+    expect(editorSource).toContain('value={markdown}');
+    expect(editorSource).toContain('disabled={saving}');
+    expect(editorSource).toContain('onPress={onSave}');
   });
 
   it('protects dirty Final Draft edits before navigation or editor close', () => {

@@ -1,9 +1,10 @@
 import React from 'react';
-import { AppState, Text } from 'react-native';
+import { AppState, Image, Text } from 'react-native';
 import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { PluginsScreen, pluginInitial } from './PluginsScreen';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import { accountMcpServiceDirectory, type AuthorizedApplicationListItem } from '../mcp/accountServiceRegistry';
+import { loadPluginBrandIcon } from './pluginBrandIcon';
 
 const mockNavigate = jest.fn();
 let mockFocused = true;
@@ -16,6 +17,7 @@ jest.mock('@react-navigation/native', () => {
   };
 });
 jest.mock('../settings/SettingsPageHeader', () => ({ SettingsPageHeader: () => null }));
+jest.mock('./pluginBrandIcon', () => ({ loadPluginBrandIcon: jest.fn() }));
 jest.mock('../theme/ThemeContext', () => ({
   useTheme: () => ({ colors: {
     bg: { canvas: '#fff', card: '#eee', soft: '#ddd' },
@@ -24,8 +26,8 @@ jest.mock('../theme/ThemeContext', () => ({
   } }),
 }));
 
-const item = (appId: string, name: string): AuthorizedApplicationListItem => ({
-  appId, name,
+const item = (appId: string, name: string, iconUrl: string | null = null): AuthorizedApplicationListItem => ({
+  appId, name, iconUrl,
 });
 const a = item('app-fixture-one', '狐邮 Who You');
 const b = item('app-fixture-two', 'Another Mail Service');
@@ -48,6 +50,7 @@ beforeEach(() => {
   Object.defineProperty(AppState, 'currentState', { configurable: true, writable: true, value: 'active' });
   useCloudAccountStore.setState({ status: 'signed_out', account: null, expiresAt: null });
   list = jest.spyOn(accountMcpServiceDirectory, 'listAuthorizedApplications').mockResolvedValue([]);
+  jest.mocked(loadPluginBrandIcon).mockReset().mockResolvedValue(null);
 });
 afterEach(() => {
   act(() => tree?.unmount());
@@ -84,6 +87,33 @@ it('projects both instances and removes a revoked application on focus refresh',
   expect(strings()).not.toContain(a.name);
   expect(strings()).toContain(b.name);
   expect(list).toHaveBeenCalledTimes(2);
+});
+
+
+it('shows a verified remote brand icon and falls back to the initial when loading fails', async () => {
+  signedIn();
+  const branded = item('app-branded', 'Branded App', 'https://app.example/icon.png');
+  jest.mocked(loadPluginBrandIcon).mockResolvedValueOnce('data:image/png;base64,iVBORw0KGgo=');
+  list.mockResolvedValueOnce([branded]);
+  await render();
+  expect(loadPluginBrandIcon).toHaveBeenCalledWith(branded.iconUrl);
+  const image = tree.root.findAllByType(Image)[0];
+  expect(image).toBeDefined();
+  expect(strings()).not.toContain('B');
+  act(() => image.props.onError());
+  expect(strings()).toContain('B');
+
+  await focus(false);
+  jest.mocked(loadPluginBrandIcon).mockResolvedValueOnce(null);
+  list.mockResolvedValueOnce([branded]);
+  await focus(true);
+  expect(strings()).toContain('B');
+
+  await focus(false);
+  jest.mocked(loadPluginBrandIcon).mockRejectedValueOnce(new Error('native bridge unavailable'));
+  list.mockResolvedValueOnce([branded]);
+  await focus(true);
+  expect(strings()).toContain('B');
 });
 
 it('distinguishes failure from empty and retries without hiding the local plugin', async () => {

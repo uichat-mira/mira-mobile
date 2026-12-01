@@ -109,7 +109,7 @@ export class LocalAgentRunController {
       const loop = new PiCoreAgentLoop(gateway);
       const stream = await loop.run(
         input.initialMessages,
-        (messages, tools) => input.executor.streamMessages(messages, tools),
+        (messages, tools, signal) => input.executor.streamMessages(messages, tools, signal),
         {
           strength: strength.id,
           maxToolRounds: strength.maxToolRounds,

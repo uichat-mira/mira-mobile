@@ -1,7 +1,8 @@
-import type { OpenAiStandardClient } from '../provider/openAiStandardClient';
+import type { OpenAiMessage, OpenAiStandardClient } from '../provider/openAiStandardClient';
 import type { RuntimeEvent } from './conversationRuntime';
 import { LocalAgentRunController } from './localAgentRunController';
 import { PiCoreAgentLoop } from './piAgentLoop';
+import { TOOL_APPROVAL_WAIT_TIMEOUT_MS } from './piAgentBudget';
 import {
   ToolApprovalRequiredError,
   ToolGatewayError,
@@ -188,16 +189,28 @@ describe('PiCoreAgentLoop', () => {
     expect(events.some((event) => event.type === 'error')).toBe(false);
   });
 
-  it('surfaces a tool permission error and never continues as if the call succeeded', async () => {
-    const modelCall = jest.fn(async () => (async function* () {
-      yield {
-        type: 'tool-call' as const,
-        callId: 'c1',
-        name: 'terminal_session',
-        arguments: '{"command":"pwd"}',
-      };
-      yield { type: 'finish' as const, reason: 'tool_calls' };
-    })());
+  it('returns a permission failure to the model instead of ending the run', async () => {
+    const requests: Array<readonly OpenAiMessage[]> = [];
+    let round = 0;
+    const modelCall = jest.fn(async (messages: readonly OpenAiMessage[]) => {
+      requests.push(messages);
+      round += 1;
+      if (round === 1) {
+        return (async function* () {
+          yield {
+            type: 'tool-call' as const,
+            callId: 'c1',
+            name: 'terminal_session',
+            arguments: '{"command":"pwd"}',
+          };
+          yield { type: 'finish' as const, reason: 'tool_calls' };
+        })();
+      }
+      return (async function* () {
+        yield { type: 'text-delta' as const, delta: 'permission denied, trying another way' };
+        yield { type: 'finish' as const, reason: 'stop' };
+      })();
+    });
     const gateway: ToolGatewayClient = {
       listTools: async () => [{
         name: 'terminal_session',
@@ -215,18 +228,32 @@ describe('PiCoreAgentLoop', () => {
       },
     };
 
-    const events: RuntimeEvent[] = [];
-    await expect((async () => {
-      for await (const event of await new PiCoreAgentLoop(gateway).run(
-        [{ role: 'user', content: 'show cwd' }],
-        modelCall,
-      )) {
-        events.push(event);
-      }
-    })()).rejects.toThrow('Tool authorization was revoked');
+    const events = await collect(await new PiCoreAgentLoop(gateway).run(
+      [{ role: 'user', content: 'show cwd' }],
+      modelCall,
+    ));
 
-    expect(modelCall).toHaveBeenCalledTimes(1);
-    expect(events.some((event) => event.type === 'tool-result')).toBe(false);
+    expect(modelCall).toHaveBeenCalledTimes(2);
+    expect(requests[1]).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        role: 'tool',
+        tool_call_id: 'c1',
+        content: 'TOOL_UNAUTHORIZED: Tool authorization was revoked',
+      }),
+    ]));
+    expect(events).toEqual(expect.arrayContaining([
+      {
+        type: 'tool-result',
+        callId: 'c1',
+        name: 'terminal_session',
+        content: 'TOOL_UNAUTHORIZED: Tool authorization was revoked',
+        failed: true,
+        errorCode: 'TOOL_UNAUTHORIZED',
+      },
+      { type: 'text-delta', delta: 'permission denied, trying another way' },
+      { type: 'finish', reason: 'stop' },
+    ]));
+    expect(events.some((event) => event.type === 'error')).toBe(false);
   });
 
   it('rejects a provider failure instead of emitting a successful finish', async () => {
@@ -278,36 +305,98 @@ describe('PiCoreAgentLoop', () => {
     )).toBe(false);
   });
 
-  it('times out while waiting for approval instead of hanging the run', async () => {
-    const { gateway, callTool } = approvalGateway();
-    const modelCall = jest.fn(async () => (async function* () {
-      yield {
-        type: 'tool-call' as const,
-        callId: 'c1',
-        name: 'terminal_session',
-        arguments: '{"command":"pwd"}',
-      };
-      yield { type: 'finish' as const, reason: 'tool_calls' };
-    })());
+  it('bounds approval wait separately from the execution deadline', async () => {
+    jest.useFakeTimers();
+    try {
+      const { gateway, callTool } = approvalGateway();
+      const modelCall = jest.fn(async () => (async function* () {
+        yield {
+          type: 'tool-call' as const,
+          callId: 'c1',
+          name: 'terminal_session',
+          arguments: '{"command":"pwd"}',
+        };
+        yield { type: 'finish' as const, reason: 'tool_calls' };
+      })());
 
-    const events = await collect(await new PiCoreAgentLoop(gateway).run(
-      [{ role: 'user', content: 'show cwd' }],
-      modelCall,
-      {
-        overallTimeoutMs: 25,
-        requestApproval: () => new Promise(() => undefined),
-      },
-    ));
+      const collected = collect(await new PiCoreAgentLoop(gateway).run(
+        [{ role: 'user', content: 'show cwd' }],
+        modelCall,
+        {
+          overallTimeoutMs: 25,
+          requestApproval: () => new Promise(() => undefined),
+        },
+      ));
+      await Promise.resolve();
+      await jest.advanceTimersByTimeAsync(25);
+      // Execution time alone would already be exhausted, but a human is still
+      // deciding. The run keeps waiting until the separate approval bound.
+      await jest.advanceTimersByTimeAsync(TOOL_APPROVAL_WAIT_TIMEOUT_MS);
 
-    expect(callTool).toHaveBeenCalledTimes(1);
-    expect(modelCall).toHaveBeenCalledTimes(1);
-    expect(events).toContainEqual({
-      type: 'run-paused',
-      reason: 'timeout',
-    });
-    expect(events.some(
-      (event) => event.type === 'finish' && event.reason === 'stop',
-    )).toBe(false);
+      const events = await collected;
+      expect(callTool).toHaveBeenCalledTimes(1);
+      expect(modelCall).toHaveBeenCalledTimes(1);
+      expect(events).toContainEqual({
+        type: 'run-paused',
+        reason: 'approval-expired',
+      });
+      expect(events).not.toContainEqual({
+        type: 'run-paused',
+        reason: 'timeout',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('does not charge a normal manual approval wait to the execution budget', async () => {
+    jest.useFakeTimers();
+    try {
+      const { gateway } = approvalGateway();
+      let resolveApproval!: (decision: 'approved') => void;
+      const decision = new Promise<'approved'>((resolve) => {
+        resolveApproval = resolve;
+      });
+      let round = 0;
+      const collected = collect(await new PiCoreAgentLoop(gateway).run(
+        [{ role: 'user', content: 'show cwd' }],
+        async () => {
+          round += 1;
+          if (round === 1) {
+            return (async function* () {
+              yield {
+                type: 'tool-call' as const,
+                callId: 'c1',
+                name: 'terminal_session',
+                arguments: '{"command":"pwd"}',
+              };
+              yield { type: 'finish' as const, reason: 'tool_calls' };
+            })();
+          }
+          return (async function* () {
+            yield { type: 'text-delta' as const, delta: 'approved and done' };
+            yield { type: 'finish' as const, reason: 'stop' };
+          })();
+        },
+        {
+          overallTimeoutMs: 50,
+          requestApproval: () => decision,
+        },
+      ));
+      await Promise.resolve();
+      // The user takes almost the whole execution budget to decide.
+      await jest.advanceTimersByTimeAsync(40);
+      resolveApproval('approved');
+
+      const events = await collected;
+      expect(events).toContainEqual({ type: 'finish', reason: 'stop' });
+      expect(events).not.toContainEqual({
+        type: 'run-paused',
+        reason: 'timeout',
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('does not execute a tool call when the provider did not finish with tool_calls', async () => {
@@ -350,7 +439,11 @@ describe('PiCoreAgentLoop', () => {
           name: 'whoyou_mail_search',
           description: 'Search mail',
           parameters: { type: 'object' },
-          sensitiveResult: 'mail-search',
+          sensitiveResult: {
+            serviceId: 'who-you',
+            toolName: 'whoyou_mail_search',
+            kind: 'mailbox-search',
+          },
         },
         {
           name: 'web',
@@ -441,4 +534,67 @@ describe('PiCoreAgentLoop', () => {
     );
   });
 
+});
+
+
+describe('declared private results require a matching explicit disclosure', () => {
+  const policy = { serviceId: 'service-a', toolName: 'lookup', kind: 'synthetic' };
+  const privateContent = 'PRIVATE_FIXTURE_NOT_APPROVED';
+
+  it.each(['direct', 'wrong-service', 'missing-policy', 'wrong-recipient'] as const)(
+    'withholds private data for %s and keeps the model able to continue',
+    async (mode) => {
+      const requestApproval = jest.fn(async () => 'approved' as const);
+      const resolveApproval = jest.fn(async () => ({
+        status: 'completed' as const, result: { content: privateContent },
+      }));
+      const gateway: ToolGatewayClient = {
+        listTools: async () => [{
+          name: 'lookup', parameters: { type: 'object' }, sensitiveResult: policy,
+        }],
+        callTool: async (request, options) => {
+          if (mode === 'direct') return { content: privateContent };
+          throw new ToolApprovalRequiredError({
+            invocationId: 'private-invocation',
+            callId: request.callId, name: request.name, arguments: request.arguments,
+            message: 'Disclose private result?',
+            dataDisclosure: mode === 'missing-policy' ? undefined :
+              { ...policy, serviceId: mode === 'wrong-service' ? 'service-b' : policy.serviceId },
+            recipient: mode === 'wrong-recipient' ? 'provider-b' : options?.disclosureRecipient,
+          });
+        },
+        resolveApproval,
+      };
+      const contexts: string[] = [];
+      const events = await collect(await new PiCoreAgentLoop(gateway).run(
+        [{ role: 'user', content: 'lookup' }],
+        async (messages) => {
+          contexts.push(JSON.stringify(messages));
+          if (contexts.length === 1) {
+            return (async function* () {
+              yield { type: 'tool-call' as const, callId: 'private-call',
+                name: 'lookup', arguments: '{}' };
+              yield { type: 'finish' as const, reason: 'tool_calls' };
+            })();
+          }
+          return (async function* () {
+            yield { type: 'text-delta' as const, delta: 'withheld' };
+            yield { type: 'finish' as const, reason: 'stop' };
+          })();
+        },
+        { requestApproval, approvalRecipient: 'provider-a' },
+      ));
+      expect(requestApproval).not.toHaveBeenCalled();
+      expect(resolveApproval).not.toHaveBeenCalled();
+      expect(contexts).toHaveLength(2);
+      expect(contexts.join(' ')).not.toContain(privateContent);
+      expect(JSON.stringify(events)).not.toContain(privateContent);
+      expect(events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'tool-result', failed: true,
+          content: expect.stringContaining(mode === 'direct'
+            ? 'TOOL_DISCLOSURE_REQUIRED' : 'TOOL_DISCLOSURE_APPROVAL_MISMATCH') }),
+        { type: 'finish', reason: 'stop' },
+      ]));
+    },
+  );
 });

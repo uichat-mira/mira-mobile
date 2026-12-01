@@ -490,13 +490,13 @@ export class RemoteMiraHostClient {
     );
   }
 
-  async listRemoteTools(): Promise<RemoteToolManifest[]> {
+  async listRemoteTools(signal?: AbortSignal): Promise<RemoteToolManifest[]> {
     return this.withCredentialScope('tools:read', async credential => {
-      const manifest = await this.getManifestWithCredential(credential);
+      const manifest = await this.getManifestWithCredential(credential, signal);
       this.assertRemoteToolRoute(manifest, REMOTE_TOOL_ROUTES.list);
       return this.requestCredentialJson(credential, {
         path: '/remote/v1/tools',
-        credential: credential.credential,
+        credential: credential.credential, signal,
         parse: value => parseArray(value, parseRemoteToolManifest, 'remoteTools'),
       });
     });

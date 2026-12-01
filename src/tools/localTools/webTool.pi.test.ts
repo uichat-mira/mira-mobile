@@ -141,7 +141,7 @@ describe('web(url) through real Pi Core and Local Tool Gateway', () => {
     ));
     expect(round).toBe(3);
     expect(transport.fetch).toHaveBeenCalledTimes(2);
-    expect(events).toContainEqual({ type: 'tool-result', callId: 'attempt-0', name: 'web', content: 'WEB_TIMEOUT: first page timed out', failed: true });
+    expect(events).toContainEqual(expect.objectContaining({ type: 'tool-result', callId: 'attempt-0', name: 'web', content: 'WEB_TIMEOUT: first page timed out', failed: true, errorCode: 'WEB_TIMEOUT' }));
     expect(events).toContainEqual(expect.objectContaining({ type: 'tool-result', callId: 'attempt-1', name: 'web', content: expect.stringContaining('UNTRUSTED_WEB_CONTENT') }));
     expect(events).toContainEqual({ type: 'text-delta', delta: '第二个来源已读取' });
     expect(events.at(-1)).toMatchObject({ type: 'finish', reason: 'stop' });
