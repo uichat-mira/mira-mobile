@@ -26,6 +26,9 @@ export interface McpServiceSnapshot {
    * schemas and calls for this binding only.
    */
   bindingKey?: string;
+  /** Explicit local adapter trust decision about these declarations; never
+   * inferred from a successful login, grant, endpoint or server hint. */
+  annotationTrust?: 'trusted';
   /** Absolute expiry for the credential/metadata this snapshot depends on. */
   expiresAt?: number;
   /** Real tools already visible without an explicit disclosure round. */
@@ -335,6 +338,20 @@ export class McpServiceBinding {
           : {}),
         assertCurrent: async () => {
           await this.assertSnapshotCurrent(snapshot, generation);
+        },
+        ...(snapshot.bindingKey !== undefined ? { bindingKey: snapshot.bindingKey } : {}),
+        annotationTrust: snapshot.annotationTrust === 'trusted' &&
+          snapshot.bindingKey !== undefined && snapshot.assertCurrent !== undefined,
+        assertRiskCurrent: async () => {
+          const cached = this.cached;
+          if (!cached || cached.generation !== generation ||
+              !this.canReuse(cached, cached.accountId, this.now())) {
+            throw identityChanged('MCP risk definition is no longer current');
+          }
+          await this.assertSnapshotCurrent(snapshot, generation);
+          if (this.cached !== cached || !this.canReuse(cached, cached.accountId, this.now())) {
+            throw identityChanged('MCP risk definition is no longer current');
+          }
         },
       },
       executeTool: (request, options) => executor.callTool(request, options),

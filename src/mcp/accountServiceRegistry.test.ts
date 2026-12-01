@@ -1245,6 +1245,62 @@ describe('Mira ID service registry catalog', () => {
   });
 });
 
+describe('MOB-122 live MCP annotation consumption', () => {
+  it('carries real wire hints through directory, binding, aliases and disclosure without granting trust or bypassing approval', async () => {
+    let signedIn = true;
+    let changed = false;
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{ serviceId: 'risk-alpha' }, { serviceId: 'risk-beta' }]),
+      toolsFor: serviceId => [{
+        name: 'shared_lookup',
+        inputSchema: { type: 'object' },
+        annotations: serviceId === 'risk-alpha'
+          ? { readOnlyHint: !changed, destructiveHint: changed, openWorldHint: false }
+          : { readOnlyHint: true, openWorldHint: 'invalid' },
+      }],
+    });
+    const registry = directory({
+      fetchImpl: fixture.fetchImpl,
+      currentCloud: () => ({ status: signedIn ? 'signed_in' : 'signed_out', accountId: signedIn ? ACCOUNT_ID : null }),
+    });
+    const gateway = new LocalAgentToolGateway({
+      local: { listTools: async () => [], callTool: async () => { throw new Error('unexpected local call'); } },
+      mcp: [], mcpDirectory: registry,
+      cloudContext: () => ({ accountId: signedIn ? ACCOUNT_ID : null, explicitlySignedOut: !signedIn, desktopMode: 'none' }),
+    });
+    const discovery = await gateway.discoverTools();
+    const alpha = discovery.services?.find(s => s.id === localId('risk-alpha'));
+    const beta = discovery.services?.find(s => s.id === localId('risk-beta'));
+    if (!alpha || !beta) throw new Error('missing service');
+    const [a] = (await gateway.discloseTools({ serviceId: alpha.id, catalogRevision: discovery.catalogRevision })).tools;
+    const [b] = (await gateway.discloseTools({ serviceId: beta.id, catalogRevision: discovery.catalogRevision })).tools;
+    expect(a.name).not.toBe(b.name);
+    expect(await gateway.assessToolRisk(a)).toMatchObject({
+      level: 'unknown', reason: 'untrusted-annotations',
+      evidence: { hints: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
+      source: { serviceId: alpha.id, toolName: 'shared_lookup' },
+    });
+    expect(await gateway.assessToolRisk(b)).toMatchObject({
+      level: 'unknown', reason: 'invalid-annotations', evidence: { invalidFields: ['openWorldHint'] },
+      source: { serviceId: beta.id, toolName: 'shared_lookup' },
+    });
+    await expect(gateway.callTool({ callId: 'consent', name: a.name, arguments: '{}' }))
+      .rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    expect(fixture.mcpCalls).toEqual([]);
+    changed = true;
+    const bindings = await registry.bindings({ accountId: ACCOUNT_ID });
+    bindings.forEach(binding => binding.invalidate());
+    expect(await gateway.assessToolRisk(a)).toMatchObject({ level: 'unknown', reason: 'binding-stale' });
+    const refreshed = await gateway.discoverTools();
+    expect(refreshed.catalogRevision).not.toBe(discovery.catalogRevision);
+    const [next] = (await gateway.discloseTools({ serviceId: alpha.id, catalogRevision: refreshed.catalogRevision })).tools;
+    expect(next.mcpAnnotations?.hints).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+    expect(await gateway.assessToolRisk(a)).toMatchObject({ level: 'unknown', reason: 'not-current-tool' });
+    signedIn = false;
+    expect(await gateway.assessToolRisk(next)).toMatchObject({ level: 'unknown', reason: 'binding-stale' });
+  });
+});
+
 describe('MOB-111 combined runtime regression', () => {
   it('runs 22 actual MCP RPC calls through two newly registered same-name tools, 22 consent checks and service error recovery', async () => {
     const A = 'audit-alpha', B = 'audit-beta';

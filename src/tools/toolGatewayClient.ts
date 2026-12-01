@@ -1,3 +1,5 @@
+import type { McpAnnotationEvidence, McpToolRiskAssessment } from '../mcp/mcpToolRisk';
+
 /**
  * Trusted declaration that a tool result contains data owned by a real service
  * instance. It binds the existing per-call disclosure approval and history
@@ -18,6 +20,8 @@ export interface ToolManifest {
   name: string;
   description?: string;
   parameters: Record<string, unknown>;
+  /** Standard wire hints, never a grant, approval or cached risk decision. */
+  readonly mcpAnnotations?: McpAnnotationEvidence;
   destructive?: boolean;
   requiresApproval?: boolean;
   /**
@@ -208,6 +212,8 @@ export class RecoverableToolCallError extends ToolGatewayError {}
  */
 export interface ToolGatewayClient {
   listTools(signal?: AbortSignal): Promise<readonly ToolManifest[]>;
+  /** Reassess an exact live MCP manifest via its owning binding, not by name alone. */
+  assessToolRisk?(manifest: ToolManifest): Promise<McpToolRiskAssessment>;
   /**
    * Discovery with partial-availability information. Gateways that can degrade
    * (for example local tools staying usable while the Host is unreachable)

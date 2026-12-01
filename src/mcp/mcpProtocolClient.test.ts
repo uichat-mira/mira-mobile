@@ -134,6 +134,26 @@ const bodyOf = (init: RequestInit): RpcBody =>
   JSON.parse(String(init.body)) as RpcBody;
 
 describe('generic MCP 2026-07-28 protocol client', () => {
+  it('preserves standard annotations and isolates malformed risk metadata without hiding tools', async () => {
+    const fetchImpl = jest.fn(async (_url: string, init?: RequestInit) => {
+      const body = bodyOf(init!);
+      return rpc(body.id, { tools: [
+        { ...tools[0], annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, title: 'display' } },
+        { ...tools[1], annotations: { readOnlyHint: true, openWorldHint: 'false' } },
+        tools[2],
+      ] });
+    });
+    const listed = await client(fetchImpl as unknown as typeof fetch).listTools();
+    expect(listed).toHaveLength(3);
+    expect(listed[0].mcpAnnotations).toEqual({
+      hints: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }, invalidFields: [],
+    });
+    expect(listed[1].mcpAnnotations).toEqual({
+      hints: { readOnlyHint: true }, invalidFields: ['openWorldHint'],
+    });
+    expect(listed[2].mcpAnnotations).toBeUndefined();
+  });
+
   it('discovers, paginates and calls tools with stateless request metadata', async () => {
     const fetchMock = fixtureFetch();
     const api = client(fetchMock as unknown as typeof fetch);

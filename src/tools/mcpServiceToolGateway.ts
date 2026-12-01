@@ -15,6 +15,9 @@ import {
   type ToolServiceDescriptor,
 } from './toolGatewayClient';
 import { resolveToolDisclosureTarget } from './toolDisclosure';
+import {
+  assessMcpAnnotations, unknownMcpToolRisk, type McpToolRiskAssessment,
+} from '../mcp/mcpToolRisk';
 import { McpProtocolError } from '../mcp/mcpProtocolClient';
 import type { McpServiceDegradation } from '../mcp/mcpServiceCapabilities';
 
@@ -31,6 +34,10 @@ export interface McpServiceSnapshot {
   degradation?: McpServiceDegradation;
   /** Revalidates the account/credential/identity binding before any use. */
   assertCurrent?: () => void | Promise<void>;
+  /** Internal identity of the actual bound account/Host, not a wire field. */
+  bindingKey?: string;
+  annotationTrust?: boolean;
+  assertRiskCurrent?: () => Promise<void>;
 }
 
 export interface McpServiceToolGatewayOptions {
@@ -176,14 +183,14 @@ export class McpServiceToolGateway implements ToolGatewayClient {
     this.serviceDescriptor = aliasService(options.snapshot.service, this.aliases);
     const rename = (tool: ToolManifest): ToolManifest => {
       const alias = this.aliases.get(tool.name);
-      return alias ? { ...tool, name: alias } : tool;
+      return { ...tool, name: alias ?? tool.name };
     };
     this.byAlias = new Map(options.snapshot.tools.map((tool) => {
       const renamed = rename(tool);
       return [renamed.name, renamed];
     }));
     this.visibleAliases = (options.snapshot.visibleTools ?? options.snapshot.tools)
-      .map(rename);
+      .map(tool => this.byAlias.get(this.aliasFor(tool.name)) ?? rename(tool));
     this.callableCanonical = new Set(options.snapshot.service.toolNames);
   }
 
@@ -231,6 +238,31 @@ export class McpServiceToolGateway implements ToolGatewayClient {
 
   private async assertCurrent(): Promise<void> {
     await this.snapshot.assertCurrent?.();
+  }
+
+  async assessToolRisk(manifest: ToolManifest): Promise<McpToolRiskAssessment> {
+    const current = this.byAlias.get(manifest.name);
+    if (current !== manifest || !this.callableCanonical.has(this.canonicalFor(manifest.name))) {
+      return unknownMcpToolRisk(manifest.mcpAnnotations, 'not-current-tool');
+    }
+    if (!this.snapshot.assertRiskCurrent) {
+      return unknownMcpToolRisk(current.mcpAnnotations, 'untrusted-annotations');
+    }
+    try {
+      await this.snapshot.assertRiskCurrent();
+    } catch {
+      // Assessment failure must not create a grant or change normal call behavior.
+      return unknownMcpToolRisk(current.mcpAnnotations, 'binding-stale');
+    }
+    return {
+      ...assessMcpAnnotations(current.mcpAnnotations, this.snapshot.annotationTrust === true),
+      source: {
+        serviceId: this.serviceId,
+        toolName: this.canonicalFor(manifest.name),
+        catalogRevision: this.catalogRevision,
+        ...(this.snapshot.bindingKey !== undefined ? { bindingKey: this.snapshot.bindingKey } : {}),
+      },
+    };
   }
 
   async listTools(): Promise<readonly ToolManifest[]> {

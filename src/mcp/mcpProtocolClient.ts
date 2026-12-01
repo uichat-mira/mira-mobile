@@ -10,6 +10,8 @@
  * error mapping.
  */
 
+import { parseMcpAnnotations, type McpAnnotationEvidence } from './mcpToolRisk';
+
 /** The only MCP revision this client speaks. */
 export const MCP_PROTOCOL_VERSION = '2026-07-28';
 
@@ -68,6 +70,7 @@ export interface McpToolDescriptor {
   description?: string;
   /** The service's authoritative JSON Schema. Never reconstructed locally. */
   inputSchema: Record<string, unknown>;
+  mcpAnnotations?: McpAnnotationEvidence;
 }
 
 export interface McpResourceDescriptor {
@@ -467,8 +470,10 @@ const parseTool = (value: unknown): McpToolDescriptor => {
       'MCP_TOOL_SCHEMA_TOO_LARGE',
     );
   }
+  const annotations = parseMcpAnnotations(value.annotations);
   return {
     name: value.name,
+    ...(annotations !== undefined ? { mcpAnnotations: annotations } : {}),
     ...(value.description !== undefined
       ? { description: value.description.slice(0, MAX_DESCRIPTION_LENGTH) }
       : {}),

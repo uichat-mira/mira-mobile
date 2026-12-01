@@ -1,3 +1,4 @@
+import { parseMcpAnnotations } from './mcpToolRisk';
 import { McpServiceBinding } from './mcpServiceBinding';
 import type { ToolGatewayClient } from '../tools/toolGatewayClient';
 import type { McpServiceDiscovery } from './mcpServiceBinding';
@@ -43,6 +44,70 @@ const discovery = (
 };
 
 describe('McpServiceBinding', () => {
+  it('binds risk to the exact live definition and explicit trust; invalidation does not leave a low rating', async () => {
+    let now = 1000;
+    let authorized = true;
+    const firstTool = { ...snapshot().tools[0], mcpAnnotations: parseMcpAnnotations({ readOnlyHint: true }) };
+    const secondTool = { ...firstTool, mcpAnnotations: parseMcpAnnotations({ readOnlyHint: false, destructiveHint: true }) };
+    const adapter = discovery([
+      snapshot({ tools: [firstTool], annotationTrust: 'trusted', assertCurrent: () => {
+        if (!authorized) throw new Error('revoked');
+      } }),
+      snapshot({ tools: [secondTool], catalogRevision: 'rev-2', annotationTrust: 'trusted' }),
+      snapshot({ tools: [firstTool], catalogRevision: 'rev-3' }),
+    ]);
+    const binding = new McpServiceBinding({ discovery: adapter, now: () => now, maxAgeMs: 500 });
+    const first = await binding.discover({ accountId: 'account-a' });
+    if (first.status !== 'ready') throw new Error('discovery failed');
+    const [manifest] = await first.gateway.listTools();
+    expect(await first.gateway.assessToolRisk(manifest)).toMatchObject({
+      level: 'low', source: { serviceId: 'fixture-svc', toolName: 'fixture_read', catalogRevision: 'rev-1' },
+    });
+    expect(await first.gateway.assessToolRisk({ ...manifest })).toMatchObject({ level: 'unknown', reason: 'not-current-tool' });
+    authorized = false;
+    expect(await first.gateway.assessToolRisk(manifest)).toMatchObject({ level: 'unknown', reason: 'binding-stale' });
+    authorized = true;
+    now += 501;
+    expect(await first.gateway.assessToolRisk(manifest)).toMatchObject({ level: 'unknown', reason: 'binding-stale' });
+    const second = await binding.discover({ accountId: 'account-a' });
+    if (second.status !== 'ready') throw new Error('refresh failed');
+    const [updated] = await second.gateway.listTools();
+    expect(await second.gateway.assessToolRisk(updated)).toMatchObject({ level: 'high' });
+    expect(await second.gateway.assessToolRisk(manifest)).toMatchObject({ level: 'unknown' });
+    expect(await first.gateway.assessToolRisk(manifest)).toMatchObject({ level: 'unknown' });
+    binding.invalidate();
+    expect(await second.gateway.assessToolRisk(updated)).toMatchObject({ level: 'unknown', reason: 'binding-stale' });
+    const third = await binding.discover({ accountId: 'account-b' });
+    if (third.status !== 'ready') throw new Error('discovery failed');
+    const [untrusted] = await third.gateway.listTools();
+    expect(await third.gateway.assessToolRisk(untrusted)).toMatchObject({ level: 'unknown', reason: 'untrusted-annotations' });
+    expect(await third.gateway.assessToolRisk(manifest)).toMatchObject({ level: 'unknown', reason: 'not-current-tool' });
+  });
+
+  it('keeps alias ownership when the same canonical name belongs to different bindings', async () => {
+    const make = (id: string, readOnlyHint: boolean) => new McpServiceBinding({
+      discovery: discovery([snapshot({
+        service: { id, name: id, toolNames: ['fixture_read'] },
+        tools: [{ ...snapshot().tools[0], mcpAnnotations: parseMcpAnnotations({
+          readOnlyHint, destructiveHint: !readOnlyHint,
+        }) }],
+        annotationTrust: 'trusted',
+        bindingKey: id,
+        expiresAt: Number.POSITIVE_INFINITY,
+      })]),
+    });
+    const a = await make('service-a', true).discover({ accountId: 'account-a' });
+    const b = await make('service-b', false).discover({ accountId: 'account-a' });
+    if (a.status !== 'ready' || b.status !== 'ready') throw new Error('discovery failed');
+    const ga = a.gateway.withToolAliases(new Map([['fixture_read', 'alias_a']]));
+    const gb = b.gateway.withToolAliases(new Map([['fixture_read', 'alias_b']]));
+    const [ma] = await ga.listTools();
+    const [mb] = await gb.listTools();
+    expect(await ga.assessToolRisk(ma)).toMatchObject({ level: 'low', source: { serviceId: 'service-a', toolName: 'fixture_read' } });
+    expect(await gb.assessToolRisk(mb)).toMatchObject({ level: 'high', source: { serviceId: 'service-b', toolName: 'fixture_read' } });
+    expect(await ga.assessToolRisk(mb)).toMatchObject({ level: 'unknown', reason: 'not-current-tool' });
+  });
+
   it('reuses valid metadata within the bounded window and refreshes after it', async () => {
     let now = 1_000;
     const adapter = discovery();
