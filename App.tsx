@@ -1,7 +1,9 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StatusBar } from 'react-native';
 import {
   NavigationContainer,
+  useNavigationContainerRef,
+  type NavigationContainerRefWithCurrent,
   type LinkingOptions,
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
@@ -40,7 +42,6 @@ import { ShiyanOrganizeRulesScreen } from './src/shiyan/ShiyanOrganizeRulesScree
 import { ShiyanTaskDetailWithDeliveryScreen } from './src/shiyan/ShiyanTaskDetailWithDeliveryScreen';
 import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 import { TailscaleConnectivityLifecycle } from './src/connectivity/TailscaleConnectivityLifecycle';
-import { useDesktopConnectionBootstrap } from './src/connectivity/useDesktopConnectionBootstrap';
 import { useAppBootstrap } from './src/bootstrap/useAppBootstrap';
 import { useAppLifecycle } from './src/bootstrap/useAppLifecycle';
 import { useCloudAccountBootstrap } from './src/cloud/useCloudAccountBootstrap';
@@ -69,45 +70,48 @@ function StatusBarThemed() {
   return null;
 }
 
-/**
- * AppInner only composes the navigator around the inputs owned by the bootstrap
- * and lifecycle owners. `bootstrap` is committed as one object so "checked" and
- * "restore target" cannot be batched apart: nothing clears the target once it is
- * committed, so a valid last session cannot silently fall back to the list.
- */
-function AppInner() {
-  const bootstrap = useAppBootstrap();
-  const bootstrapChecked = bootstrap !== null;
-  const restoreTarget = bootstrap?.restoreTarget ?? null;
-  const startupRestoreHandled = useRef(false);
-
+/** Background owners mount after the navigator has had a rendering frame. */
+function StartupServices() {
   useAppLifecycle();
   useCloudAccountBootstrap();
-  useDesktopConnectionBootstrap();
+  return <TailscaleConnectivityLifecycle />;
+}
 
-  // SessionList is always the root, even without paired Desktop credentials.
-  // A last-opened Chat is pushed above it so Back reaches sessions/Settings.
-  if (!bootstrapChecked) return null;
+function AppInner({
+  navigationRef,
+  navigationReady,
+  postFrameReady,
+  restoreInterrupted,
+  startupTouched,
+}: {
+  navigationRef: NavigationContainerRefWithCurrent<RootStackParamList>;
+  navigationReady: boolean;
+  postFrameReady: boolean;
+  restoreInterrupted: React.RefObject<boolean>;
+  startupTouched: React.RefObject<boolean>;
+}) {
+  const restoreTarget = useAppBootstrap(postFrameReady);
+  const startupRestoreHandled = useRef(false);
+
+  useEffect(() => {
+    if (!navigationReady || !restoreTarget || startupRestoreHandled.current) return;
+    startupRestoreHandled.current = true;
+    // Navigation/deep links supersede both restore paths. Ordinary list
+    // interaction only supersedes a potentially long-running remote restore.
+    if (restoreInterrupted.current || navigationRef.getCurrentRoute()?.name !== 'SessionList') return;
+    if (restoreTarget.source !== 'local-provider' && startupTouched.current) return;
+    navigationRef.navigate('Chat', restoreTarget);
+  }, [navigationReady, restoreTarget, navigationRef, restoreInterrupted, startupTouched]);
 
   return (
     <>
-      <TailscaleConnectivityLifecycle />
+      {postFrameReady && <StartupServices />}
       <Stack.Navigator
         initialRouteName="SessionList"
         screenOptions={{ headerShown: false }}
       >
         <Stack.Screen name="Bootstrap" component={BootstrapScreen} />
-        <Stack.Screen
-          name="SessionList"
-          component={SessionListScreen}
-          listeners={({ navigation }) => ({
-            focus: () => {
-              if (!restoreTarget || startupRestoreHandled.current) return;
-              startupRestoreHandled.current = true;
-              navigation.navigate('Chat', restoreTarget);
-            },
-          })}
-        />
+        <Stack.Screen name="SessionList" component={SessionListScreen} />
         <Stack.Screen name="Chat" component={AgentChatScreen} />
         <Stack.Screen name="WorkspaceList" component={WorkspaceListScreen} />
         <Stack.Screen name="WorkspaceDetail" component={WorkspaceDetailScreen} />
@@ -144,14 +148,52 @@ function AppInner() {
 }
 
 function App() {
+  const navigationRef = useNavigationContainerRef<RootStackParamList>();
+  const [navigationReady, setNavigationReady] = useState(false);
+  const [postFrameReady, setPostFrameReady] = useState(false);
+  const restoreInterrupted = useRef(false);
+  const startupTouched = useRef(false);
+
+  useEffect(() => {
+    if (!navigationReady) return;
+    let secondFrame: number | undefined;
+    const firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => setPostFrameReady(true));
+    });
+    return () => {
+      cancelAnimationFrame(firstFrame);
+      if (secondFrame !== undefined) cancelAnimationFrame(secondFrame);
+    };
+  }, [navigationReady]);
+
   return (
     <ThemeProvider>
-      <SafeAreaProvider>
+      <SafeAreaProvider onTouchStart={() => { startupTouched.current = true; }}>
         <ShareCardCaptureRoot />
         <AppUpdateOverlay />
-        <NavigationContainer linking={linking}>
+        <NavigationContainer
+          linking={linking}
+          ref={navigationRef}
+          onReady={() => {
+            if (navigationRef.getCurrentRoute()?.name !== 'SessionList') {
+              restoreInterrupted.current = true;
+            }
+            setNavigationReady(true);
+          }}
+          onStateChange={() => {
+            if (navigationRef.getCurrentRoute()?.name !== 'SessionList') {
+              restoreInterrupted.current = true;
+            }
+          }}
+        >
           <StatusBarThemed />
-          <AppInner />
+          <AppInner
+            navigationRef={navigationRef}
+            navigationReady={navigationReady}
+            postFrameReady={postFrameReady}
+            restoreInterrupted={restoreInterrupted}
+            startupTouched={startupTouched}
+          />
         </NavigationContainer>
       </SafeAreaProvider>
     </ThemeProvider>

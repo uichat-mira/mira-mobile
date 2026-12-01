@@ -111,13 +111,29 @@ export const fetchLatestRelease = async (
   channel: ReleaseChannel,
   fetchImpl: ReleaseFetcher,
 ): Promise<AppRelease> => {
-  const response = await fetchImpl(manifestUrlForChannel(channel), {
-    headers: { Accept: 'application/json' },
-  });
-  if (!response.ok) {
-    throw new Error(`R2 更新清单请求失败（HTTP ${response.status}）`);
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('R2 更新清单请求超时，请稍后重试'));
+        controller.abort();
+      }, 10_000);
+    });
+    const request = async () => {
+      const response = await fetchImpl(manifestUrlForChannel(channel), {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        throw new Error(`R2 更新清单请求失败（HTTP ${response.status}）`);
+      }
+      return parseR2Manifest(channel, await response.json());
+    };
+    return await Promise.race([request(), deadline]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
-  return parseR2Manifest(channel, await response.json());
 };
 
 /**

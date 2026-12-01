@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -48,7 +49,8 @@ const errorMessage = (error: unknown) =>
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const systemColorScheme = useColorScheme();
-  const [hydrated, setHydrated] = useState(false);
+  const modeEdited = useRef(false);
+  const accentEdited = useRef(false);
   const [mode, setModeState] = useState<ThemeMode>(DEFAULT_DEVICE_THEME_SETTINGS.mode);
   const [accentColor, setAccentColorState] = useState<AccentColor>(
     DEFAULT_DEVICE_THEME_SETTINGS.accentColor,
@@ -61,14 +63,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     void loadDeviceThemeSettings()
       .then((settings) => {
         if (cancelled) return;
-        setModeState(settings.mode);
-        setAccentColorState(settings.accentColor);
+        if (!modeEdited.current) setModeState(settings.mode);
+        if (!accentEdited.current) setAccentColorState(settings.accentColor);
       })
       .catch((error) => {
-        if (!cancelled) setPersistenceError(errorMessage(error));
-      })
-      .finally(() => {
-        if (!cancelled) setHydrated(true);
+        if (!cancelled && !modeEdited.current && !accentEdited.current) {
+          setPersistenceError(errorMessage(error));
+        }
       });
 
     return () => {
@@ -83,6 +84,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [accentColor, theme]);
 
   const setMode = useCallback((next: ThemeMode) => {
+    modeEdited.current = true;
     setModeState(next);
     setPersistenceError(null);
     void saveThemeMode(next).catch((error) => {
@@ -91,6 +93,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setAccentColor = useCallback((next: AccentColor) => {
+    accentEdited.current = true;
     setAccentColorState(next);
     setPersistenceError(null);
     void saveAccentColor(next).catch((error) => {
@@ -99,6 +102,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const toggleTheme = useCallback(() => {
+    modeEdited.current = true;
     setModeState((prev) => {
       const resolved = resolveEffectiveTheme(prev, systemColorScheme);
       const next: ThemeMode = resolved === 'light' ? 'dark' : 'light';
@@ -109,8 +113,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       return next;
     });
   }, [systemColorScheme]);
-
-  if (!hydrated) return null;
 
   const value: ThemeContextValue = {
     mode,
