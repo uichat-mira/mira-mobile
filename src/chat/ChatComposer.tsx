@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BackHandler,
-  Keyboard,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -60,9 +59,10 @@ export function ChatComposer(props: Props) {
   const { colors } = useTheme();
   const [focused, setFocused] = useState(false);
   const [popup, setPopup] = useState<Popup | null>(null);
-  // A native IME may dismiss itself while a toolbar menu is open. Keep the
-  // strength anchor visible until the menu is explicitly dismissed.
-  const expanded = focused || popup === 'strength';
+  // The composer layout follows input focus or an open toolbar menu, never
+  // keyboard visibility. An IME can hide while the editor still owns focus;
+  // collapsing here would move the menu anchor and drop the draft row.
+  const expanded = focused || popup !== null;
   const [composerHeight, setComposerHeight] = useState(60);
   const [availableHeight, setAvailableHeight] = useState(400);
   const [preview, setPreview] = useState<number | null>(null);
@@ -79,14 +79,6 @@ export function ChatComposer(props: Props) {
     setPopup(null);
     setPreview(null);
   };
-  useEffect(() => {
-    const listener = Keyboard.addListener('keyboardDidHide', () => {
-      input.current?.blur();
-      // Keyboard visibility is not a popup dismissal action.
-      setFocused(false);
-    });
-    return () => listener.remove();
-  }, []);
   useEffect(() => {
     if (!popup) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
