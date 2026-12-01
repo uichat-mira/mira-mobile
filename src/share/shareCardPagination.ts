@@ -10,6 +10,7 @@ import {
   SHARE_CARD_CONTINUATION_HINT_HEIGHT,
   SHARE_CARD_MESSAGE_GAP,
   SHARE_CARD_PAGE_CONTENT_HEIGHT,
+  SHARE_CARD_TABLE_CELL_PADDING,
   SHARE_CARD_USER_PADDING_Y,
   SHARE_CARD_USER_TEXT_WIDTH,
 } from './shareCardLayout';
@@ -84,8 +85,8 @@ const splitTableCells = (line: string): string[] =>
   line
     .trim()
     .replace(/^\|/u, '')
-    .replace(/\|$/u, '')
-    .split('|')
+    .replace(/(?<!\\)\|$/u, '')
+    .split(/(?<!\\)\|/u)
     .map((cell) => cell.trim());
 
 const isTableSeparator = (line: string): boolean => {
@@ -217,17 +218,34 @@ const estimateMarkdownLine = (line: string): number => {
   );
 };
 
-const estimateTableRow = (line: string, columns: number): number => {
+const tableCellColumns = (columns: number): number =>
+  columnsFor(
+    SHARE_CARD_CONTENT_WIDTH / columns - SHARE_CARD_TABLE_CELL_PADDING * 2 - 1,
+    SHARE_CARD_BODY_FONT_SIZE,
+  );
+
+const tableCellHeight = (cell: string, columns: number): number =>
+  maxLines(cell, tableCellColumns(columns)) * SHARE_CARD_BODY_LINE_HEIGHT +
+  SHARE_CARD_TABLE_CELL_PADDING * 2;
+
+const estimateTableRow = (line: string, columns: number): number =>
+  Math.max(...splitTableCells(line).map(cell => tableCellHeight(cell, columns)));
+
+/** Continue an oversized row in its original columns, never cut the pipe
+ * delimiters out of a table row. */
+const splitTableRow = (line: string, columns: number, maxHeight: number): string[] => {
+  if (estimateTableRow(line, columns) <= maxHeight) return [line];
   const cells = splitTableCells(line);
-  const charsPerCell = Math.max(
-    1,
-    Math.floor(bodyColumns / Math.max(1, columns)),
+  const chunks = cells.map(cell =>
+    splitLongLine(
+      cell, maxHeight, piece => tableCellHeight(piece, columns),
+      cell.match(/\\\||[\s\S]/gu) ?? [],
+    ),
   );
-  const rowLines = cells.reduce(
-    (max, cell) => Math.max(max, maxLines(cell, charsPerCell)),
-    1,
+  const count = Math.max(...chunks.map(parts => parts.length));
+  return Array.from({ length: count }, (_, index) =>
+    '| ' + chunks.map(parts => parts[index] ?? '').join(' | ') + ' |',
   );
-  return rowLines * SHARE_CARD_BODY_LINE_HEIGHT + 16;
 };
 
 const estimateTableUnit = (unit: Unit): number => {
@@ -267,8 +285,8 @@ const splitLongLine = (
   line: string,
   maxHeight: number,
   estimate: (line: string) => number,
+  characters = Array.from(line),
 ): string[] => {
-  const characters = Array.from(line);
   if (characters.length === 0) return [line];
 
   const pieces: string[] = [];
@@ -364,7 +382,9 @@ const splitOversizedUnit = (unit: Unit, maxHeight: number): LineChunk[] => {
       SHARE_CARD_BODY_LINE_HEIGHT + 16,
       maxHeight - headerHeight,
     );
-    const rows = unit.lines.slice(separator ? 2 : 1);
+    const rows = unit.lines.slice(separator ? 2 : 1).flatMap(
+      row => splitTableRow(row, columns, rowBudget),
+    );
     const chunks = packTextLines(rows, rowBudget, tableEstimate);
     if (chunks.length === 0) chunks.push({ lines: [], height: 0 });
     return chunks.map((chunk) => ({

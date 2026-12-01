@@ -32,6 +32,7 @@ import {
   SHARE_CARD_BODY_LINE_HEIGHT,
   SHARE_CARD_CODE_FONT_SIZE,
   SHARE_CARD_CODE_LINE_HEIGHT,
+  SHARE_CARD_TABLE_CELL_PADDING,
 } from '../share/shareCardLayout';
 
 const INLINE_MATH_PREFIX = 'mira-inline-math:';
@@ -542,7 +543,7 @@ class AssistantRenderer extends Renderer implements RendererInterface {
       ...rows.map((row) => row.length),
     );
     const renderRow = (
-      cells: ReactNode[],
+      cells: ReactNode[][],
       key: string,
       headerRow: boolean,
     ) => (
@@ -557,7 +558,7 @@ class AssistantRenderer extends Renderer implements RendererInterface {
               cellStyle,
             ]}
           >
-            {cells[index] ?? null}
+            <Text style={styles.exportTableText}>{cells[index] ?? null}</Text>
           </View>
         ))}
       </View>
@@ -565,8 +566,8 @@ class AssistantRenderer extends Renderer implements RendererInterface {
 
     return (
       <View key={this.getKey()} style={[styles.exportTable, { borderColor }, tableStyle]}>
-        {renderRow(header.flat(), 'header', true)}
-        {rows.map((row, index) => renderRow(row.flat(), `row-${index}`, false))}
+        {renderRow(header, 'header', true)}
+        {rows.map((row, index) => renderRow(row, `row-${index}`, false))}
       </View>
     );
   }
@@ -697,7 +698,7 @@ const createShareMarkdownStyles = (palette: MarkdownPalette): MarkedStyles => ({
     lineHeight: SHARE_CARD_BODY_LINE_HEIGHT,
   },
   table: { borderColor: palette.border.default, borderRadius: 8 },
-  tableCell: { borderColor: palette.border.default, padding: 8 },
+  tableCell: { borderColor: palette.border.default, padding: SHARE_CARD_TABLE_CELL_PADDING },
 });
 
 const styles = StyleSheet.create({
@@ -730,6 +731,7 @@ const styles = StyleSheet.create({
   },
   exportTable: { borderWidth: 1, borderRadius: radius.sm, marginVertical: spacing.sm, overflow: 'hidden' },
   exportTableRow: { flexDirection: 'row', alignItems: 'stretch' },
-  exportTableCell: { flex: 1, padding: 8, borderRightWidth: StyleSheet.hairlineWidth },
+  exportTableCell: { flex: 1, padding: SHARE_CARD_TABLE_CELL_PADDING, borderRightWidth: StyleSheet.hairlineWidth },
+  exportTableText: { fontSize: SHARE_CARD_BODY_FONT_SIZE, lineHeight: SHARE_CARD_BODY_LINE_HEIGHT },
   exportTableHeaderCell: { backgroundColor: colors.bg.soft, borderBottomWidth: StyleSheet.hairlineWidth },
 });

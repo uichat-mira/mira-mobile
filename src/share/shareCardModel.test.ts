@@ -207,6 +207,28 @@ describe('buildShareCardModel', () => {
     expect(rowLines[119]?.trim()).toBe('| 119 | 值 119 |');
   });
 
+  it('splits an oversized table cell without moving its content into other columns', () => {
+    const value = '长'.repeat(1500);
+    const content = ['| 名称 | 详情 | 状态 |', '| --- | --- | --- |',
+      '| 项目 | ' + value + ' | 完成 |'].join('\n');
+    const model = buildShareCardModel([message('a', 'assistant', content)]);
+    const pages = model?.pages ?? [];
+    expect(pages.length).toBeGreaterThan(1);
+    const rows = pages.flatMap(page =>
+      page.messages.flatMap(entry => entry.content.split('\n').slice(2)),
+    );
+    const cells = rows.map(row => {
+      expect(row.startsWith('|')).toBe(true);
+      expect(row.endsWith('|')).toBe(true);
+      const columns = row.slice(1, -1).split('|').map(cell => cell.trim());
+      expect(columns).toHaveLength(3);
+      return columns;
+    });
+    expect(cells.map(row => row[0]).join('')).toBe('项目');
+    expect(cells.map(row => row[1]).join('')).toBe(value);
+    expect(cells.map(row => row[2]).join('')).toBe('完成');
+  });
+
   it('preserves emoji and long unbroken lines across pages', () => {
     const content = `${'😀'.repeat(600)}结尾`;
     const model = buildShareCardModel(
