@@ -1,7 +1,6 @@
 import type { ChatMessage } from '../types';
 import {
   collectShareableMessages,
-  MAX_SHARE_CARD_MESSAGES,
   resolveShareMessageContent,
 } from './shareCardModel';
 
@@ -53,8 +52,3 @@ export const selectedShareMessageIds = (
   selected: ReadonlySet<string>,
 ): string[] =>
   rows.filter((row) => selected.has(row.id)).map((row) => row.id);
-
-export const selectedExceedsCardCap = (
-  rows: readonly ShareSelectionRow[],
-  selected: ReadonlySet<string>,
-): boolean => countSelected(rows, selected) > MAX_SHARE_CARD_MESSAGES;

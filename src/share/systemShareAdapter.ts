@@ -1,13 +1,12 @@
-import { NativeModules, Platform, Share } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 
-interface AndroidImageShareModule {
-  shareImage: (fileUri: string, title: string) => Promise<void>;
+interface NativeImageShareModule {
+  shareImages: (fileUris: string[], title: string) => Promise<void>;
 }
 
 export interface SystemShareDependencies {
   platform?: string;
-  iosShare?: (content: { url: string; title?: string }) => Promise<unknown>;
-  androidShare?: (fileUri: string, title: string) => Promise<void>;
+  nativeShare?: (fileUris: string[], title: string) => Promise<void>;
 }
 
 export const normalizeLocalFileUri = (uri: string): string => {
@@ -18,36 +17,35 @@ export const normalizeLocalFileUri = (uri: string): string => {
 };
 
 /**
- * Open the native platform share sheet for a PNG created by ShareCardCapture.
- * iOS core Share supports file URLs; Android delegates to the small native
- * bridge so the private tmpfile is exposed through FileProvider, never as a
- * raw file:// URI to another app.
+ * Open the native platform share sheet for PNG files created by
+ * ShareCardCapture. Both platforms use MiraImageShare so a multi-page export
+ * arrives as one ordered set of images instead of repeated share sheets:
+ * Android via ACTION_SEND_MULTIPLE and FileProvider, iOS via
+ * UIActivityViewController. Android never exposes a raw tmpfile path.
  */
-export async function sharePngFile(
-  uri: string,
+export async function sharePngFiles(
+  uris: readonly string[],
   title: string,
   dependencies: SystemShareDependencies = {},
 ): Promise<void> {
-  const fileUri = normalizeLocalFileUri(uri);
+  const fileUris = uris.map(normalizeLocalFileUri);
+  if (fileUris.length === 0) {
+    throw new Error('Share image URI list is empty');
+  }
+
   const platform = dependencies.platform ?? Platform.OS;
-
-  if (platform === 'ios') {
-    const iosShare = dependencies.iosShare ?? ((content) => Share.share(content));
-    await iosShare({ url: fileUri, title });
-    return;
+  if (platform !== 'ios' && platform !== 'android') {
+    throw new Error(`Conversation image sharing is unsupported on ${platform}`);
   }
 
-  if (platform === 'android') {
-    const nativeModule = NativeModules.MiraImageShare as
-      | AndroidImageShareModule
-      | undefined;
-    const androidShare = dependencies.androidShare ?? nativeModule?.shareImage?.bind(nativeModule);
-    if (!androidShare) {
-      throw new Error('Android image share bridge is unavailable');
-    }
-    await androidShare(fileUri, title);
-    return;
+  const nativeModule = NativeModules.MiraImageShare as
+    | NativeImageShareModule
+    | undefined;
+  const nativeShare =
+    dependencies.nativeShare ?? nativeModule?.shareImages?.bind(nativeModule);
+  if (!nativeShare) {
+    throw new Error(`Image share bridge is unavailable on ${platform}`);
   }
 
-  throw new Error(`Conversation image sharing is unsupported on ${platform}`);
+  await nativeShare(fileUris, title);
 }

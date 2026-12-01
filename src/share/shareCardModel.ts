@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../types';
+import { paginateShareCardMessages } from './shareCardPagination';
 
 export interface ShareCardMessage {
   id: string;
@@ -6,20 +7,30 @@ export interface ShareCardMessage {
   content: string;
 }
 
+export interface ShareCardPageMessage extends ShareCardMessage {
+  /** True when an earlier page already showed the start of this message. */
+  continuedFromPrevious: boolean;
+  /** True when a later page keeps showing this message. */
+  continuesNext: boolean;
+}
+
+export interface ShareCardPage {
+  /** 1-based page index. */
+  part: number;
+  pageCount: number;
+  messages: ShareCardPageMessage[];
+}
+
 export interface ShareCardModel {
   title: string;
   date: string;
+  /** Every selected message in conversation order, never truncated. */
   messages: ShareCardMessage[];
-  /** Total visible messages before capping. */
   totalCount: number;
-  /** True when the card only contains the first MAX_SHARE_CARD_MESSAGES messages. */
-  truncated: boolean;
+  /** Bounded rasterization units; pages concatenated preserve all content. */
+  pages: ShareCardPage[];
 }
 
-/** Cap the card height so the capture bitmap stays bounded on low-end devices. */
-export const MAX_SHARE_CARD_MESSAGES = 50;
-/** Cap a single message so one huge reply cannot blow up the card. */
-export const MAX_SHARE_CARD_MESSAGE_CHARS = 800;
 const MAX_TITLE_CHARS = 30;
 const FALLBACK_TITLE = '对话分享';
 
@@ -75,6 +86,11 @@ const formatDate = (now: Date): string => {
   return `${year}.${month}.${day}`;
 };
 
+/**
+ * The title is a heading excerpt, not message content: the full first question
+ * always appears unchanged in the message body. Only the derived heading itself
+ * is capped so it cannot dominate the card.
+ */
 const deriveTitle = (title: string | undefined, messages: ShareCardMessage[]): string => {
   const explicit = title?.trim();
   if (explicit) return truncateText(explicit, MAX_TITLE_CHARS);
@@ -100,17 +116,11 @@ export const buildShareCardModel = (
   }));
   if (shareable.length === 0) return null;
 
-  const capped = shareable.slice(0, MAX_SHARE_CARD_MESSAGES).map((message) => ({
-    id: message.id,
-    role: message.role,
-    content: truncateCodePoints(message.content, MAX_SHARE_CARD_MESSAGE_CHARS),
-  }));
-
   return {
-    title: deriveTitle(title, capped),
+    title: deriveTitle(title, shareable),
     date: formatDate(now),
-    messages: capped,
+    messages: shareable,
     totalCount: shareable.length,
-    truncated: shareable.length > capped.length,
+    pages: paginateShareCardMessages(shareable),
   };
 };

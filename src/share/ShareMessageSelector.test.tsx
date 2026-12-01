@@ -1,4 +1,5 @@
 import React from 'react';
+import { Text } from 'react-native';
 import type { ReactTestRenderer } from 'react-test-renderer';
 import renderer, { act } from 'react-test-renderer';
 
@@ -85,8 +86,11 @@ describe('ShareMessageSelector', () => {
     const tree = mount(conversation, (ids) => confirmed.push(ids));
 
     expect(nodeByTestID(tree, 'share-selector-confirm').props.accessibilityLabel).toBe(
-      '分享选中的 2 条消息',
+      '分享选中的 2 条消息，将生成 1 张图片',
     );
+    expect(
+      tree.root.findAllByType(Text).map((node) => node.props.children),
+    ).toContain('将生成 1 张图片');
 
     press(tree, 'share-selector-confirm');
     expect(confirmed).toEqual([['u-1', 'a-1']]);
@@ -144,5 +148,25 @@ describe('ShareMessageSelector', () => {
     // The opt-out survives, and the message that appeared while open is not
     // silently included.
     expect(confirmed).toEqual([['a-1']]);
+  });
+
+  it('announces when the selection needs more than the page limit and disables confirm', () => {
+    let called = 0;
+    const huge = message('a-huge', 'assistant', '长'.repeat(30_000));
+    const tree = mount([huge], () => {
+      called += 1;
+    });
+
+    const confirm = nodeByTestID(tree, 'share-selector-confirm');
+    expect(confirm.props.accessibilityState.disabled).toBe(true);
+    expect(confirm.props.accessibilityLabel).toContain('超过最多 20 张图片上限');
+    expect(
+      tree.root.findAllByType(Text).map((node) => node.props.children),
+    ).toContain('内容过多，最多生成 20 张图片。请减少选择，分段分享。');
+
+    act(() => {
+      confirm.props.onPress();
+    });
+    expect(called).toBe(0);
   });
 });
