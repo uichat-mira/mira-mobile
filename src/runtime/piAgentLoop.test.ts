@@ -143,6 +143,7 @@ describe('PiCoreAgentLoop', () => {
         callId: 'c1',
         name: 'terminal_session',
         decision: 'approved',
+        decisionRecord: { source: 'manual' },
       },
       {
         type: 'tool-result',

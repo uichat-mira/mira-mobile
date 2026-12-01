@@ -59,6 +59,8 @@ export const DEFAULT_GENERAL_SETTINGS: GeneralSettings = {
 };
 
 const GENERAL_SETTINGS_KEY = 'mira.mobile.general.v1';
+let pendingSettingsWrites = 0;
+let settingsWriteRevision = 0;
 
 const DEFAULT_SESSION_SOURCES: readonly DefaultSessionSource[] = [
   'ask',
@@ -145,8 +147,12 @@ export async function loadToolAutoApprovalPolicy(
   store: LocalKeyValueStore = localKeyValueStore,
 ): Promise<ToolAutoApprovalPolicy> {
   try {
+    const revision = settingsWriteRevision;
+    if (pendingSettingsWrites > 0) return createToolAutoApprovalPolicy(DEFAULT_TOOL_AUTO_APPROVAL_THRESHOLD);
     const settings = await loadGeneralSettings(store);
-    return createToolAutoApprovalPolicy(settings.toolAutoApprovalThreshold);
+    // A completed write can race a read that captured the previous threshold.
+    return createToolAutoApprovalPolicy(pendingSettingsWrites > 0 || revision !== settingsWriteRevision
+      ? DEFAULT_TOOL_AUTO_APPROVAL_THRESHOLD : settings.toolAutoApprovalThreshold);
   } catch {
     // A decision cannot wait on a broken settings read. Manual approval stays
     // safe, so an unreadable threshold must behave exactly like off.
@@ -158,7 +164,13 @@ export async function saveGeneralSettings(
   settings: GeneralSettings,
   store: LocalKeyValueStore = localKeyValueStore,
 ): Promise<void> {
-  await store.set(GENERAL_SETTINGS_KEY, JSON.stringify(settings));
+  settingsWriteRevision += 1;
+  pendingSettingsWrites += 1;
+  try {
+    await store.set(GENERAL_SETTINGS_KEY, JSON.stringify(settings));
+  } finally {
+    pendingSettingsWrites -= 1;
+  }
 }
 
 export async function applyStartupTextScale(

@@ -133,6 +133,7 @@ describe('PiCoreAgentLoop', () => {
           callId: 'c1',
           name: 'terminal_session',
           decision: 'approved',
+          decisionRecord: { source: 'manual' },
         },
         {
           type: 'tool-result',
@@ -190,6 +191,7 @@ describe('PiCoreAgentLoop', () => {
       callId: 'c1',
       name: 'terminal_session',
       decision: 'rejected',
+      decisionRecord: { source: 'manual' },
     });
     expect(events.at(-1)).toEqual({
       type: 'run-paused',

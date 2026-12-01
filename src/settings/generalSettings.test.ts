@@ -159,6 +159,36 @@ describe('generalSettings', () => {
     expect(policy.autoApproves('unknown')).toBe(false);
   });
 
+  it('does not use the previous broad threshold during an unconfirmed downgrade', async () => {
+    const store = makeStore();
+    await saveGeneralSettings({ ...DEFAULT_GENERAL_SETTINGS, toolAutoApprovalThreshold: 'high' }, store);
+    let finish!: () => void;
+    const write = jest.spyOn(store, 'set').mockImplementationOnce(
+      (key, value) => new Promise<void>(resolve => {
+        finish = () => { write.mockRestore(); store.set(key, value).then(resolve); };
+      }),
+    );
+    const saving = saveGeneralSettings({ ...DEFAULT_GENERAL_SETTINGS, toolAutoApprovalThreshold: 'low' }, store);
+    expect((await loadToolAutoApprovalPolicy(store)).threshold).toBe('off');
+    finish();
+    await saving;
+    expect((await loadToolAutoApprovalPolicy(store)).threshold).toBe('low');
+  });
+
+  it('does not use a stale read if a downgrade completes while that read is outstanding', async () => {
+    const store = makeStore();
+    await saveGeneralSettings({ ...DEFAULT_GENERAL_SETTINGS, toolAutoApprovalThreshold: 'high' }, store);
+    const previous = await store.get('mira.mobile.general.v1');
+    let finish!: () => void;
+    jest.spyOn(store, 'get').mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(previous);
+    }));
+    const reading = loadToolAutoApprovalPolicy(store);
+    await saveGeneralSettings({ ...DEFAULT_GENERAL_SETTINGS, toolAutoApprovalThreshold: 'off' }, store);
+    finish();
+    expect((await reading).threshold).toBe('off');
+  });
+
   it('fails closed to an off auto-approval policy when storage throws', async () => {
     const failingStore = {
       isAvailable: () => false,

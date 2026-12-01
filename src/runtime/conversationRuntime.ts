@@ -2,7 +2,19 @@ import type { ChatMessage, Session } from '../types';
 import type { ToolApprovalDecision, ToolSensitiveResultPolicy } from '../tools/toolGatewayClient';
 import type { LocalProviderModelOption } from './localProviderModelSelection';
 
+import type { ToolRiskLevel, ToolRiskReason } from '../mcp/mcpToolRisk';
+import type { ToolAutoApprovalThreshold } from '../settings/toolAutoApproval';
+
 export type RuntimeKind = 'remote-host' | 'local-provider';
+
+export type ApprovalDecisionRecord =
+  | { source: 'manual' }
+  | {
+      source: 'automatic';
+      riskLevel: Exclude<ToolRiskLevel, 'unknown'>;
+      reason: ToolRiskReason;
+      threshold: ToolAutoApprovalThreshold;
+    };
 
 export type RuntimeEvent =
   | { type: 'text-delta'; delta: string }
@@ -43,6 +55,7 @@ export type RuntimeEvent =
       callId: string;
       name: string;
       decision: ToolApprovalDecision;
+      decisionRecord?: ApprovalDecisionRecord;
     }
   | {
       type: 'run-paused';

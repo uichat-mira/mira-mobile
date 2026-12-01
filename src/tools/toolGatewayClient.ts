@@ -118,6 +118,8 @@ export interface ToolCallOptions {
    * disclosure permit.
    */
   disclosureRecipient?: string;
+  /** Internal exact manifest of a policy-approved call; recheck its binding at resolution. */
+  autoApprovalManifest?: ToolManifest;
 }
 
 export interface ToolApprovalRequest {
@@ -127,6 +129,9 @@ export interface ToolApprovalRequest {
   arguments: string;
   message: string;
   scope?: string;
+  /** Opt-in only by the trusted local approval owner. Never a server/wire hint.
+   * Mandatory Host/server and data disclosure approvals cannot opt in. */
+  autoApprovalEligible?: true;
   /**
    * Present only for per-call sensitive-data disclosure. Approval resolution
    * must match this exact trusted service/canonical-tool identity.
