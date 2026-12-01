@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   BackHandler,
   Keyboard,
@@ -60,9 +60,13 @@ export function ChatComposer(props: Props) {
   const { colors } = useTheme();
   const [focused, setFocused] = useState(false);
   const [popup, setPopup] = useState<Popup | null>(null);
-  // A native IME may dismiss itself while a toolbar menu is open. Keep the
-  // strength anchor visible until the menu is explicitly dismissed.
-  const expanded = focused || popup === 'strength';
+  const activePopup = useRef<Popup | null>(null);
+  const updatePopup = useCallback((next: Popup | null) => {
+    activePopup.current = next;
+    setPopup(next);
+  }, []);
+  // An open menu owns its expanded anchor independently of native focus.
+  const expanded = focused || popup !== null;
   const [composerHeight, setComposerHeight] = useState(60);
   const [availableHeight, setAvailableHeight] = useState(400);
   const [preview, setPreview] = useState<number | null>(null);
@@ -76,13 +80,16 @@ export function ChatComposer(props: Props) {
   const disabled = props.running || props.busy;
   const sendDisabled = !props.editable || props.busy || !props.value.trim();
   const close = () => {
-    setPopup(null);
+    updatePopup(null);
     setPreview(null);
   };
   useEffect(() => {
     const listener = Keyboard.addListener('keyboardDidHide', () => {
+      // Toolbar interaction can hide the IME without ending editing.
+      // Outside a menu, preserve normal Back/dismiss behavior even if
+      // Android does not send a separate TextInput blur event.
+      if (activePopup.current !== null) return;
       input.current?.blur();
-      // Keyboard visibility is not a popup dismissal action.
       setFocused(false);
     });
     return () => listener.remove();
@@ -90,25 +97,25 @@ export function ChatComposer(props: Props) {
   useEffect(() => {
     if (!popup) return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
-      setPopup(null);
+      updatePopup(null);
       setPreview(null);
       return true;
     });
     return () => listener.remove();
-  }, [popup]);
+  }, [popup, updatePopup]);
   useEffect(() => {
     if (props.running) {
-      setPopup(null);
+      updatePopup(null);
       setPreview(null);
     }
-  }, [props.running]);
+  }, [props.running, updatePopup]);
   const open = (next: Popup) => {
     if (popup === next) {
       close();
       return;
     }
     setPreview(null);
-    setPopup(next);
+    updatePopup(next);
     if (next !== 'attachments') props.onRefresh();
   };
   const control = (

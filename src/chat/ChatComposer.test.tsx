@@ -243,10 +243,16 @@ describe('MOB-104 ChatComposer', () => {
       );
       await press(tree, '选择模型：未选择');
       expect(
+        tree.root.findAllByProps({ testID: 'composer-expanded' }).length,
+      ).toBeGreaterThan(0);
+      expect(
         tree.root.findAll(node => node.props.children === '暂无已配置模型')
           .length,
       ).toBeGreaterThan(0);
       await press(tree, '关闭输入框菜单');
+      expect(
+        tree.root.findAllByProps({ testID: 'composer-compact' }).length,
+      ).toBeGreaterThan(0);
       await act(async () => tree.update(render(true)));
       expect(button(tree, '发送消息').props.disabled).toBe(true);
       expect(button(tree, '选择模型：未选择').props.disabled).toBe(true);
@@ -310,10 +316,9 @@ describe('MOB-104 ChatComposer', () => {
     });
     await focus(tree);
     await press(tree, '执行强度：轻量');
-    // Android IMEs can hide the keyboard and blur the input when a toolbar
-    // control takes focus. The open popup must remain independently usable.
+    // The IME can hide without the input losing focus. Keyboard visibility is
+    // not a native blur signal, so the open popup and expanded anchor stay put.
     await act(async () => {
-      tree.root.findByType(TextInput).props.onBlur();
       DeviceEventEmitter.emit('keyboardDidHide', {
         endCoordinates: { screenX: 0, screenY: 800, width: 360, height: 0 },
         duration: 0,
@@ -322,6 +327,9 @@ describe('MOB-104 ChatComposer', () => {
     });
     expect(
       tree.root.findAllByProps({ testID: 'composer-popup-strength' }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-expanded' }).length,
     ).toBeGreaterThan(0);
     const slider = tree.root.findByType(Slider);
     expect(slider.props.maximumValue).toBe(4);
@@ -340,7 +348,9 @@ describe('MOB-104 ChatComposer', () => {
     );
     expect(tree.root.findByType(TextInput).props.value).toBe('preserved draft');
     await press(tree, '关闭输入框菜单');
-    await focus(tree);
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-expanded' }).length,
+    ).toBeGreaterThan(0);
     await press(tree, '执行强度：深度');
     await press(tree, '跟随全局');
     await expect(
@@ -359,6 +369,143 @@ describe('MOB-104 ChatComposer', () => {
       model: 'model-b',
     });
     expect(requests[0].headers.Authorization).toBe('Bearer fixture-b');
+    await act(async () => tree.unmount());
+  });
+
+  it('keeps the focused draft and expanded anchor across all three menus and IME hide', async () => {
+    const strength = jest.fn();
+    const model = jest.fn();
+    function Harness() {
+      const [value, setValue] = useState('draft\nsecond line');
+      return (
+        <ChatComposer
+          value={value}
+          onChangeText={setValue}
+          placeholder="给 Mira 发消息"
+          editable
+          running={false}
+          onSend={jest.fn()}
+          onStop={jest.fn()}
+          strength="standard"
+          followsGlobal
+          strengthReady
+          models={[
+            {
+              providerId: 'a',
+              providerName: 'Provider A',
+              providerHost: 'a.example.com',
+              model: 'model-a',
+              selected: true,
+            },
+            {
+              providerId: 'b',
+              providerName: 'Provider B',
+              providerHost: 'b.example.com',
+              model: 'model-b',
+              selected: false,
+            },
+          ]}
+          modelsReady
+          busy={false}
+          error={null}
+          onRefresh={jest.fn()}
+          onStrength={strength}
+          onModel={model}
+        />
+      );
+    }
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(<Harness />);
+    });
+    const hideKeyboard = async () => {
+      await act(async () => {
+        DeviceEventEmitter.emit('keyboardDidHide', {
+          endCoordinates: { screenX: 0, screenY: 800, width: 360, height: 0 },
+          duration: 0,
+          easing: 'keyboard',
+        });
+      });
+    };
+    const expectExpanded = () => {
+      expect(
+        tree.root.findAllByProps({ testID: 'composer-expanded' }).length,
+      ).toBeGreaterThan(0);
+      expect(
+        tree.root.findAllByProps({ testID: 'composer-compact' }),
+      ).toHaveLength(0);
+      expect(tree.root.findByType(TextInput).props.value).toBe(
+        'draft\nsecond line',
+      );
+    };
+
+    await focus(tree);
+    expectExpanded();
+
+    await press(tree, '添加附件');
+    await hideKeyboard();
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-popup-attachments' }).length,
+    ).toBeGreaterThan(0);
+    expectExpanded();
+    await press(tree, '图片');
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-popup-attachments' }),
+    ).toHaveLength(0);
+    expectExpanded();
+
+    await press(tree, '执行强度：标准');
+    await hideKeyboard();
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-popup-strength' }).length,
+    ).toBeGreaterThan(0);
+    expectExpanded();
+    await act(async () => {
+      tree.root.findByType(Slider).props.onSlidingComplete(1);
+    });
+    expect(strength).toHaveBeenLastCalledWith('light');
+    await press(tree, '关闭输入框菜单');
+    expectExpanded();
+
+    await press(tree, '选择模型：model-a');
+    await hideKeyboard();
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-popup-models' }).length,
+    ).toBeGreaterThan(0);
+    expectExpanded();
+    await press(tree, 'model-b，Provider B · b.example.com');
+    expect(model).toHaveBeenLastCalledWith('b');
+    await press(tree, '关闭输入框菜单');
+    expectExpanded();
+
+    // A real focus loss while a menu is open must not dismiss the menu or move
+    // its anchor. Closing the menu then returns to the compact composer.
+    await press(tree, '添加附件');
+    await act(async () => {
+      tree.root.findByType(TextInput).props.onBlur();
+    });
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-popup-attachments' }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-expanded' }).length,
+    ).toBeGreaterThan(0);
+    await press(tree, '关闭输入框菜单');
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-compact' }).length,
+    ).toBeGreaterThan(0);
+    expect(tree.root.findByType(TextInput).props.value).toBe(
+      'draft\nsecond line',
+    );
+
+    await focus(tree);
+    expectExpanded();
+    // Android can hide the IME on Back without emitting TextInput onBlur.
+    // Outside a menu this must still return to the compact composer.
+    await hideKeyboard();
+    expect(
+      tree.root.findAllByProps({ testID: 'composer-compact' }).length,
+    ).toBeGreaterThan(0);
     await act(async () => tree.unmount());
   });
 });
