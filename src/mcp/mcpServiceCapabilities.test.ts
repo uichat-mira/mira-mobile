@@ -1,3 +1,4 @@
+import { parseMcpAnnotations } from './mcpToolRisk';
 import {
   SERVICE_CAPABILITIES_SCHEMA_VERSION,
   ServiceCapabilitiesUnsupportedError,
@@ -83,6 +84,20 @@ const project = (overrides: Partial<Parameters<typeof projectMcpService>[0]> = {
   });
 
 describe('OPS-046 v1 service capability projection', () => {
+  it('projects evidence in both catalogs and changes revision on hint-only updates', () => {
+    for (const capabilityResource of [undefined, resource]) {
+      const first = project({ capabilityResource, toolDescriptors: [{
+        ...tools[0], mcpAnnotations: parseMcpAnnotations({ readOnlyHint: true }),
+      }] });
+      const second = project({ capabilityResource, toolDescriptors: [{
+        ...tools[0], mcpAnnotations: parseMcpAnnotations({ readOnlyHint: false }),
+      }] });
+      expect(first.tools[0].mcpAnnotations?.hints).toEqual({ readOnlyHint: true });
+      expect(second.tools[0].mcpAnnotations?.hints).toEqual({ readOnlyHint: false });
+      expect(second.catalogRevision).not.toBe(first.catalogRevision);
+    }
+  });
+
   it('keeps tools/list schemas authoritative and reduces real read capabilities', () => {
     const projection = project();
     expect(projection.tools.map((tool) => tool.name)).toEqual([

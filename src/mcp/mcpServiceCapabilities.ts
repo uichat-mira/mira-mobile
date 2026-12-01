@@ -328,6 +328,7 @@ const manifestOf = (
     name: tool.name,
     ...(tool.description ? { description: tool.description } : {}),
     parameters: tool.inputSchema,
+    ...(tool.mcpAnnotations !== undefined ? { mcpAnnotations: tool.mcpAnnotations } : {}),
     ...(kind
       ? {
           sensitiveResult: {
@@ -387,7 +388,7 @@ export const projectMcpService = (
     catalogRevision: revisionHash(JSON.stringify({
       service: options.serviceId,
       schema: 'flat',
-      tools: manifests.map((tool) => [tool.name, tool.parameters]),
+      tools: manifests.map((tool) => [tool.name, tool.description, tool.parameters, tool.mcpAnnotations]),
     })),
     degradation,
   });
@@ -445,7 +446,7 @@ export const projectMcpService = (
       service: options.serviceId,
       schema: resource.schema,
       version: resource.version,
-      tools: manifests.map((tool) => [tool.name, tool.parameters]),
+      tools: manifests.map((tool) => [tool.name, tool.description, tool.parameters, tool.mcpAnnotations]),
       capabilities: capabilities.map((capability) => [
         capability.id,
         capability.toolNames,

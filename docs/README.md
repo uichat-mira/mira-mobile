@@ -34,6 +34,7 @@ Mobile 具有 Local Provider 和 Remote Host 两条链路。Pi Core 负责本地
 
 - [src/ 目录 ownership map](mobile-src-ownership.md)
 - [会话分享图片排版与导出策略](engineering/conversation-share-image.md)
+- [MCP 标准注解与客户端基础风险评级](engineering/mcp-tool-risk.md)
 - [GitHub Actions 构建与发布](github-build-release.md)
 - [依赖安全技术债务](dependency-security-debt.md)
 - [iOS 模拟器 Metro 代理排障](ios-metro-proxy-troubleshooting.md)

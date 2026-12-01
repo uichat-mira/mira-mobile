@@ -46,6 +46,7 @@ import {
   type ToolServiceDescriptor,
 } from './toolGatewayClient';
 import { resolveToolDisclosureTarget } from './toolDisclosure';
+import { unknownMcpToolRisk, type McpToolRiskAssessment } from '../mcp/mcpToolRisk';
 
 export interface CloudToolAccountContext {
   accountId: string | null;
@@ -525,6 +526,15 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
         ? { catalogRevision: this.catalogRevision }
         : {}),
     };
+  }
+
+  async assessToolRisk(manifest: ToolManifest): Promise<McpToolRiskAssessment> {
+    const binding = this.mcpBindingForTool(manifest.name);
+    if (!binding) return unknownMcpToolRisk(manifest.mcpAnnotations, 'not-current-tool');
+    const assessment = await binding.gateway.assessToolRisk(manifest);
+    return this.mcpBindingForTool(manifest.name) === binding
+      ? assessment
+      : unknownMcpToolRisk(manifest.mcpAnnotations, 'binding-stale');
   }
 
   async callTool(

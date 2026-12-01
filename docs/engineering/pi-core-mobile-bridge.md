@@ -180,6 +180,9 @@ direct `McpProtocolClient` call sites to use `discover()`. The Desktop Direct/Re
 placeholder Authorization header is never forwarded. Both Direct and Relay forward
 `Accept: application/json, text/event-stream`; the Desktop server chooses JSON. Service registry/catalog filtering, credentials, caches,
 approval, Tool Gateway authority and Pi Core scheduling are unchanged.
+MOB-122 preserves the four standard risk booleans from tools/list through
+manifests and offers a binding-scoped, on-demand assessment (see
+[MCP tool risk](mcp-tool-risk.md)); it does not make an approval decision.
 Who-You and Desktop production services must also speak `2026-07-28`; a
 service that only offers the legacy handshake is rejected rather than
 downgraded. Cross-repository runtime acceptance remains with OPS-053 and the
