@@ -36,9 +36,9 @@ export interface McpServiceSnapshot {
 export interface McpServiceToolGatewayOptions {
   snapshot: McpServiceSnapshot;
   /**
-   * Executes an already-authorized tool call. Who You delegates this to the
-   * existing mail approval gateway so untrusted-content handling and user
-   * consent are not reimplemented here.
+   * Executes an already-authorized tool call. Service-specific approval and
+   * untrusted-content policy remain owned by the provider instead of being
+   * reimplemented in this generic gateway.
    */
   executeTool(
     request: ToolCallRequest,

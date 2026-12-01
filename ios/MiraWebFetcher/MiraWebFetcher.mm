@@ -128,6 +128,9 @@ static NSString *MiraDecodeBody(NSData *data, NSString *contentType) {
 @property(nonatomic, assign) NSInteger status;
 @property(nonatomic, assign) NSInteger redirects;
 @property(nonatomic, copy) NSString *contentType;
+@property(nonatomic, assign) BOOL base64Response;
+@property(nonatomic, assign) BOOL allowRedirects;
+@property(nonatomic, assign) BOOL httpsOnly;
 @property(nonatomic, assign) BOOL finished;
 @property(nonatomic, strong) dispatch_source_t timeoutSource;
 @property(nonatomic, copy) RCTPromiseResolveBlock resolve;
@@ -182,7 +185,12 @@ RCT_EXPORT_METHOD(fetch:(NSDictionary *)options
   NSString *urlString = [options[@"url"] isKindOfClass:[NSString class]] ? options[@"url"] : nil;
   NSNumber *maxBytes = [options[@"maxBytes"] isKindOfClass:[NSNumber class]] ? options[@"maxBytes"] : nil;
   NSNumber *timeoutMs = [options[@"timeoutMs"] isKindOfClass:[NSNumber class]] ? options[@"timeoutMs"] : nil;
+  NSString *responseMode = [options[@"responseMode"] isKindOfClass:[NSString class]] ? options[@"responseMode"] : @"text";
+  NSNumber *allowRedirectsValue = [options[@"allowRedirects"] isKindOfClass:[NSNumber class]] ? options[@"allowRedirects"] : nil;
+  NSNumber *httpsOnlyValue = [options[@"httpsOnly"] isKindOfClass:[NSNumber class]] ? options[@"httpsOnly"] : nil;
+  BOOL responseModeValid = [responseMode isEqualToString:@"text"] || [responseMode isEqualToString:@"base64"];
   if (requestId.length == 0 || urlString.length == 0 || maxBytes == nil || timeoutMs == nil ||
+      !responseModeValid ||
       maxBytes.unsignedIntegerValue == 0 || maxBytes.unsignedIntegerValue > 4 * 1024 * 1024 ||
       timeoutMs.integerValue <= 0 || timeoutMs.integerValue > 60000) {
     reject(@"WEB_ARGUMENTS_INVALID", @"Invalid web fetch options.", nil);
@@ -197,6 +205,9 @@ RCT_EXPORT_METHOD(fetch:(NSDictionary *)options
     MiraWebFetcherRequest *request = [MiraWebFetcherRequest new];
     request.requestId = requestId;
     request.maxBytes = maxBytes.unsignedIntegerValue;
+    request.base64Response = [responseMode isEqualToString:@"base64"];
+    request.allowRedirects = allowRedirectsValue == nil ? YES : allowRedirectsValue.boolValue;
+    request.httpsOnly = httpsOnlyValue == nil ? NO : httpsOnlyValue.boolValue;
     request.resolve = resolve;
     request.reject = reject;
     request.data = [NSMutableData data];
@@ -210,16 +221,25 @@ RCT_EXPORT_METHOD(fetch:(NSDictionary *)options
       [self finish:request code:code message:message result:nil];
       return;
     }
+    if (request.httpsOnly && ![[url.scheme lowercaseString] isEqualToString:@"https"]) {
+      [self finish:request code:@"WEB_URL_FORBIDDEN" message:@"This request requires HTTPS." result:nil];
+      return;
+    }
     request.currentURL = url;
 
     NSMutableURLRequest *urlRequest = [NSMutableURLRequest requestWithURL:url
                                                               cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                           timeoutInterval:MAX(1.0, [request.deadline timeIntervalSinceNow])];
     [urlRequest setHTTPMethod:@"GET"];
-    [urlRequest setValue:@"text/html,application/xhtml+xml,text/plain,application/json,text/markdown,application/xml,text/xml,text/csv;q=0.9,*/*;q=0.1"
-      forHTTPHeaderField:@"Accept"];
-    [urlRequest setValue:@"zh-CN,zh;q=0.9,en;q=0.7" forHTTPHeaderField:@"Accept-Language"];
-    [urlRequest setValue:@"MiraMobile/0.4 web-tool" forHTTPHeaderField:@"User-Agent"];
+    if (request.base64Response) {
+      [urlRequest setValue:@"image/png,image/jpeg,image/webp" forHTTPHeaderField:@"Accept"];
+    } else {
+      [urlRequest setValue:@"text/html,application/xhtml+xml,text/plain,application/json,text/markdown,application/xml,text/xml,text/csv;q=0.9,*/*;q=0.1"
+        forHTTPHeaderField:@"Accept"];
+      [urlRequest setValue:@"zh-CN,zh;q=0.9,en;q=0.7" forHTTPHeaderField:@"Accept-Language"];
+    }
+    [urlRequest setValue:request.base64Response ? @"MiraMobile/0.5 brand-icon" : @"MiraMobile/0.4 web-tool"
+      forHTTPHeaderField:@"User-Agent"];
     [urlRequest setValue:@"no-cache" forHTTPHeaderField:@"Cache-Control"];
 
     NSURLSessionDataTask *task = [self.session dataTaskWithRequest:urlRequest];
@@ -426,6 +446,11 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
     completionHandler(nil);
     return;
   }
+  if (!state.allowRedirects) {
+    [self finish:state code:@"WEB_REDIRECT_FORBIDDEN" message:@"This request does not allow redirects." result:nil];
+    completionHandler(nil);
+    return;
+  }
   if (state.redirects >= 5) {
     [self finish:state code:@"WEB_REDIRECT_LIMIT" message:@"The page redirected too many times." result:nil];
     completionHandler(nil);
@@ -437,10 +462,10 @@ willPerformHTTPRedirection:(NSHTTPURLResponse *)response
                                     code:&code
                                  message:&message
                                 deadline:state.deadline];
-  if (url == nil) {
+  if (url == nil || (state.httpsOnly && ![[url.scheme lowercaseString] isEqualToString:@"https"])) {
     [self finish:state
             code:@"WEB_REDIRECT_FORBIDDEN"
-         message:message ?: @"The page redirected to a non-public address."
+         message:message ?: @"The page redirected to a non-public or unsupported address."
           result:nil];
     completionHandler(nil);
     return;
@@ -474,15 +499,19 @@ didReceiveResponse:(NSURLResponse *)response
   NSString *mime = [[header componentsSeparatedByString:@";"] firstObject];
   mime = [[mime stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]] lowercaseString];
 
-  NSSet<NSString *> *supported = [NSSet setWithArray:@[
-    @"text/html", @"application/xhtml+xml", @"text/plain", @"text/markdown",
-    @"application/json", @"application/xml", @"text/xml", @"application/ld+json",
-    @"text/csv", @"application/rss+xml", @"application/atom+xml",
-  ]];
+  NSSet<NSString *> *supported = state.base64Response
+    ? [NSSet setWithArray:@[@"image/png", @"image/jpeg", @"image/webp"]]
+    : [NSSet setWithArray:@[
+        @"text/html", @"application/xhtml+xml", @"text/plain", @"text/markdown",
+        @"application/json", @"application/xml", @"text/xml", @"application/ld+json",
+        @"text/csv", @"application/rss+xml", @"application/atom+xml",
+      ]];
   if (![supported containsObject:mime]) {
     [self finish:state
             code:@"WEB_UNSUPPORTED_CONTENT_TYPE"
-         message:[NSString stringWithFormat:@"The page content type is not readable text: %@", mime]
+         message:state.base64Response
+           ? [NSString stringWithFormat:@"The response content type is not a supported image: %@", mime]
+           : [NSString stringWithFormat:@"The page content type is not readable text: %@", mime]
           result:nil];
     completionHandler(NSURLSessionResponseCancel);
     return;
@@ -536,16 +565,19 @@ didCompleteWithError:(NSError *)error {
     return;
   }
 
-  NSString *body = MiraDecodeBody(state.data ?: [NSData data], state.contentType ?: @"text/plain");
   NSURL *finalURL = task.response.URL ?: state.currentURL;
-  NSDictionary *result = @{
+  NSMutableDictionary *result = [@{
     @"status": @(state.status),
     @"finalUrl": finalURL.absoluteString ?: @"",
     @"contentType": state.contentType ?: @"text/plain",
-    @"body": body,
     @"truncated": @NO,
     @"redirectCount": @(state.redirects),
-  };
+  } mutableCopy];
+  if (state.base64Response) {
+    result[@"bodyBase64"] = [(state.data ?: [NSData data]) base64EncodedStringWithOptions:0];
+  } else {
+    result[@"body"] = MiraDecodeBody(state.data ?: [NSData data], state.contentType ?: @"text/plain");
+  }
   [self finish:state code:nil message:nil result:result];
 }
 

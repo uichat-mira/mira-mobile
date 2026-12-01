@@ -699,8 +699,8 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     const context = this.cloudContext();
 
     if (context.desktopMode === 'none') {
-      // No Desktop transport is active. Local/compiled-in tools (including
-      // independent Cloud services such as Who-You mail) remain usable.
+      // No Desktop transport is active. Local/compiled-in tools and
+      // independently authorized Cloud MCP services remain usable.
       this.desktopTransportMode = null;
       this.desktopGeneration = 0;
       this.desktopToolNames = new Set();

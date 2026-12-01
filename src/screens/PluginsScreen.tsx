@@ -1,5 +1,5 @@
-import React, { useCallback, useRef, useState } from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -10,6 +10,7 @@ import { SettingsPageHeader } from '../settings/SettingsPageHeader';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import type { RootStackParamList } from '../types/navigation';
+import { loadPluginBrandIcon } from './pluginBrandIcon';
 
 type LoadState = {
   accountId: string;
@@ -21,17 +22,30 @@ type LoadState = {
 export const pluginInitial = (name: string): string =>
   Array.from(name.trim()).find(char => !/\s|\p{C}|\p{M}/u.test(char)) || '?';
 
-function PluginRow({ title, subtitle, local, onPress }: {
+function PluginRow({ title, subtitle, local, iconUrl, onPress }: {
   title: string;
   subtitle: string;
   local?: boolean;
+  iconUrl?: string | null;
   onPress?: () => void;
 }) {
   const { colors } = useTheme();
+  const [brandIcon, setBrandIcon] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    setBrandIcon(null);
+    if (!iconUrl || local) return () => { active = false; };
+    loadPluginBrandIcon(iconUrl).then(value => {
+      if (active) setBrandIcon(value);
+    });
+    return () => { active = false; };
+  }, [iconUrl, local]);
   const contents = (
     <>
       <View accessible={false} style={[styles.avatar, { backgroundColor: colors.bg.soft }]}>
-        {local ? <Mic2 size={22} color={colors.primary} /> :
+        {local ? <Mic2 size={22} color={colors.primary} /> : brandIcon ?
+          <Image source={{ uri: brandIcon }} style={styles.brandIcon} resizeMode="contain"
+            onError={() => setBrandIcon(null)} /> :
           <Text style={[styles.initial, { color: colors.text.ink }]}>{pluginInitial(title)}</Text>}
       </View>
       <View style={styles.description}>
@@ -119,7 +133,7 @@ export function PluginsScreen() {
           {items.map(item => (
             <React.Fragment key={item.appId}>
               <View style={[styles.separator, { backgroundColor: colors.border.soft }]} />
-              <PluginRow title={item.name} subtitle="Mira ID" />
+              <PluginRow title={item.name} subtitle="Mira ID" iconUrl={item.iconUrl} />
             </React.Fragment>
           ))}
         </View>
@@ -147,7 +161,8 @@ const styles = StyleSheet.create({
   groupTitle: { fontSize: fontSize.button, fontWeight: '500', marginBottom: spacing.sm, marginLeft: spacing.xs },
   group: { borderRadius: radius.lg, overflow: 'hidden' },
   row: { minHeight: 60, paddingHorizontal: spacing.md, paddingVertical: spacing.sm, flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  avatar: { width: 40, height: 40, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center' },
+  avatar: { width: 40, height: 40, borderRadius: radius.md, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  brandIcon: { width: 40, height: 40 },
   initial: { fontSize: fontSize.titleLg, fontWeight: '600' },
   description: { flex: 1, gap: spacing.xs },
   name: { fontSize: fontSize.bodyMd, fontWeight: '500' },
