@@ -16,6 +16,7 @@ import {
   projectMcpService,
 } from '../mcp/mcpServiceCapabilities';
 import { McpServiceToolGateway } from '../tools/mcpServiceToolGateway';
+import { mcpToolCallResult } from '../mcp/accountServiceRegistry';
 
 const ENDPOINT = 'https://fixture-mcp.example.test/mcp';
 const TOKEN = 'fixture-token';
@@ -94,7 +95,7 @@ const json = (status: number, body: unknown): Response =>
 const rpc = (id: unknown, result: Record<string, unknown>): Response =>
   json(200, { jsonrpc: '2.0', id, result: { resultType: 'complete', ...result } });
 
-const fetchFixture = () =>
+const fetchFixture = (allowWrite = false) =>
   jest.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url !== ENDPOINT) throw new Error('unexpected URL ' + url);
     const body = JSON.parse(String(init?.body)) as {
@@ -129,7 +130,7 @@ const fetchFixture = () =>
         },
       });
     }
-    if (body.method === 'tools/list') return rpc(body.id, { tools });
+    if (body.method === 'tools/list') return rpc(body.id, { tools: tools.filter(tool => ['fixture_read_a', 'fixture_read_b'].includes(tool.name) || (allowWrite && tool.name === 'fixture_write_c')) });
     if (body.method === 'resources/list') {
       return rpc(body.id, {
         resources: [{
@@ -148,19 +149,31 @@ const fetchFixture = () =>
       });
     }
     if (body.method === 'tools/call') {
+      if (body.params?.arguments?.value === 'lost-response') {
+        throw new Error('fixture: request received, response lost');
+      }
+      if (body.params?.arguments?.query === 'FAIL') {
+        return rpc(body.id, {
+          content: [{
+            type: 'text',
+            text: 'E_QUERY_REJECTED: query FAIL is not accepted',
+          }],
+          structuredContent: {
+            code: 'E_QUERY_REJECTED',
+            detail: { field: 'query', retryable: true },
+          },
+          isError: true,
+        });
+      }
       return rpc(body.id, {
         content: [{ type: 'text', text: 'result:' + body.params?.name }],
-        structuredContent: {
-          name: body.params?.name,
-          arguments: body.params?.arguments,
-        },
       });
     }
     return rpc(body.id, { isError: true });
   });
 
-const setupGateway = async (visibleTools?: 'all') => {
-  const fetchImpl = fetchFixture();
+const setupGateway = async (visibleTools?: 'all', allowWrite = false) => {
+  const fetchImpl = fetchFixture(allowWrite);
   const client = new McpProtocolClient({
     endpoint: ENDPOINT,
     token: TOKEN,
@@ -175,13 +188,8 @@ const setupGateway = async (visibleTools?: 'all') => {
     serviceName: 'Fixture',
     toolDescriptors,
     capabilityResource: JSON.parse(contents[0].text),
-    grantedScopes: ['fixture.read'],
+    grantedScopes: allowWrite ? ['fixture.read', 'fixture.write'] : ['fixture.read'],
     requiredScopes: ['fixture.read'],
-    permittedAccess: ['read'],
-    permittedToolNames: [
-      'fixture_read_a',
-      'fixture_read_b',
-    ],
   });
   let current = true;
   const callTool = jest.fn(async (
@@ -190,8 +198,8 @@ const setupGateway = async (visibleTools?: 'all') => {
     const result = await client.callTool(
       request.name,
       JSON.parse(request.arguments) as Record<string, unknown>,
-    ) as { content: Array<{ text: string }> };
-    return { content: result.content.map((block) => block.text).join('') };
+    );
+    return mcpToolCallResult(result);
   });
   const gateway = new McpServiceToolGateway({
     snapshot: {
@@ -277,6 +285,92 @@ describe('Pi Core real run over a trusted MCP service', () => {
       }),
       { type: 'text-delta', delta: 'direct done' },
     ]));
+  });
+
+  it('returns the real MCP isError code/detail to the model and lets it fix the call', async () => {
+    const { gateway, callTool } = await setupGateway('all');
+    const offered: string[][] = [];
+    const modelCall = jest.fn(async (
+      _messages: readonly OpenAiMessage[],
+      offeredTools: readonly OpenAiTool[],
+    ) => {
+      offered.push(offeredTools.map((entry) => entry.function.name));
+      if (offered.length === 1) {
+        return (async function* () {
+          yield toolCall('bad-argument', 'fixture_read_a', { query: 'FAIL' });
+          yield toolsCall();
+        })();
+      }
+      if (offered.length === 2) {
+        return (async function* () {
+          yield toolCall('fixed-argument', 'fixture_read_b', { id: 'item-1' });
+          yield toolsCall();
+        })();
+      }
+      return (async function* () {
+        yield text('recovered after the service rejected the first call');
+        yield stop();
+      })();
+    });
+
+    const events = await collect(await new PiCoreAgentLoop(gateway).run(
+      [{ role: 'user', content: 'read with a corrected argument' }],
+      modelCall,
+    ));
+
+    expect(callTool).toHaveBeenCalledTimes(2);
+    expect(callTool.mock.calls.map((call) => call[0].name))
+      .toEqual(['fixture_read_a', 'fixture_read_b']);
+    const failure = events.find(
+      (event) => event.type === 'tool-result' && event.callId === 'bad-argument',
+    );
+    expect(failure).toMatchObject({
+      type: 'tool-result',
+      name: 'fixture_read_a',
+      failed: true,
+    });
+    expect(failure?.type === 'tool-result' ? failure.content : '')
+      .toContain('E_QUERY_REJECTED');
+    expect(failure?.type === 'tool-result' ? failure.content : '')
+      .toContain('"field":"query"');
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        type: 'tool-result',
+        callId: 'fixed-argument',
+        name: 'fixture_read_b',
+        content: 'result:fixture_read_b',
+      }),
+      { type: 'text-delta', delta: 'recovered after the service rejected the first call' },
+      { type: 'finish', reason: 'stop' },
+    ]));
+  });
+
+  it('does not replay an MCP call or dispatch the next call when its execution result is unknown', async () => {
+    const { gateway, callTool } = await setupGateway('all', true);
+    const modelCall = jest.fn(async () => (async function* () {
+      yield toolCall('lost', 'fixture_write_c', { value: 'lost-response' });
+      yield toolCall('later', 'fixture_read_b', { id: 'item-1' });
+      yield toolsCall();
+    })());
+    const events: RuntimeEvent[] = [];
+    const run = await new PiCoreAgentLoop(gateway).run(
+      [{ role: 'user', content: 'write and read' }],
+      modelCall,
+    );
+    await expect((async () => {
+      for await (const event of run) events.push(event);
+    })()).rejects.toMatchObject({
+      code: 'TOOL_EXECUTION_UNCERTAIN',
+      retryable: false,
+    });
+    expect(modelCall).toHaveBeenCalledTimes(1);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'tool-result',
+      callId: 'lost',
+      failed: true,
+      errorCode: 'TOOL_EXECUTION_UNCERTAIN',
+    }));
   });
 
   it('discloses the real capability schema once, reuses two tools and continues the task', async () => {

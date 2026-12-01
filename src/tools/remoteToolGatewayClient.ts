@@ -81,8 +81,9 @@ export class RemoteToolGatewayClient implements ToolGatewayClient {
     private readonly hostClient: RemoteToolHostClient = remoteMiraHostClient,
   ) {}
 
-  async listTools(): Promise<readonly ToolManifest[]> {
-    const remoteTools = await this.hostClient.listRemoteTools();
+  async listTools(signal?: AbortSignal): Promise<readonly ToolManifest[]> {
+    const remoteTools = await this.hostClient.listRemoteTools(signal);
+    if (signal?.aborted) throw new ToolGatewayError('TOOL_CANCELLED', 'Remote tool discovery was cancelled');
     const nextToolIds = new Map<string, string>();
 
     const manifests = remoteTools.map(tool => {

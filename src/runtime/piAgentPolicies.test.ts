@@ -1,5 +1,6 @@
 import type { RuntimeEvent } from './conversationRuntime';
 import { PiCoreAgentLoop } from './piAgentLoop';
+import { TOOL_APPROVAL_WAIT_TIMEOUT_MS } from './piAgentBudget';
 import { RemoteHostError } from '../api/remoteHttp';
 import {
   ToolApprovalRequiredError,
@@ -197,7 +198,7 @@ describe('PiCoreAgentLoop', () => {
     expect(events.some(event => event.type === 'tool-result')).toBe(false);
   });
 
-  it('times out while waiting for mobile approval', async () => {
+  it('bounds a stalled mobile approval without consuming execution time', async () => {
     jest.useFakeTimers();
     try {
       const approval: ToolApprovalRequest = {
@@ -240,9 +241,12 @@ describe('PiCoreAgentLoop', () => {
       const collected = collect(stream);
       await Promise.resolve();
       await jest.advanceTimersByTimeAsync(50);
+      // The execution deadline has elapsed, but a human decision is still
+      // pending. Only the separate approval bound may end the wait.
+      await jest.advanceTimersByTimeAsync(TOOL_APPROVAL_WAIT_TIMEOUT_MS);
       await expect(collected).resolves.toContainEqual({
         type: 'run-paused',
-        reason: 'timeout',
+        reason: 'approval-expired',
       });
     } finally {
       jest.useRealTimers();
@@ -254,14 +258,14 @@ describe('PiCoreAgentLoop', () => {
       listTools: async () => [
         { name: 'search', parameters: { type: 'object' } },
       ],
-      callTool: async () => ({ content: 'abcdefghij' }),
+      callTool: async () => ({ content: JSON.stringify({ content: '中😀'.repeat(300), structuredContent: { nextCursor: 'next' } }) }),
     };
     let round = 0;
     const loop = new PiCoreAgentLoop(gateway);
     const events = await collect(
       await loop.run(
         [{ role: 'user', content: 'test' }],
-        async () => {
+        async (messages) => {
           round += 1;
           if (round === 1) {
             return (async function* () {
@@ -274,11 +278,13 @@ describe('PiCoreAgentLoop', () => {
               yield { type: 'finish' as const, reason: 'tool_calls' };
             })();
           }
+          const result = messages.find(message => message.role === 'tool');
+          expect(JSON.parse(result?.content ?? '')).toMatchObject({ truncated: true });
           return (async function* () {
             yield { type: 'finish' as const, reason: 'stop' };
           })();
         },
-        { maxToolResultBytes: 4 },
+        { maxToolResultBytes: 256 },
       ),
     );
 
@@ -286,7 +292,7 @@ describe('PiCoreAgentLoop', () => {
       type: 'tool-result',
       callId: 'c1',
       name: 'search',
-      content: 'abcd',
+      content: expect.stringContaining('do not advance pagination'),
       truncated: true,
     });
   });
@@ -595,16 +601,17 @@ describe('PiCoreAgentLoop', () => {
     };
     const loop = new PiCoreAgentLoop(gateway);
 
+    const model = jest.fn(async () => (async function* () {
+      yield { type: 'finish' as const, reason: 'stop' };
+    })());
     await expect(
-      loop.run(
+      collect(await loop.run(
         [{ role: 'user', content: 'test' }],
-        async () =>
-          (async function* () {
-            yield { type: 'finish' as const, reason: 'stop' };
-          })(),
+        model,
         { onToolChannelUnavailable: 'continue-without-tools' },
-      ),
+      )),
     ).rejects.toMatchObject({ code: 'REMOTE_SCOPE_REQUIRED' });
+    expect(model).not.toHaveBeenCalled();
   });
 
   it('surfaces the tool-channel failure by default instead of silently continuing', async () => {
@@ -619,23 +626,24 @@ describe('PiCoreAgentLoop', () => {
     };
     const loop = new PiCoreAgentLoop(gateway);
 
+    const model = jest.fn(async () => (async function* () {
+      yield { type: 'finish' as const, reason: 'stop' };
+    })());
     await expect(
-      loop.run(
+      collect(await loop.run(
         [{ role: 'user', content: 'test' }],
-        async () =>
-          (async function* () {
-            yield { type: 'finish' as const, reason: 'stop' };
-          })(),
-      ),
+        model,
+      )),
     ).rejects.toMatchObject({ code: 'TOOL_CHANNEL_UNAVAILABLE' });
+    expect(model).not.toHaveBeenCalled();
   });
 });
 
 
 describe('MOB-086 Local Agent mail privacy', () => {
   const tools = [
-    { name: 'whoyou_mail_search', parameters: { type: 'object' }, sensitiveResult: 'mail-search' as const, requiresApproval: true },
-    { name: 'whoyou_mail_message_get', parameters: { type: 'object' }, sensitiveResult: 'mail-body' as const, requiresApproval: true },
+    { name: 'whoyou_mail_search', parameters: { type: 'object' }, sensitiveResult: { serviceId: 'who-you', toolName: 'whoyou_mail_search', kind: 'mailbox-search' }, requiresApproval: true },
+    { name: 'whoyou_mail_message_get', parameters: { type: 'object' }, sensitiveResult: { serviceId: 'who-you', toolName: 'whoyou_mail_message_get', kind: 'mailbox-message' }, requiresApproval: true },
     { name: 'remote_post', parameters: { type: 'object' }, destructive: true },
   ];
 
@@ -645,13 +653,15 @@ describe('MOB-086 Local Agent mail privacy', () => {
     const offered: string[][] = [];
     const gateway: ToolGatewayClient = {
       listTools: async () => tools,
-      callTool: async request => {
+      callTool: async (request, options) => {
         calls.push({ name: request.name, arguments: request.arguments });
         if (request.name === 'whoyou_mail_search' ||
             request.name === 'whoyou_mail_message_get') {
           throw new ToolApprovalRequiredError({
             invocationId: `inv-${calls.length}`, callId: request.callId,
             name: request.name, arguments: request.arguments, message: 'Disclosure requested',
+            dataDisclosure: tools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'remote-result' };
@@ -731,12 +741,14 @@ describe('MOB-086 Local Agent mail privacy', () => {
     const called: string[] = [];
     const gateway: ToolGatewayClient = {
       listTools: async () => tools,
-      callTool: async request => {
+      callTool: async (request, options) => {
         called.push(request.name);
         if (request.name === 'whoyou_mail_search') {
           throw new ToolApprovalRequiredError({
             invocationId: 'inv-batch', callId: request.callId,
             name: request.name, arguments: request.arguments, message: 'Disclosure requested',
+            dataDisclosure: tools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'remote-result' };
@@ -774,22 +786,35 @@ describe('MOB-086 Local Agent mail privacy', () => {
 });
 
 
-it('fails closed before model invocation when a mail manifest loses its privacy role', async () => {
+it('fails closed before model invocation when a disclosure policy names an untrusted service', async () => {
   const model = jest.fn();
   const gateway: ToolGatewayClient = {
-    listTools: async () => [
-      { name: 'whoyou_mail_search', parameters: { type: 'object' } },
-      { name: 'remote_post', parameters: { type: 'object' } },
-    ],
+    listTools: async () => [],
+    discoverTools: async () => ({
+      tools: [
+        {
+          name: 'lookup',
+          parameters: { type: 'object' },
+          sensitiveResult: {
+            serviceId: 'untrusted-service',
+            toolName: 'lookup',
+            kind: 'synthetic',
+          },
+        },
+        { name: 'remote_post', parameters: { type: 'object' } },
+      ],
+      services: [{ id: 'trusted-service', name: 'Trusted', toolNames: ['lookup', 'remote_post'] }],
+      notices: [],
+    }),
     callTool: jest.fn(async () => ({ content: 'unexpected' })),
   };
-  await expect(new PiCoreAgentLoop(gateway).run([{ role: 'user', content: 'test' }], model))
-    .rejects.toMatchObject({ code: 'MAIL_TOOL_POLICY_INVALID' });
+  await expect(collect(await new PiCoreAgentLoop(gateway).run([{ role: 'user', content: 'test' }], model)))
+    .rejects.toMatchObject({ code: 'TOOL_DISCLOSURE_POLICY_INVALID' });
   expect(model).not.toHaveBeenCalled();
 });
 
 
-it('rejects Desktop discovery batched with another tool before any side effects', async () => {
+it('blocks Desktop discovery batched with another tool and lets the model retry', async () => {
   const called = jest.fn(async () => ({ content: 'must-not-run' }));
   const loop = new PiCoreAgentLoop({
     listTools: async () => [
@@ -798,16 +823,41 @@ it('rejects Desktop discovery batched with another tool before any side effects'
     ],
     callTool: called,
   });
+  let round = 0;
   const run = await loop.run(
     [{ role: 'user', content: 'find host' }],
-    async () => (async function* () {
-      yield { type: 'tool-call' as const, callId: 'one', name: 'mira_desktop_hosts', arguments: '{}' };
-      yield { type: 'tool-call' as const, callId: 'two', name: 'read_file', arguments: '{}' };
-      yield { type: 'finish' as const, reason: 'tool_calls' };
-    })(),
+    async () => {
+      round += 1;
+      if (round === 1) {
+        return (async function* () {
+          yield { type: 'tool-call' as const, callId: 'one', name: 'mira_desktop_hosts', arguments: '{}' };
+          yield { type: 'tool-call' as const, callId: 'two', name: 'read_file', arguments: '{}' };
+          yield { type: 'finish' as const, reason: 'tool_calls' };
+        })();
+      }
+      return (async function* () {
+        yield { type: 'text-delta' as const, delta: 're-issued separately' };
+        yield { type: 'finish' as const, reason: 'stop' };
+      })();
+    },
   );
-  await expect(collect(run)).rejects.toMatchObject({
-    code: 'CLOUD_HOST_DISCOVERY_EXCLUSIVE',
-  });
+  const events = await collect(run);
   expect(called).not.toHaveBeenCalled();
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      type: 'tool-result',
+      callId: 'one',
+      name: 'mira_desktop_hosts',
+      failed: true,
+      errorCode: 'CLOUD_HOST_DISCOVERY_EXCLUSIVE',
+    }),
+    expect.objectContaining({
+      type: 'tool-result',
+      callId: 'two',
+      name: 'read_file',
+      failed: true,
+      errorCode: 'CLOUD_HOST_DISCOVERY_EXCLUSIVE',
+    }),
+    { type: 'finish', reason: 'stop' },
+  ]));
 });

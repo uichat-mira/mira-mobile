@@ -1,7 +1,6 @@
 import type { MiraHostApi } from '../api/miraHost';
 import { RemoteHostError } from '../api/remoteHttp';
 import { ToolGatewayError } from '../tools/toolGatewayClient';
-import { ToolPolicyError } from '../tools/toolPolicy';
 import type { RuntimeKind } from '../runtime/conversationRuntime';
 import type { Session } from '../types';
 
@@ -165,6 +164,9 @@ export const getChatSendErrorMessage = (
     }
     if (error.code === 'TOOL_NOT_AVAILABLE') return '这个工具当前不可用';
     if (error.code === 'TOOL_STREAM_INCOMPLETE') return '工具连接中断，可重新发送';
+    if (error.code === 'TOOL_EXECUTION_UNCERTAIN') {
+      return '工具执行结果无法确认，操作可能已经生效。请先核对服务端实际状态，不要直接重试。';
+    }
     if (error.code === 'TOOL_APPROVAL_UNCERTAIN') {
       return '工具审批结果暂时无法确认，请刷新状态后再决定是否重试';
     }
@@ -186,16 +188,6 @@ export const getChatSendErrorMessage = (
       return error.suggestedAction || WEB_ERROR_MESSAGES[error.code];
     }
     return error.message || '远程工具执行失败，请重试';
-  }
-
-  if (error instanceof ToolPolicyError) {
-    if (error.message.includes('arguments')) {
-      return '工具参数无效，本轮已停止';
-    }
-    if (error.message.includes('not allowed')) {
-      return '模型请求了未授权工具，本轮已停止';
-    }
-    return '工具调用不符合当前安全策略，本轮已停止';
   }
 
   if (

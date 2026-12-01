@@ -19,6 +19,7 @@ export interface LocalProviderExecutor {
   streamMessages(
     messages: readonly OpenAiMessage[],
     tools?: readonly OpenAiTool[],
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<RuntimeEvent>>;
 }
 
@@ -70,11 +71,12 @@ export function createLocalProviderExecutor(
 ): LocalProviderExecutor {
   return {
     client,
-    async streamMessages(messages, tools) {
+    async streamMessages(messages, tools, signal) {
       return client.streamMessages(
         tools === undefined
           ? { model: config.model, messages: [...messages] }
           : { model: config.model, messages: [...messages], tools: [...tools] },
+        signal,
       );
     },
   };

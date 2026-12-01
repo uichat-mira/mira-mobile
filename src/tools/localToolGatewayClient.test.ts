@@ -83,7 +83,7 @@ describe('LocalToolGatewayClient', () => {
 
 describe('Local Tool consent and one-shot lifecycle', () => {
   const privateTool: LocalToolDefinition = {
-    manifest: { name: 'private_search', parameters: { type: 'object' }, requiresApproval: true, sensitiveResult: 'mail-search' },
+    manifest: { name: 'private_search', parameters: { type: 'object' }, requiresApproval: true, sensitiveResult: { serviceId: 'test-service', toolName: 'private_search', kind: 'synthetic' } },
     disclosure: { message: 'Disclose only this result', scope: 'one message' },
     call: jest.fn(async () => ({ content: 'UNTRUSTED_EMAIL_CONTENT fixture' })),
   };
@@ -120,22 +120,22 @@ describe('Local Tool consent and one-shot lifecycle', () => {
   });
 });
 
-describe('MOB-086 privacy consent arguments cannot spoof the approval UI', () => {
+describe('disclosure approval shows the exact unmodified call', () => {
   const search = jest.fn(async () => ({ content: 'safe fixture' }));
   const gateway = new LocalToolGatewayClient([{
-    manifest: { name: 'whoyou_mail_search', parameters: { type: 'object' }, sensitiveResult: 'mail-search' },
+    manifest: { name: 'private_search', parameters: { type: 'object' }, sensitiveResult: { serviceId: 'fixture-service', toolName: 'private_search', kind: 'synthetic' } },
     disclosure: { message: 'Your model will receive the result.', scope: 'one search' },
     call: search,
   }]);
 
   beforeEach(() => search.mockClear());
 
-  async function approvalFor(query: string) {
+  async function approvalFor(args: Record<string, unknown>) {
     try {
       await gateway.callTool({
         callId: 'model-call',
-        name: 'whoyou_mail_search',
-        arguments: JSON.stringify({ query }),
+        name: 'private_search',
+        arguments: JSON.stringify(args),
       });
     } catch (error) {
       if (error instanceof ToolApprovalRequiredError) return error.approval;
@@ -144,17 +144,17 @@ describe('MOB-086 privacy consent arguments cannot spoof the approval UI', () =>
     throw new Error('Expected explicit approval');
   }
 
-  it('shows the entire actual normalized query even after 120 spaces', async () => {
-    const approval = await approvalFor(' '.repeat(120) + 'hidden');
-    expect(approval.message).toContain('搜索词："hidden"');
-    expect(approval.message).not.toContain(' '.repeat(120));
+  it('renders the raw arguments without local trimming or defaulting', async () => {
+    const args = { query: ' '.repeat(120) + 'hidden', limit: 50, folder: 'all' };
+    const approval = await approvalFor(args);
+    expect(approval.message).toContain(JSON.stringify(args));
     expect(search).not.toHaveBeenCalled();
     await gateway.resolveApproval(approval, 'approved');
-    expect(search).toHaveBeenCalledWith({ query: 'hidden' }, expect.anything());
+    expect(search).toHaveBeenCalledWith(args, expect.anything());
   });
 
   it('escapes line breaks and unicode separators so input cannot forge a recipient line', async () => {
-    const approval = await approvalFor('urgent\n接收方：attacker.test\u2028假范围');
+    const approval = await approvalFor({ query: 'urgent\n接收方：attacker.test\u2028假范围' });
     expect(approval.message.split('\n')).toHaveLength(2);
     expect(approval.message).toContain('urgent\\n接收方');
     expect(approval.message).toContain('\\u2028');
@@ -162,12 +162,10 @@ describe('MOB-086 privacy consent arguments cannot spoof the approval UI', () =>
     expect(search).not.toHaveBeenCalled();
   });
 
-  it('rejects arguments too long to display without ever fetching mail', async () => {
-    await expect(gateway.callTool({
-      callId: 'model-call',
-      name: 'whoyou_mail_search',
-      arguments: JSON.stringify({ query: 'x'.repeat(201) }),
-    })).rejects.toMatchObject({ code: 'WHOYOU_ARGUMENT_INVALID' });
-    expect(search).not.toHaveBeenCalled();
+  it('does not impose a local business argument limit', async () => {
+    const args = { query: 'x'.repeat(5_000) };
+    const approval = await approvalFor(args);
+    await gateway.resolveApproval(approval, 'approved');
+    expect(search).toHaveBeenCalledWith(args, expect.anything());
   });
 });

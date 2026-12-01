@@ -7,6 +7,7 @@ const home = readSource('src/shiyan/ShiyanHomeScreen.tsx');
 const detail = readSource('src/shiyan/ShiyanTaskDetailScreen.tsx');
 const wrapper = readSource('src/shiyan/ShiyanTaskDetailWithDeliveryScreen.tsx');
 const sheet = readSource('src/shiyan/ShiyanActionSheet.tsx');
+const editor = readSource('src/shiyan/ShiyanFinalDraftEditor.tsx');
 
 describe('MOB-034 Shiyan secondary action hierarchy', () => {
   it('keeps home config in shortcuts without a duplicate More sheet', () => {
@@ -53,7 +54,9 @@ describe('MOB-034 Shiyan secondary action hierarchy', () => {
 
   it('keeps Final Draft editing primary and AI adjustment secondary', () => {
     expect(detail).toContain('styles.secondaryAction');
-    expect(detail).toContain('styles.primaryButton');
+    expect(detail).toContain('<ShiyanFinalDraftEditor');
+    expect(editor).toContain('styles.primaryButton');
+    expect(editor).toContain('disabled={saving}');
     expect(detail).toContain("key: 'manual-edit'");
     expect(detail).toContain("label: '手动编辑'");
     expect(detail).toContain("key: 'ai-adjust'");

@@ -9,6 +9,10 @@ const pairingHookSource = readFileSync(
   resolve(process.cwd(), 'src/pairing/useRemotePairing.ts'),
   'utf8',
 );
+const authorizationSheetSource = readFileSync(
+  resolve(process.cwd(), 'src/pairing/PairingAuthorizationSheet.tsx'),
+  'utf8',
+);
 
 describe('MOB-036 pairing entry and authorization sheet contract', () => {
   it('keeps the default pairing page focused on scan and paste entry', () => {
@@ -22,10 +26,16 @@ describe('MOB-036 pairing entry and authorization sheet contract', () => {
 
   it('opens one authorization sheet after a valid pairing descriptor is loaded', () => {
     expect(source).toContain('setAuthorizationSheetOpen(true);');
+    expect(source).toContain('<PairingAuthorizationSheet');
     expect(source).toContain('visible={authorizationSheetOpen}');
-    expect(source).toContain('Mira 授权');
+    expect(source).toContain('onStart={startPairing}');
+    expect(source).toContain('onClose={handleAuthorizationClose}');
+    expect(authorizationSheetSource).toContain('Mira 授权');
     expect(source).toContain('已识别配对请求');
     expect(source).toContain('提交后，请在桌面端确认此设备。');
+    expect(authorizationSheetSource).toContain('primaryVisible ? (');
+    expect(authorizationSheetSource).toContain('disabled={primaryDisabled}');
+    expect(authorizationSheetSource).toContain('onPress={onStart}');
   });
 
   it('clears an unsubmitted descriptor when the authorization sheet is closed', () => {

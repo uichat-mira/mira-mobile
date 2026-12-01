@@ -15,7 +15,7 @@ import type { LocalProviderExecutor } from './localProviderExecution';
 // successful chat reply into a failed one.
 
 const isCompletedAssistantFinishReason = (reason: string | null): boolean =>
-  reason === 'stop' || reason === null;
+  reason === 'stop';
 
 export interface LocalTurnCompletion {
   content: string;

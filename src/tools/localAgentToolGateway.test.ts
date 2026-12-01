@@ -37,7 +37,7 @@ import {
   McpServiceBinding,
   type McpServiceDiscovery,
 } from '../mcp/mcpServiceBinding';
-import { WhoYouError } from '../whoYou/whoYouError';
+import { McpProtocolError } from '../mcp/mcpProtocolClient';
 
 const localTool: ToolManifest = {
   name: 'web',
@@ -1370,7 +1370,11 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
         properties: { query: { type: 'string' } },
         additionalProperties: false,
       },
-      sensitiveResult: 'mail-search',
+      sensitiveResult: {
+        serviceId: 'who-you',
+        toolName: 'whoyou_mail_search',
+        kind: 'mailbox-search',
+      },
     },
     {
       name: 'whoyou_mail_message_get',
@@ -1381,7 +1385,11 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
         required: ['messageId'],
         additionalProperties: false,
       },
-      sensitiveResult: 'mail-body',
+      sensitiveResult: {
+        serviceId: 'who-you',
+        toolName: 'whoyou_mail_message_get',
+        kind: 'mailbox-message',
+      },
     },
   ];
   const approval: ToolApprovalRequest = {
@@ -1550,7 +1558,7 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
       local: mcpLocal(),
       mcp: {
         discover: jest.fn(async () => {
-          throw new WhoYouError('session_rejected', 'signed out');
+          throw new McpProtocolError('unavailable', 'signed out');
         }),
       },
     });
@@ -1565,11 +1573,35 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
     expect(discovered?.services?.[0].toolNames).toContain('whoyou_mail_search');
   });
 
+  it('propagates run cancellation into independent MCP discovery', async () => {
+    const controller = new AbortController();
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    let transportSignal: AbortSignal | undefined;
+    const discover: McpServiceDiscovery['discover'] = async ({ signal }) => {
+      transportSignal = signal;
+      entered();
+      await new Promise<void>((_resolve, reject) => {
+        signal?.addEventListener('abort', () =>
+          reject(new McpProtocolError('cancelled', 'fixture transport aborted')), { once: true });
+      });
+      throw new Error('unexpected discovery completion');
+    };
+    const selected = gateway(discoveryFixture(), {
+      local: localGateway(), mcp: { discover },
+    });
+    const pending = selected.discoverTools(controller.signal);
+    await started;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'TOOL_CANCELLED' });
+    expect(transportSignal?.aborted).toBe(true);
+  });
+
   it('keeps independent bindings usable when a sibling service fails', async () => {
     const selected = gateway(discoveryFixture(), {
       local: localGateway(),
       mcp: [
-        { discover: jest.fn(async () => { throw new WhoYouError('unavailable', 'offline'); }) },
+        { discover: jest.fn(async () => { throw new McpProtocolError('unavailable', 'offline'); }) },
         mcpDiscovery({
           service: mcpService, tools: mcpTools, catalogRevision: 'sibling-rev',
           degradation: 'none', accountId: 'account-a',
@@ -1653,7 +1685,7 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
   it('runs the complete read-only Who You chain through real Pi Core and the existing approval flow', async () => {
     const local: ToolGatewayClient = {
       listTools: jest.fn(async () => [localTool, ...mcpTools]),
-      callTool: jest.fn(async (request) => {
+      callTool: jest.fn(async (request, options) => {
         if (request.name === 'whoyou_mail_search' ||
             request.name === 'whoyou_mail_message_get') {
           throw new ToolApprovalRequiredError({
@@ -1662,6 +1694,8 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
             name: request.name,
             arguments: request.arguments,
             message: 'send mail data to the current model',
+            dataDisclosure: mcpTools.find(tool => tool.name === request.name)?.sensitiveResult,
+            recipient: options?.disclosureRecipient,
           });
         }
         return { content: 'local-result' };
@@ -1754,6 +1788,15 @@ describe('LocalAgentToolGateway trusted MCP service slice', () => {
     ]));
     expect(events.filter((event) => event.type === 'approval-required'))
       .toHaveLength(2);
+    expect(local.resolveApproval).toHaveBeenCalledTimes(2);
+    for (const [permit, decision, options] of jest.mocked(local.resolveApproval!).mock.calls) {
+      expect(permit.dataDisclosure).toEqual(
+        mcpTools.find(tool => tool.name === permit.name)?.sensitiveResult,
+      );
+      expect(permit.recipient).toBe('当前 Local Provider');
+      expect(options?.disclosureRecipient).toBe(permit.recipient);
+      expect(decision).toBe('approved');
+    }
     expect(events).toEqual(expect.arrayContaining([
       expect.objectContaining({
         type: 'tool-result',

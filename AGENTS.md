@@ -26,7 +26,7 @@
 - Mira Host 的发现、地址配置、配对、认证和取消授权。
 - Remote Host 会话与 Agent 状态的移动端呈现和交互。
 - Local Provider 配置、设备侧凭据安全存储、本地会话与已定义的模型调用路径。
-- 已有 Mobile Agent Loop 的前台编排、运行状态呈现和移动端审批交互。
+- Local Provider 前台 Agent 的 Pi Core 适配、运行生命周期、通用 MCP 消费、本机工具、状态呈现与既有审批交互。
 - 必要的本地缓存、离线状态和设备安全存储。
 - 相机、相册、文件选择、通知、分享等移动设备能力。
 - Android 与 iOS 的平台适配，以及移动端构建、测试和发布基建。
@@ -41,13 +41,14 @@
 
 ### 当前关键边界
 
-- Local Provider API Key 留在 Mobile；Host Provider / Tool / MCP 凭据不得下发到 Mobile。
-- Mobile 可以编排已明确的本地 Agent Loop，但当前 Tool Gateway 仍以远程执行为主，实际工具执行权威属于 Host / Harness。
+- Local Provider API Key 留在 Mobile；Host / 服务端内部凭据不得下发到 Mobile。Mobile 只持有自身配对、账号授权和目标服务所需的受限凭据，不混用信任边界。
+- Model 决定工具语义选择，Pi Core 是 Local Provider 唯一工具循环；服务提供者拥有业务 Schema、权限、参数、执行与结果权威。Mobile 拥有本机工具与通用协议/身份/披露/运行生命周期适配，不复制远程业务规则、不新增语义拦截。Remote Host 的 Run 仍由 Host 所有。
 - 不在客户端伪造工具执行、审批结果或服务端状态。
 - 不凭想象定义并直接绑定尚未确认的 Mira API。
 - 不把认证令牌、模型密钥或敏感配置写入源码。
 
-产品或协议边界发生变化时，以实际代码 / 协议、对应 Issue 和仓库文档的最新合同为准，不沿用本文件中的过时描述。
+阅读入口见 [文档索引](docs/README.md)：[产品与架构方向](docs/mobile-0.4.0-product-decisions-and-research.md)、[Pi Core 当前实现](docs/engineering/pi-core-mobile-bridge.md)、[目录职责](docs/mobile-src-ownership.md) 各自维护其所属信息。
+已确认的方向与明确合同是约束；示例、实现文件名、历史切片、测试 fixture 和外部研究不自动成为约束，也不证明能力已验收。满足相同合同的更小实现可按任务授权采用，不能因示例擅自增加业务规则或改变权限。代码/配置/Runtime 描述现状，Issue 持有施工及验收合同；发现差异应指出并修正失效投影，不用现状倒推新的产品方向。
 
 ## 3. 当前交付原则
 

@@ -466,13 +466,14 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
       : options.mcpDirectory;
   }
 
-  async listTools(): Promise<readonly ToolManifest[]> {
-    return (await this.discoverTools()).tools;
+  async listTools(signal?: AbortSignal): Promise<readonly ToolManifest[]> {
+    return (await this.discoverTools(signal)).tools;
   }
 
-  async discoverTools(): Promise<ToolDiscoveryResult> {
+  async discoverTools(signal?: AbortSignal): Promise<ToolDiscoveryResult> {
+    assertDiscoveryActive(signal);
     if (this.pendingDiscovery) return this.pendingDiscovery;
-    const pending = this.discoverOnce();
+    const pending = this.discoverOnce(signal);
     this.pendingDiscovery = pending;
     try {
       return await pending;
@@ -502,7 +503,7 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     }
     const target = resolveToolDisclosureTarget(this.services, request);
     target.toolNames.forEach(name => this.assertDesktopToolStillActive(name));
-    const tools = await active.listTools();
+    const tools = await active.listTools(options?.signal);
     target.toolNames.forEach(name => this.assertDesktopToolStillActive(name));
     if (options?.signal?.aborted) {
       throw new ToolGatewayError('TOOL_CANCELLED', 'Tool disclosure was cancelled');
@@ -540,13 +541,14 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
       }
       // A model-discovered Host list is a clarification, not permission to run
       // any Desktop mutation. Confirm the Cloud account still owns its directory.
-      const directory = await this.entry.listHostCandidates();
+      const directory = await this.entry.listHostCandidates(options?.signal);
+      assertDiscoveryActive(options?.signal);
       if (directory.accountId !== this.pendingHostSelectionAccount) {
         throw hostChanged();
       }
       const probes = await Promise.all(directory.hosts
         .filter(candidate => candidate.availability === 'available')
-        .map(candidate => this.probeHost(directory.accountId, candidate)));
+        .map(candidate => this.probeHost(directory.accountId, candidate, options?.signal)));
       const usable = probes.filter(
         (probe): probe is Extract<ProbedHost, { status: 'usable' }> =>
           probe.status === 'usable',
@@ -564,7 +566,7 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
         // Only an Agent-requested discovery may hydrate Host tool schemas.
         // Keep their credential and Host binding inside the existing gateway.
         const selected = usable[0].candidate;
-        const discovery = await this.bindHost(directory.accountId, selected.hostId);
+        const discovery = await this.bindHost(directory.accountId, selected.hostId, options?.signal);
         return {
           content: 'Mira Desktop connected: ' + (selected.name ?? selected.hostId) +
             '. Authorized tools are now available for this Agent run.',
@@ -691,20 +693,21 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     };
   }
 
-  private async discoverOnce(): Promise<ToolDiscoveryResult> {
+  private async discoverOnce(signal?: AbortSignal): Promise<ToolDiscoveryResult> {
+    assertDiscoveryActive(signal);
     this.clearMcp();
     const context = this.cloudContext();
 
     if (context.desktopMode === 'none') {
-      // No Desktop transport is active. Local/compiled-in tools (including
-      // independent Cloud services such as Who-You mail) remain usable.
+      // No Desktop transport is active. Local/compiled-in tools and
+      // independently authorized Cloud MCP services remain usable.
       this.desktopTransportMode = null;
       this.desktopGeneration = 0;
       this.desktopToolNames = new Set();
       this.active = this.local;
       this.pendingHostSelectionAccount = null;
-      const tools = await this.local.listTools();
-      return this.withIndependentMcp({ tools, notices: [] }, [localService(tools)]);
+      const tools = await this.local.listTools(signal);
+      return this.withIndependentMcp({ tools, notices: [] }, [localService(tools)], [], signal);
     }
 
     if (context.desktopMode === 'direct') {
@@ -714,12 +717,12 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
       this.desktopGeneration = context.desktopGeneration ?? 0;
       this.desktopToolNames = new Set();
       this.active = this.local;
-      const localTools = await this.local.listTools();
+      const localTools = await this.local.listTools(signal);
       const desktopBinding = this.desktopMcp.direct(this.desktopGeneration);
       return this.withIndependentMcp(
         { tools: localTools, notices: [] },
         [localService(localTools)],
-        [desktopBinding],
+        [desktopBinding], signal,
       );
     }
 
@@ -730,15 +733,15 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
       // Cloud Relay cannot be active without a Cloud account. Do not silently
       // fall back to Direct; the user explicitly chose Cloud mode.
       this.active = this.local;
-      const tools = await this.local.listTools();
+      const tools = await this.local.listTools(signal);
       return this.withIndependentMcp({
         tools,
         notices: [{ code: 'cloud-tools-session-invalid' }],
-      }, [localService(tools)]);
+      }, [localService(tools)], [], signal);
     }
     if (!context.accountId) {
       this.active = this.local;
-      const tools = await this.local.listTools();
+      const tools = await this.local.listTools(signal);
       return this.withIndependentMcp({
         tools,
         notices: [{
@@ -746,11 +749,11 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
             ? 'cloud-tools-session-invalid'
             : 'cloud-tools-unavailable',
         }],
-      }, [localService(tools)]);
+      }, [localService(tools)], [], signal);
     }
 
     if (context.cloudSessionInvalid) {
-      return this.localOnly('cloud-tools-session-invalid');
+      return this.localOnly('cloud-tools-session-invalid', signal);
     }
     const accountId = context.accountId;
     // A numbered/name reply to our immediately preceding Host list is explicit
@@ -759,22 +762,22 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
       this.selectionText, this.previousAssistantText,
     )) {
       try {
-        return await this.discoverCloudHost(accountId);
+        return await this.discoverCloudHost(accountId, signal);
       } catch (error) {
         const notice = cloudNoticeFor(error);
         if (!notice) throw error;
-        return this.localOnly(notice);
+        return this.localOnly(notice, signal);
       }
     }
     this.pendingHostSelectionAccount = accountId;
-    const localTools = await this.local.listTools();
+    const localTools = await this.local.listTools(signal);
     this.active = this.local;
     if (localTools.some(tool => tool.name === DESKTOP_HOST_DISCOVERY_TOOL)) {
       throw new ToolGatewayError('TOOL_NAME_COLLISION',
         'Desktop discovery tool collides with an existing local tool');
     }
     const tools = [...localTools, DESKTOP_HOST_DISCOVERY_MANIFEST];
-    return this.withIndependentMcp({ tools, notices: [] }, [localService(tools)]);
+    return this.withIndependentMcp({ tools, notices: [] }, [localService(tools)], [], signal);
   }
 
   /**
@@ -811,180 +814,192 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     discovery: ToolDiscoveryResult,
     services: readonly ToolServiceDescriptor[],
     additionalBindings: readonly McpServiceBinding[] = [],
+    signal?: AbortSignal,
   ): Promise<ToolDiscoveryResult> {
+    assertDiscoveryActive(signal);
     const context = this.cloudContext();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), MCP_DISCOVERY_TIMEOUT_MS);
-    const directoryBindings = await this.directoryBindings(context, controller.signal);
-    const eligible = [
-      ...this.mcp,
-      ...additionalBindings,
-      ...directoryBindings,
-    ].filter((binding) => {
-      if (!binding.requiresCloudAccount) return true;
-      return Boolean(context.accountId) &&
-        !context.explicitlySignedOut &&
-        !context.cloudSessionInvalid;
-    });
-    if (eligible.length === 0) {
-      clearTimeout(timer);
-      this.clearMcp();
-      return this.withCatalog(discovery, services);
-    }
-
-    let outcomes: McpServiceBindingOutcome[];
+    const abort = () => controller.abort();
+    signal?.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(abort, MCP_DISCOVERY_TIMEOUT_MS);
     try {
-      outcomes = await Promise.all(eligible.map((binding) =>
-        binding.discover({ accountId: context.accountId, signal: controller.signal }),
-      ));
-    } finally {
-      clearTimeout(timer);
-    }
-
-    const current = this.cloudContext();
-    const hasCloudBoundService = eligible.some(
-      binding => binding.requiresCloudAccount,
-    );
-    if (
-      hasCloudBoundService &&
-      (current.accountId !== context.accountId ||
-        current.explicitlySignedOut ||
-        (current.cloudSessionInvalid ?? false) !==
-          (context.cloudSessionInvalid ?? false))
-    ) {
-      this.clearMcp();
-      throw hostChanged();
-    }
-
-    const notices: Array<{ code: ToolDiscoveryNoticeCode }> = [
-      ...discovery.notices,
-    ];
-    const ready: Array<ActiveMcpBinding & { visibleTools: readonly ToolManifest[] }> = [];
-    for (let index = 0; index < outcomes.length; index += 1) {
-      const outcome = outcomes[index];
-      if (outcome.status !== 'ready') {
-        if (outcome.notice) notices.push({ code: outcome.notice });
-        continue;
+      const directoryBindings = await this.directoryBindings(context, controller.signal);
+      assertDiscoveryActive(signal);
+      const eligible = [
+        ...this.mcp,
+        ...additionalBindings,
+        ...directoryBindings,
+      ].filter((binding) => {
+        if (!binding.requiresCloudAccount) return true;
+        return Boolean(context.accountId) &&
+          !context.explicitlySignedOut &&
+          !context.cloudSessionInvalid;
+      });
+      if (eligible.length === 0) {
+        clearTimeout(timer);
+        this.clearMcp();
+        return this.withCatalog(discovery, services);
       }
-      if (outcome.snapshot.tools.length === 0) {
-        notices.push({ code: 'mcp-service-degraded' });
-        continue;
-      }
+
+      let outcomes: McpServiceBindingOutcome[];
       try {
-        const visibleTools = await outcome.gateway.listTools();
-        ready.push({ ...outcome, binding: eligible[index], visibleTools });
-      } catch {
-        // Lost authority discovered after the async handshake affects only
-        // this binding; sibling services and local tools stay usable.
+        outcomes = await Promise.all(eligible.map((binding) =>
+          binding.discover({ accountId: context.accountId, signal: controller.signal }),
+        ));
+      } finally {
+        clearTimeout(timer);
       }
-    }
 
-    ready.sort((left, right) => {
-      const byId = left.serviceTypeId.localeCompare(right.serviceTypeId);
-      return byId !== 0
-        ? byId
-        : (left.snapshot.bindingKey ?? '').localeCompare(
-            right.snapshot.bindingKey ?? '',
-          );
-    });
-
-    const serviceIds = new Set<string>();
-    for (const entry of ready) {
-      if (serviceIds.has(entry.gateway.serviceId)) {
-        throw new ToolGatewayError(
-          'TOOL_SERVICE_INVALID',
-          `More than one MCP binding claims service ${entry.gateway.serviceId}`,
-        );
+      assertDiscoveryActive(signal);
+      const current = this.cloudContext();
+      const hasCloudBoundService = eligible.some(
+        binding => binding.requiresCloudAccount,
+      );
+      if (
+        hasCloudBoundService &&
+        (current.accountId !== context.accountId ||
+          current.explicitlySignedOut ||
+          (current.cloudSessionInvalid ?? false) !==
+            (context.cloudSessionInvalid ?? false))
+      ) {
+        this.clearMcp();
+        throw hostChanged();
       }
-      serviceIds.add(entry.gateway.serviceId);
-    }
-    const aliased = await this.aliasCollidingMcpTools(ready, discovery.tools);
-    ready.splice(0, ready.length, ...aliased);
 
-    const ownedNames = new Set<string>();
-    for (const entry of ready) {
-      for (const name of entry.gateway.ownedToolNames) {
-        if (ownedNames.has(name)) {
+      const notices: Array<{ code: ToolDiscoveryNoticeCode }> = [
+        ...discovery.notices,
+      ];
+      const ready: Array<ActiveMcpBinding & { visibleTools: readonly ToolManifest[] }> = [];
+      for (let index = 0; index < outcomes.length; index += 1) {
+        const outcome = outcomes[index];
+        if (outcome.status !== 'ready') {
+          if (outcome.notice) notices.push({ code: outcome.notice });
+          continue;
+        }
+        if (outcome.snapshot.tools.length === 0) {
+          notices.push({ code: 'mcp-service-degraded' });
+          continue;
+        }
+        try {
+          const visibleTools = await outcome.gateway.listTools();
+          ready.push({ ...outcome, binding: eligible[index], visibleTools });
+        } catch {
+          // Lost authority discovered after the async handshake affects only
+          // this binding; sibling services and local tools stay usable.
+        }
+      }
+
+      ready.sort((left, right) => {
+        const byId = left.serviceTypeId.localeCompare(right.serviceTypeId);
+        return byId !== 0
+          ? byId
+          : (left.snapshot.bindingKey ?? '').localeCompare(
+              right.snapshot.bindingKey ?? '',
+            );
+      });
+
+      const serviceIds = new Set<string>();
+      for (const entry of ready) {
+        if (serviceIds.has(entry.gateway.serviceId)) {
           throw new ToolGatewayError(
-            'TOOL_NAME_COLLISION',
-            `MCP tool ${name} is declared by more than one service`,
+            'TOOL_SERVICE_INVALID',
+            `More than one MCP binding claims service ${entry.gateway.serviceId}`,
           );
         }
-        ownedNames.add(name);
+        serviceIds.add(entry.gateway.serviceId);
       }
-      if (ownedNames.has(DESKTOP_HOST_DISCOVERY_TOOL)) {
-        throw new ToolGatewayError(
-          'TOOL_NAME_COLLISION',
-          'MCP tool collides with Desktop discovery',
-        );
-      }
-    }
+      const aliased = await this.aliasCollidingMcpTools(ready, discovery.tools);
+      assertDiscoveryActive(signal);
+      ready.splice(0, ready.length, ...aliased);
 
-    const existing = services.map((service) => {
-      // The old compiled-in read-only wrappers remain the authorized fallback;
-      // a verified MCP binding owns those names when available.
-      if (service.id === 'mira-mobile-local') {
-        return {
-          ...service,
-          toolNames: service.toolNames.filter((name) => !ownedNames.has(name)),
-        };
+      const ownedNames = new Set<string>();
+      for (const entry of ready) {
+        for (const name of entry.gateway.ownedToolNames) {
+          if (ownedNames.has(name)) {
+            throw new ToolGatewayError(
+              'TOOL_NAME_COLLISION',
+              `MCP tool ${name} is declared by more than one service`,
+            );
+          }
+          ownedNames.add(name);
+        }
+        if (ownedNames.has(DESKTOP_HOST_DISCOVERY_TOOL)) {
+          throw new ToolGatewayError(
+            'TOOL_NAME_COLLISION',
+            'MCP tool collides with Desktop discovery',
+          );
+        }
       }
-      if (service.toolNames.some((name) => ownedNames.has(name))) {
-        throw new ToolGatewayError(
-          'TOOL_NAME_COLLISION',
-          'Independent MCP and Desktop tool names collide',
-        );
+
+      const existing = services.map((service) => {
+        // The old compiled-in read-only wrappers remain the authorized fallback;
+        // a verified MCP binding owns those names when available.
+        if (service.id === 'mira-mobile-local') {
+          return {
+            ...service,
+            toolNames: service.toolNames.filter((name) => !ownedNames.has(name)),
+          };
+        }
+        if (service.toolNames.some((name) => ownedNames.has(name))) {
+          throw new ToolGatewayError(
+            'TOOL_NAME_COLLISION',
+            'Independent MCP and Desktop tool names collide',
+          );
+        }
+        return service;
+      });
+
+      const active: ActiveMcpBinding[] = ready.map((entry) => ({
+        status: 'ready',
+        serviceTypeId: entry.serviceTypeId,
+        gateway: entry.gateway,
+        snapshot: entry.snapshot,
+        fromCache: entry.fromCache,
+        binding: entry.binding,
+      }));
+      const previousNames = new Set<string>();
+      for (const binding of this.mcpBindings) {
+        for (const name of binding.gateway.ownedToolNames) previousNames.add(name);
       }
-      return service;
-    });
+      for (const name of previousNames) {
+        if (!ownedNames.has(name)) this.orphanedMcpToolNames.add(name);
+      }
+      for (const name of ownedNames) this.orphanedMcpToolNames.delete(name);
+      this.mcpBindings = active;
+      if (active.length === 0) {
+        return this.withCatalog({ ...discovery, notices }, services);
+      }
 
-    const active: ActiveMcpBinding[] = ready.map((entry) => ({
-      status: 'ready',
-      serviceTypeId: entry.serviceTypeId,
-      gateway: entry.gateway,
-      snapshot: entry.snapshot,
-      fromCache: entry.fromCache,
-      binding: entry.binding,
-    }));
-    const previousNames = new Set<string>();
-    for (const binding of this.mcpBindings) {
-      for (const name of binding.gateway.ownedToolNames) previousNames.add(name);
+      const revisions = active.map(
+        (entry) => entry.gateway.catalogRevision,
+      );
+      const bindingRevision = revisions.length === 1
+        ? revisions[0]
+        : active.map((entry) =>
+            `${entry.gateway.serviceId}@${entry.gateway.catalogRevision}`).join('|');
+      const revision = this.catalogRevision === undefined
+        ? bindingRevision
+        : bindingRevision + ':' + String(++this.revision);
+      const tools = discovery.tools.filter((tool) => !ownedNames.has(tool.name));
+      const visible = ready.flatMap((entry) => entry.visibleTools);
+      // Preserve the existing public initial order: local tools, MCP visible
+      // tools, then optional Desktop discovery.
+      const discoverDesktop = tools.filter(
+        (tool) => tool.name === DESKTOP_HOST_DISCOVERY_TOOL,
+      );
+      return this.withCatalog({
+        ...discovery,
+        notices,
+        tools: [
+          ...tools.filter((tool) => tool.name !== DESKTOP_HOST_DISCOVERY_TOOL),
+          ...visible,
+          ...discoverDesktop,
+        ],
+      }, [...existing, ...active.map((entry) => entry.gateway.service)], revision);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
     }
-    for (const name of previousNames) {
-      if (!ownedNames.has(name)) this.orphanedMcpToolNames.add(name);
-    }
-    for (const name of ownedNames) this.orphanedMcpToolNames.delete(name);
-    this.mcpBindings = active;
-    if (active.length === 0) {
-      return this.withCatalog({ ...discovery, notices }, services);
-    }
-
-    const revisions = active.map(
-      (entry) => entry.gateway.catalogRevision,
-    );
-    const bindingRevision = revisions.length === 1
-      ? revisions[0]
-      : active.map((entry) =>
-          `${entry.gateway.serviceId}@${entry.gateway.catalogRevision}`).join('|');
-    const revision = this.catalogRevision === undefined
-      ? bindingRevision
-      : bindingRevision + ':' + String(++this.revision);
-    const tools = discovery.tools.filter((tool) => !ownedNames.has(tool.name));
-    const visible = ready.flatMap((entry) => entry.visibleTools);
-    // Preserve the existing public initial order: local tools, MCP visible
-    // tools, then optional Desktop discovery.
-    const discoverDesktop = tools.filter(
-      (tool) => tool.name === DESKTOP_HOST_DISCOVERY_TOOL,
-    );
-    return this.withCatalog({
-      ...discovery,
-      notices,
-      tools: [
-        ...tools.filter((tool) => tool.name !== DESKTOP_HOST_DISCOVERY_TOOL),
-        ...visible,
-        ...discoverDesktop,
-      ],
-    }, [...existing, ...active.map((entry) => entry.gateway.service)], revision);
   }
 
   /**
@@ -1050,11 +1065,13 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     this.mcpBindings = [];
   }
 
-  private async discoverCloudHost(accountId: string): Promise<ToolDiscoveryResult> {
-    const directory = await this.entry.listHostCandidates();
+  private async discoverCloudHost(accountId: string, signal?: AbortSignal): Promise<ToolDiscoveryResult> {
+    assertDiscoveryActive(signal);
+    const directory = await this.entry.listHostCandidates(signal);
+    assertDiscoveryActive(signal);
     if (directory.accountId !== accountId) throw hostChanged();
     if (directory.hosts.length === 0) {
-      return this.localOnly('cloud-tools-unavailable');
+      return this.localOnly('cloud-tools-unavailable', signal);
     }
 
     const numbered = previousHostChoice(
@@ -1067,68 +1084,71 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
           hostMentionedIn(candidate, this.selectionText))
       : [];
     if (mentioned.length === 1) {
-      return this.resolveMentionedHost(accountId, mentioned[0]);
+      return this.resolveMentionedHost(accountId, mentioned[0], signal);
     }
 
     const online = sortHostCandidates(
       directory.hosts.filter(candidate => candidate.availability === 'available'),
     );
     if (online.length === 0) {
-      return this.localOnly('cloud-tools-unavailable');
+      return this.localOnly('cloud-tools-unavailable', signal);
     }
     if (online.length === 1) {
-      return this.resolveMentionedHost(accountId, online[0]);
+      return this.resolveMentionedHost(accountId, online[0], signal);
     }
     if (mentioned.length > 1) {
       // The user text points at more than one real Host; do not guess.
       const probes = await Promise.all(
-        online.map(candidate => this.probeHost(accountId, candidate)),
+        online.map(candidate => this.probeHost(accountId, candidate, signal)),
       );
-      return this.ambiguousHosts(probes);
+      return this.ambiguousHosts(probes, signal);
     }
 
     const probes = await Promise.all(
-      online.map(candidate => this.probeHost(accountId, candidate)),
+      online.map(candidate => this.probeHost(accountId, candidate, signal)),
     );
     const usable = probes.filter(
       (probe): probe is Extract<ProbedHost, { status: 'usable' }> =>
         probe.status === 'usable',
     );
     if (usable.length === 1) {
-      return this.bindHost(accountId, usable[0].candidate.hostId);
+      return this.bindHost(accountId, usable[0].candidate.hostId, signal);
     }
     if (usable.length > 1) {
-      return this.ambiguousHosts(usable);
+      return this.ambiguousHosts(usable, signal);
     }
     return this.localOnly(
       probes.every(probe => probe.status === 'unauthorized')
         ? 'cloud-tools-unauthorized'
-        : 'cloud-tools-unavailable',
+        : 'cloud-tools-unavailable', signal,
     );
   }
 
   private async resolveMentionedHost(
     accountId: string,
     candidate: CloudRelayHostCandidate,
+    signal?: AbortSignal,
   ): Promise<ToolDiscoveryResult> {
     if (candidate.availability !== 'available') {
-      return this.localOnly('cloud-tools-unavailable');
+      return this.localOnly('cloud-tools-unavailable', signal);
     }
-    const probe = await this.probeHost(accountId, candidate);
+    const probe = await this.probeHost(accountId, candidate, signal);
     if (probe.status === 'usable') {
-      return this.bindHost(accountId, candidate.hostId);
+      return this.bindHost(accountId, candidate.hostId, signal);
     }
     return this.localOnly(
       probe.status === 'unauthorized'
         ? 'cloud-tools-unauthorized'
-        : 'cloud-tools-unavailable',
+        : 'cloud-tools-unavailable', signal,
     );
   }
 
   private async probeHost(
     accountId: string,
     candidate: CloudRelayHostCandidate,
+    signal?: AbortSignal,
   ): Promise<ProbedHost> {
+    assertDiscoveryActive(signal);
     try {
       const outcome = await this.desktopMcp.cloud({
         accountId,
@@ -1138,7 +1158,8 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
         entry: this.entry,
         json: this.json,
         sse: this.sse,
-      }).discover({ accountId });
+      }).discover({ accountId, ...(signal ? { signal } : {}) });
+      assertDiscoveryActive(signal);
       if (outcome.status !== 'ready') {
         if (outcome.error) throw outcome.error;
         throw new ToolGatewayError(
@@ -1153,6 +1174,7 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
         toolNames: snapshot.tools.map(tool => tool.name),
       };
     } catch (error) {
+      assertDiscoveryActive(signal);
       const status = desktopMcpProbeFailure(error);
       if (!status) throw error;
       return { status, candidate };
@@ -1161,7 +1183,9 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
 
   private async ambiguousHosts(
     probes: readonly ProbedHost[],
+    signal?: AbortSignal,
   ): Promise<ToolDiscoveryResult> {
+    assertDiscoveryActive(signal);
     const usable = probes.filter(
       (probe): probe is Extract<ProbedHost, { status: 'usable' }> =>
         probe.status === 'usable',
@@ -1170,7 +1194,7 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
       return this.localOnly(
         probes.length > 0 && probes.every(probe => probe.status === 'unauthorized')
           ? 'cloud-tools-unauthorized'
-          : 'cloud-tools-unavailable',
+          : 'cloud-tools-unavailable', signal,
       );
     }
     this.pendingHostSelectionAccount = this.cloudContext().accountId;
@@ -1178,7 +1202,7 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     this.desktopGeneration = this.cloudContext().desktopGeneration ?? 0;
     this.desktopToolNames = new Set();
     this.active = this.local;
-    const localTools = await this.local.listTools();
+    const localTools = await this.local.listTools(signal);
     if (localTools.some(tool => tool.name === DESKTOP_HOST_DISCOVERY_TOOL)) {
       throw new ToolGatewayError('TOOL_NAME_COLLISION',
         'Desktop discovery tool collides with an existing local tool');
@@ -1188,13 +1212,15 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
       tools,
       notices: [],
       hostCandidates: candidateProjection(usable),
-    }, [localService(tools)]);
+    }, [localService(tools)], [], signal);
   }
 
   private async bindHost(
     accountId: string,
     hostId: string,
+    signal?: AbortSignal,
   ): Promise<ToolDiscoveryResult> {
+    assertDiscoveryActive(signal);
     const current = this.cloudContext();
     if (
       current.desktopMode !== 'cloud' ||
@@ -1207,7 +1233,7 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     this.desktopGeneration = current.desktopGeneration ?? 0;
     this.desktopToolNames = new Set();
     this.active = this.local;
-    const localTools = await this.local.listTools();
+    const localTools = await this.local.listTools(signal);
     const desktopBinding = this.desktopMcp.cloud({
       accountId,
       hostId,
@@ -1220,24 +1246,30 @@ export class LocalAgentToolGateway implements ToolGatewayClient {
     return this.withIndependentMcp(
       { tools: localTools, notices: [] },
       [localService(localTools)],
-      [desktopBinding],
+      [desktopBinding], signal,
     );
   }
 
   private async localOnly(
     code: ToolDiscoveryNoticeCode,
+    signal?: AbortSignal,
   ): Promise<ToolDiscoveryResult> {
+    assertDiscoveryActive(signal);
     this.desktopTransportMode = null;
     this.desktopGeneration = 0;
     this.desktopToolNames = new Set();
     this.active = this.local;
-    const tools = await this.local.listTools();
+    const tools = await this.local.listTools(signal);
     return this.withIndependentMcp({
       tools,
       notices: [{ code }],
-    }, [localService(tools)]);
+    }, [localService(tools)], [], signal);
   }
 }
+
+const assertDiscoveryActive = (signal?: AbortSignal): void => {
+  if (signal?.aborted) throw new ToolGatewayError('TOOL_CANCELLED', 'Tool discovery was cancelled');
+};
 
 const hostChanged = (): RemoteHostError =>
   new RemoteHostError(

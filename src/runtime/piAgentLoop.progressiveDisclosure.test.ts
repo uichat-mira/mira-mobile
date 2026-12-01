@@ -263,8 +263,11 @@ describe('Pi Core service/capability/tool disclosure', () => {
     ));
 
     expect(offered[0]).toEqual([TOOL_DISCLOSURE_TOOL]);
-    expect(offered[1]).toEqual(['remote_search', TOOL_DISCLOSURE_TOOL]);
-    expect(offered[2]).toEqual(['remote_search', TOOL_DISCLOSURE_TOOL]);
+    // Pi's transcript preserves an existing declaration's position and appends
+    // newly disclosed tools. Verify the actual provider projection, not a
+    // separately ordered manifest array.
+    expect(offered[1]).toEqual([TOOL_DISCLOSURE_TOOL, 'remote_search']);
+    expect(offered[2]).toEqual([TOOL_DISCLOSURE_TOOL, 'remote_search']);
     expect(offered[3]).toEqual(['remote_search', 'remote_admin']);
     expect(discloseTools).toHaveBeenCalledTimes(2);
     expect(callTool.mock.calls.map(call => call[0].name))
@@ -418,7 +421,7 @@ describe('Pi Core service/capability/tool disclosure', () => {
     expect(discloseTools).not.toHaveBeenCalled();
   });
 
-  it('surfaces a stale trusted catalog instead of reusing old disclosure', async () => {
+  it('returns a stale trusted catalog failure to the model instead of reusing old disclosure', async () => {
     const { client, callTool } = gateway({
       tools: [],
       services: [service],
@@ -431,19 +434,39 @@ describe('Pi Core service/capability/tool disclosure', () => {
         'trusted catalog revision changed',
       );
     });
-    const modelCall = jest.fn(async () => (async function* () {
-      yield toolCall('disclose-stale', TOOL_DISCLOSURE_TOOL, {
-        serviceId: 'svc-search',
-        capabilityId: 'search',
-      });
-      yield toolsCall();
-    })());
+    let round = 0;
+    const modelCall = jest.fn(async () => {
+      round += 1;
+      if (round === 1) {
+        return (async function* () {
+          yield toolCall('disclose-stale', TOOL_DISCLOSURE_TOOL, {
+            serviceId: 'svc-search',
+            capabilityId: 'search',
+          });
+          yield toolsCall();
+        })();
+      }
+      return (async function* () {
+        yield text('catalog changed; will rediscover');
+        yield stop();
+      })();
+    });
 
-    await expect(collect(await new PiCoreAgentLoop(client).run(
+    const events = await collect(await new PiCoreAgentLoop(client).run(
       [{ role: 'user', content: 'use stale catalog' }],
       modelCall,
-    ))).rejects.toMatchObject({ code: 'TOOL_DISCLOSURE_STALE' });
+    ));
     expect(callTool).not.toHaveBeenCalled();
+    expect(events).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        type: 'tool-result',
+        name: TOOL_DISCLOSURE_TOOL,
+        failed: true,
+        errorCode: 'TOOL_DISCLOSURE_STALE',
+      }),
+      { type: 'text-delta', delta: 'catalog changed; will rediscover' },
+      { type: 'finish', reason: 'stop' },
+    ]));
   });
 
   it('rejects an undeclared tool returned as a disclosure result', async () => {

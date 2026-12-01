@@ -1,3 +1,19 @@
+/**
+ * Trusted declaration that a tool result contains data owned by a real service
+ * instance. It binds the existing per-call disclosure approval and history
+ * protection to that trusted origin plus the canonical service tool, so a
+ * Mobile alias cannot change the protection. It is never derived from model
+ * text, tool-name prefixes or result content.
+ */
+export interface ToolSensitiveResultPolicy {
+  /** Opaque identity of the trusted service instance that owns the result. */
+  serviceId: string;
+  /** Canonical service tool name; a model-visible alias never replaces it. */
+  toolName: string;
+  /** Display-only data kind used in approval copy, never for access decisions. */
+  kind: string;
+}
+
 export interface ToolManifest {
   name: string;
   description?: string;
@@ -6,9 +22,10 @@ export interface ToolManifest {
   requiresApproval?: boolean;
   /**
    * Private data that requires the existing explicit disclosure approval before
-   * results reach a model. It never filters tools or authorizes later calls.
+   * results reach a model or persistent memory. It never filters tools or
+   * authorizes later calls.
    */
-  sensitiveResult?: 'mail-search' | 'mail-body';
+  sensitiveResult?: ToolSensitiveResultPolicy;
 }
 
 /**
@@ -47,6 +64,13 @@ export interface ToolCallRequest {
 
 export interface ToolCallResult {
   content: string;
+  /**
+   * The tool ran and returned a failure result. This is the standard MCP
+   * `isError` marker: the model sees `content` as an error result and may fix
+   * arguments, choose another tool or summarize partial success. It never means
+   * the call succeeded, and it does not by itself end the Agent run.
+   */
+  isError?: boolean;
   /** An Agent-requested Host discovery is shown as a deterministic clarification. */
   hostSelectionRequired?: boolean;
   /** Fresh, authorized candidates, re-checked when the model requests discovery. */
@@ -82,6 +106,16 @@ export interface ToolDisclosureResult {
   catalogRevision?: string;
 }
 
+export interface ToolCallOptions {
+  signal?: AbortSignal;
+  /**
+   * Trusted model recipient for a sensitive-result disclosure. It comes from
+   * run configuration, never from the model, and is part of the per-call
+   * disclosure permit.
+   */
+  disclosureRecipient?: string;
+}
+
 export interface ToolApprovalRequest {
   invocationId: string;
   callId: string;
@@ -89,6 +123,13 @@ export interface ToolApprovalRequest {
   arguments: string;
   message: string;
   scope?: string;
+  /**
+   * Present only for per-call sensitive-data disclosure. Approval resolution
+   * must match this exact trusted service/canonical-tool identity.
+   */
+  dataDisclosure?: ToolSensitiveResultPolicy;
+  /** Trusted recipient shown in the approval copy; never model text. */
+  recipient?: string;
 }
 
 export type ToolApprovalDecision = 'approved' | 'rejected';
@@ -166,13 +207,13 @@ export class RecoverableToolCallError extends ToolGatewayError {}
  * stays behind an adapter; model/provider credentials never enter this contract.
  */
 export interface ToolGatewayClient {
-  listTools(): Promise<readonly ToolManifest[]>;
+  listTools(signal?: AbortSignal): Promise<readonly ToolManifest[]>;
   /**
    * Discovery with partial-availability information. Gateways that can degrade
    * (for example local tools staying usable while the Host is unreachable)
    * implement this; callers fall back to `listTools()` when absent.
    */
-  discoverTools?(): Promise<ToolDiscoveryResult>;
+  discoverTools?(signal?: AbortSignal): Promise<ToolDiscoveryResult>;
   /**
    * Loads schemas for tools already declared by the trusted service catalog.
    * The model may skip this call for tools it already sees. Implementations
@@ -181,15 +222,15 @@ export interface ToolGatewayClient {
    */
   discloseTools?(
     request: ToolDisclosureRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolDisclosureResult>;
   callTool(
     request: ToolCallRequest,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolCallResult>;
   resolveApproval?(
     approval: ToolApprovalRequest,
     decision: ToolApprovalDecision,
-    options?: { signal?: AbortSignal },
+    options?: ToolCallOptions,
   ): Promise<ToolApprovalResolution>;
 }

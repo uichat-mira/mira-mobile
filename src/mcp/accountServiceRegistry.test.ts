@@ -5,6 +5,8 @@ import {
   TOOL_DISCLOSURE_TOOL,
   ToolApprovalRequiredError,
   type ToolGatewayClient,
+  type ToolCallRequest,
+  type ToolCallResult,
   type ToolManifest,
 } from '../tools/toolGatewayClient';
 import { LocalAgentToolGateway } from '../tools/localAgentToolGateway';
@@ -17,6 +19,21 @@ import {
   requestAccountServiceCredential,
 } from './accountServiceRegistry';
 import { MCP_PROTOCOL_VERSION } from './mcpProtocolClient';
+
+// Simulates a user decision on the actual gateway approval, not a bypass.
+const approvedCall = async (gateway: ToolGatewayClient, request: ToolCallRequest): Promise<ToolCallResult> => {
+  const options = { disclosureRecipient: 'fixture model' };
+  try {
+    await gateway.callTool(request, options);
+    throw new Error('Expected explicit account-service disclosure approval');
+  } catch (error) {
+    if (!(error instanceof ToolApprovalRequiredError) || !gateway.resolveApproval) throw error;
+    expect(error.approval.recipient).toBe(options.disclosureRecipient);
+    const resolution = await gateway.resolveApproval(error.approval, 'approved', options);
+    if (resolution.status !== 'completed') throw new Error('Approval did not complete');
+    return resolution.result;
+  }
+};
 
 const NOW = Date.parse('2026-11-24T10:00:00Z');
 const BASE_URL = 'https://cloud.test';
@@ -76,6 +93,8 @@ const definition = (input: {
   protocolVersion?: string;
   endpoint?: string;
   scopes?: string[];
+  capabilities?: Array<{ id: string; title: string; description?: string; toolRefs: string[] }>;
+  toolGovernance?: Array<{ toolRef: string; riskHints?: string[]; confirmationHint?: 'recommended' }>;
 }) => {
   const serviceId = input.serviceId;
   return {
@@ -90,6 +109,8 @@ const definition = (input: {
       endpoint: input.endpoint ?? `https://${serviceId}.example/mcp`,
     },
     scopes: input.scopes ?? canonical(serviceId)?.scopes ?? [`service:${serviceId}:read`],
+    ...(input.capabilities ? { capabilities: input.capabilities } : {}),
+    ...(input.toolGovernance ? { toolGovernance: input.toolGovernance } : {}),
   };
 };
 
@@ -102,10 +123,14 @@ const catalogBody = (services: Array<{
   protocolVersion?: string;
   endpoint?: string;
   scopes?: string[];
+  capabilities?: Array<{ id: string; title: string; description?: string; toolRefs: string[] }>;
+  toolGovernance?: Array<{ toolRef: string; riskHints?: string[]; confirmationHint?: 'recommended' }>;
+  appIconUrl?: string;
   revision?: number;
 }>) => ({
   services: services.map((entry) => ({
     ...definition(entry),
+    ...(entry.appIconUrl ? { appIconUrl: entry.appIconUrl } : {}),
     revision: entry.revision ?? 1,
     manifestRevision: 1,
   })),
@@ -142,6 +167,11 @@ const fetchFixture = (input: {
   toolsFor: (serviceId: string) => Array<Record<string, unknown>>;
   credential?: (serviceId: string, expectedRevision: number) => Response;
   tokenScopes?: (serviceId: string) => string[];
+  resultFor?: (
+    serviceId: string,
+    tool: string,
+    args: Record<string, unknown>,
+  ) => Record<string, unknown> | undefined;
 }): FetchFixture => {
   let catalogCount = 0;
   const credentialCalls: FetchFixture['credentialCalls'] = [];
@@ -194,13 +224,21 @@ const fetchFixture = (input: {
         arguments: request.params?.arguments ?? {},
       });
       if (serviceId === 'who-you') {
-        const structuredContent = request.params?.name === 'whoyou_whoami'
-          ? { accountId: ACCOUNT_ID, consumerId: ACCOUNT_ID, scopes: ['whoyou.read'] }
-          : request.params?.name === 'whoyou_mailbox_list'
-          ? { identities: [] }
-          : { messages: [], nextCursor: 'page-two-fixture' };
-        return mcpRpc(request.id, { content: [], structuredContent });
+        return mcpRpc(request.id, {
+          content: [{ type: 'text', text: '# Who You · mail search\n- coverage: fixture' }],
+          structuredContent: {
+            messages: [],
+            nextCursor: 'page-two-fixture',
+            coverage: { mailboxes: [], partial: false },
+          },
+        });
       }
+      const custom = input.resultFor?.(
+        serviceId,
+        request.params?.name ?? '',
+        request.params?.arguments ?? {},
+      );
+      if (custom) return mcpRpc(request.id, custom);
       return mcpRpc(request.id, {
         content: [{ type: 'text', text: `${serviceId}:${request.params?.name}` }],
       });
@@ -273,22 +311,54 @@ describe('Mira ID service registry catalog', () => {
       .toThrow('Mira ID returned an invalid service catalog');
   });
 
+  it('parses approved tool governance and rejects malformed declarations', () => {
+    const parsed = parseAccountServiceCatalog(catalogBody([{
+      serviceId: 'records',
+      capabilities: [{ id: 'records.read', title: 'Records', toolRefs: ['records_search'] }],
+      toolGovernance: [
+        { toolRef: 'records_search', riskHints: ['sensitive-data-read', 'future-hint'] },
+        { toolRef: 'records_get', confirmationHint: 'recommended' },
+      ],
+    }]));
+    expect(parsed[0]?.definition.toolGovernance).toEqual([
+      { toolRef: 'records_search', riskHints: ['sensitive-data-read', 'future-hint'] },
+      { toolRef: 'records_get', riskHints: [], confirmationHint: 'recommended' },
+    ]);
+
+    for (const invalid of [
+      { toolRef: '' },
+      { toolRef: 'records_search', riskHints: 'sensitive-data-read' },
+      { toolRef: 'records_search', riskHints: ['Not A Hint'] },
+      { toolRef: 'records_search', confirmationHint: 'required' },
+      { toolRef: 'records_search', unexpected: true },
+    ]) {
+      expect(parseAccountServiceCatalog(catalogBody([{
+        serviceId: 'records',
+        toolGovernance: [invalid as { toolRef: string }],
+      }]))).toEqual([]);
+    }
+  });
+
   it('projects verified manifest app names once per APP_ID, without requesting credentials or changing service identity', async () => {
     let services: unknown[] = [];
     const fixture = fetchFixture({ catalog: () => ({ services }), toolsFor });
     const registry = directory({ fetchImpl: fixture.fetchImpl });
     expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID })).toEqual([]);
     const one = { ...definition({ serviceId: 'mail', appId: 'app-fixture-one', displayName: '狐邮邮件服务' }),
-      projectId: 'independent-mail', appName: '狐邮 Who You', revision: 1, manifestRevision: 1 };
-    const archive = { ...definition({ serviceId: 'archive', appId: one.appId, displayName: '归档服务' }),
-      projectId: one.projectId, appName: one.appName, revision: 2, manifestRevision: 1 };
-    const two = { ...one, appId: 'app-fixture-two', appName: 'Another Mail Application' };
+      projectId: 'independent-mail', appName: '狐邮 Who You',
+      appIconUrl: 'https://mail.example/brand/icon.png', revision: 1, manifestRevision: 1 };
+    const archive = { ...definition({ serviceId: 'archive', appId: one.appId, displayName: '归档服务',
+      resource: one.resource, endpoint: one.protocol.endpoint }), projectId: one.projectId, appName: one.appName,
+      appIconUrl: one.appIconUrl, revision: 2, manifestRevision: 1 };
+    const two = { ...one, appId: 'app-fixture-two', appName: 'Another Mail Application',
+      resource: 'https://two.example/mcp', protocol: { ...one.protocol, endpoint: 'https://two.example/mcp' },
+      appIconUrl: 'https://two.example/icon.png' };
     services = [one, archive, two, { ...one, appId: 'app-fixture-desktop', targets: ['desktop'] },
       { ...one, appId: 'app-fixture-legacy', protocol: { ...one.protocol, version: '2025-06-18' } }];
     const visible = await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true });
     expect(visible).toEqual([
-      { appId: one.appId, name: '狐邮 Who You' },
-      { appId: two.appId, name: 'Another Mail Application' },
+      { appId: one.appId, name: '狐邮 Who You', iconUrl: one.appIconUrl },
+      { appId: two.appId, name: 'Another Mail Application', iconUrl: two.appIconUrl },
     ]);
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([one, archive, two].map(accountServiceIdentity));
@@ -301,12 +371,19 @@ describe('Mira ID service registry catalog', () => {
       .toEqual([archive, two].map(accountServiceIdentity));
     services = [two];
     expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true })).toEqual([visible[1]]);
+    services = [{ ...two, appIconUrl: undefined }];
+    expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true })).toEqual([
+      { appId: two.appId, name: two.appName, iconUrl: null },
+    ]);
     expect(fixture.credentialCalls).toEqual([]);
   });
 
   it('rejects missing or conflicting application metadata without guessing a plugin name', async () => {
-    const one = { ...definition({ serviceId: 'mail', appId: 'app-fixture-one' }), revision: 1, manifestRevision: 1 };
-    const two = { ...definition({ serviceId: 'archive', appId: one.appId }), revision: 1, manifestRevision: 1 };
+    const one = { ...definition({ serviceId: 'mail', appId: 'app-fixture-one' }),
+      appIconUrl: 'https://mail.example/icon.png', revision: 1, manifestRevision: 1 };
+    const two = { ...definition({ serviceId: 'archive', appId: one.appId, resource: one.resource,
+      endpoint: one.protocol.endpoint }), appName: one.appName, appIconUrl: one.appIconUrl,
+      revision: 1, manifestRevision: 1 };
     let services: unknown[] = [{ ...one, appName: undefined }];
     const fixture = fetchFixture({ catalog: () => ({ services }), toolsFor });
     const registry = directory({ fetchImpl: fixture.fetchImpl });
@@ -314,11 +391,28 @@ describe('Mira ID service registry catalog', () => {
       .rejects.toMatchObject({ code: 'SERVICE_CATALOG_APP_NAME_INVALID' });
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([accountServiceIdentity(one)]);
-    services = [{ ...one, appName: one.appName }, { ...two, appName: 'Conflicting application' }];
+    services = [one, { ...two, appName: 'Conflicting application' }];
     await expect(registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true }))
       .rejects.toMatchObject({ code: 'SERVICE_CATALOG_APP_NAME_CONFLICT' });
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([one, two].map(accountServiceIdentity));
+
+    services = [one, { ...two, appIconUrl: undefined }];
+    await expect(registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true }))
+      .rejects.toMatchObject({ code: 'SERVICE_CATALOG_APP_ICON_CONFLICT' });
+
+    for (const appIconUrl of [
+      'http://mail.example/icon.png',
+      'https://user:pass@mail.example/icon.png',
+      'https://mail.example/icon.png#fragment',
+      'https://other.example/icon.png',
+    ]) {
+      services = [{ ...one, appIconUrl }];
+      expect(await registry.listAuthorizedApplications({ accountId: ACCOUNT_ID, force: true }))
+        .toEqual([{ appId: one.appId, name: one.appName, iconUrl: null }]);
+      expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
+        .toEqual([accountServiceIdentity(one)]);
+    }
   });
 
   it('invalidates an already discovered binding when a UI refresh observes revocation before TTL', async () => {
@@ -409,7 +503,7 @@ describe('Mira ID service registry catalog', () => {
       { serviceId: 'notes', expectedRevision: 2 },
     ]);
     expect(fixture.catalogCalls()).toBe(1);
-    await expect(ready.gateway.callTool({
+    await expect(approvedCall(ready.gateway, {
       callId: 'notes-call',
       name: 'notes_lookup',
       arguments: '{"query":"mira"}',
@@ -418,6 +512,170 @@ describe('Mira ID service registry catalog', () => {
       endpoint: 'https://notes.example/mcp',
       tool: 'notes_lookup',
       arguments: { query: 'mira' },
+    }]);
+  });
+
+  it('forwards raw arguments and preserves structured and non-text results for an unclassified service', async () => {
+    const result = {
+      content: [
+        { type: 'text', text: 'first page' },
+        { type: 'resource', resource: { uri: 'fixture://next', text: 'resource payload' } },
+      ],
+      structuredContent: {
+        nextCursor: 'cursor-2',
+        coverage: { partial: true },
+      },
+    };
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{ serviceId: 'notes', revision: 2 }]),
+      toolsFor: () => [{
+        name: 'notes_page',
+        description: 'notes page',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            limit: { type: 'integer' },
+            folder: { type: 'string' },
+            cursor: { type: 'string' },
+          },
+        },
+      }],
+      resultFor: () => result,
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const ready = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(ready.status).toBe('ready');
+    if (ready.status !== 'ready') return;
+    const raw = { limit: 50, folder: 'all', cursor: 'cursor-1' };
+    const called = await approvedCall(ready.gateway, {
+      callId: 'raw-page',
+      name: 'notes_page',
+      arguments: JSON.stringify(raw),
+    });
+    expect(JSON.parse(called.content)).toEqual(result);
+    expect(fixture.mcpCalls).toEqual([{
+      endpoint: 'https://notes.example/mcp',
+      tool: 'notes_page',
+      arguments: raw,
+    }]);
+  });
+
+  it('keeps a standard service callable when optional governance is absent, but does not bypass disclosure', async () => {
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{
+        serviceId: 'records',
+        capabilities: [{ id: 'records.all', title: 'Records', toolRefs: ['records_search', 'records_delete'] }],
+        // Optional grouping cannot confer or remove business authorization.
+      }]),
+      toolsFor: () => [{
+        name: 'records_search',
+        description: 'Search records',
+        inputSchema: { type: 'object' },
+      }, {
+        name: 'records_delete',
+        description: 'Delete records',
+        inputSchema: { type: 'object' },
+      }],
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const ready = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(ready.status).toBe('ready');
+    if (ready.status !== 'ready') return;
+    expect(ready.snapshot.service.toolNames).toEqual(['records_search', 'records_delete']);
+    expect(ready.snapshot.tools.every(tool => tool.sensitiveResult?.kind === 'unclassified-account-service-result')).toBe(true);
+    await expect(ready.gateway.callTool({
+      callId: 'unclassified', name: 'records_search', arguments: '{}',
+    })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    expect(fixture.mcpCalls).toEqual([]);
+    await expect(approvedCall(ready.gateway, { callId: 'confirmed', name: 'records_search', arguments: '{}' }))
+      .resolves.toEqual({ content: 'records:records_search' });
+  });
+
+  it('follows dynamic tools/list schemas and ignores stale governance references', async () => {
+    let tools: Array<{
+      name: string;
+      description: string;
+      inputSchema: Record<string, unknown>;
+    }> = [{
+      name: 'records_search',
+      description: 'Search records',
+      inputSchema: { type: 'object', properties: { query: { type: 'string' } } },
+    }];
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{
+        serviceId: 'records',
+        capabilities: [{ id: 'records.read', title: 'Records', toolRefs: ['records_search', 'records_get'] }],
+        toolGovernance: [
+          { toolRef: 'records_search', riskHints: ['sensitive-data-read'] },
+          { toolRef: 'records_removed', riskHints: ['sensitive-data-read'] },
+        ],
+      }]),
+      toolsFor: () => tools,
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const first = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(first.status).toBe('ready');
+    if (first.status !== 'ready') return;
+    expect(first.snapshot.tools.map(tool => tool.name)).toEqual(['records_search']);
+    expect(first.snapshot.tools[0]?.sensitiveResult?.kind).toBe('sensitive-data-read');
+
+    tools = [{
+      name: 'records_get',
+      description: 'Read one record',
+      inputSchema: {
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        required: ['id'],
+      },
+    }];
+    binding.invalidate();
+    const second = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(second.status).toBe('ready');
+    if (second.status !== 'ready') return;
+    expect(second.snapshot.tools.map(tool => tool.name)).toEqual(['records_get']);
+    expect(second.snapshot.tools[0]?.parameters).toEqual(tools[0].inputSchema);
+    // A changed list without matching privacy metadata cannot bypass consent.
+    expect(second.snapshot.tools[0]?.sensitiveResult?.kind).toBe('unclassified-account-service-result');
+    await expect(second.gateway.callTool({ callId: 'missing-hint', name: 'records_get', arguments: '{"id":"fixture"}' }))
+      .rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    expect(fixture.mcpCalls).toEqual([]);
+  });
+
+  it('preserves a standard MCP isError result with its code and detail', async () => {
+    const failure = {
+      content: [{ type: 'text', text: 'E_QUERY_REJECTED: query FAIL is not accepted' }],
+      structuredContent: {
+        code: 'E_QUERY_REJECTED',
+        detail: { field: 'query', max: 50 },
+      },
+      isError: true,
+    };
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([{ serviceId: 'notes', revision: 2 }]),
+      toolsFor,
+      resultFor: () => failure,
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const [binding] = await registry.bindings({ accountId: ACCOUNT_ID });
+    const ready = await binding.discover({ accountId: ACCOUNT_ID });
+    expect(ready.status).toBe('ready');
+    if (ready.status !== 'ready') return;
+
+    const failed = await approvedCall(ready.gateway, {
+      callId: 'bad-query',
+      name: 'notes_lookup',
+      arguments: '{"query":"FAIL"}',
+    });
+
+    expect(failed.isError).toBe(true);
+    expect(JSON.parse(failed.content)).toEqual(failure);
+    expect(fixture.mcpCalls).toEqual([{
+      endpoint: 'https://notes.example/mcp',
+      tool: 'notes_lookup',
+      arguments: { query: 'FAIL' },
     }]);
   });
 
@@ -438,49 +696,115 @@ describe('Mira ID service registry catalog', () => {
     const right = await bindings[1].discover({ accountId: ACCOUNT_ID });
     if (left.status !== 'ready' || right.status !== 'ready') throw new Error('both bindings must be ready');
     const call = { callId: 'lookup', name: 'notes_lookup', arguments: '{}' };
-    await expect(left.gateway.callTool(call)).resolves.toEqual({ content: 'one:notes_lookup' });
-    await expect(right.gateway.callTool(call)).resolves.toEqual({ content: 'two:notes_lookup' });
+    await expect(approvedCall(left.gateway, call)).resolves.toEqual({ content: 'one:notes_lookup' });
+    await expect(approvedCall(right.gateway, call)).resolves.toEqual({ content: 'two:notes_lookup' });
     registrations = [b];
     now += 5 * 60_000 + 1;
     expect((await registry.bindings({ accountId: ACCOUNT_ID })).map(binding => binding.serviceTypeId))
       .toEqual([bindings[1].serviceTypeId]);
     await expect(left.gateway.callTool(call)).rejects.toMatchObject({ code: 'MCP_SERVICE_UNAUTHORIZED' });
-    await expect(right.gateway.callTool(call)).resolves.toEqual({ content: 'two:notes_lookup' });
+    await expect(approvedCall(right.gateway, call)).resolves.toEqual({ content: 'two:notes_lookup' });
     expect(fixture.mcpCalls.map(item => item.endpoint)).toEqual([a.endpoint, b.endpoint, b.endpoint]);
   });
 
-  it('uses one registered Who You binding, only approved mail schemas, and one-shot consent for each page', async () => {
+  it('routes raw arguments and keeps disclosure bound to a trusted per-tool declaration', async () => {
     let active = true;
     let now = NOW;
+    const searchTool = {
+      name: 'records_search',
+      description: 'Search private records',
+      inputSchema: { type: 'object' },
+    };
+    const getTool = {
+      name: 'records_get',
+      description: 'Read one private record',
+      inputSchema: { type: 'object' },
+    };
+    const listTool = {
+      name: 'records_list',
+      description: 'List public record names',
+      inputSchema: { type: 'object' },
+    };
     const fixture = fetchFixture({
-      catalog: () => catalogBody(active ? [{ serviceId: 'who-you' }] : []),
-      toolsFor: () => ['whoyou_whoami', 'whoyou_mailbox_list', 'whoyou_mail_search', 'whoyou_mail_message_get', 'whoyou_mail_send'].map(name => ({
-        name, description: name, inputSchema: { type: 'object' },
-      })),
+      catalog: () => catalogBody(active ? [{
+        serviceId: 'records',
+        capabilities: [{
+          id: 'records.read',
+          title: 'Record reading',
+          toolRefs: [searchTool.name, getTool.name, listTool.name],
+        }],
+        toolGovernance: [
+          { toolRef: searchTool.name, riskHints: ['sensitive-data-read'] },
+          { toolRef: getTool.name, riskHints: ['sensitive-data-read'] },
+          { toolRef: listTool.name, riskHints: ['external-side-effect'] },
+        ],
+      }] : []),
+      toolsFor: () => [searchTool, getTool, listTool],
+      resultFor: () => ({
+        content: [{ type: 'text', text: 'first page' }],
+        structuredContent: {
+          nextCursor: 'page-two-fixture',
+          coverage: { partial: false },
+        },
+      }),
     });
     const registry = directory({ fetchImpl: fixture.fetchImpl, now: () => now });
     const bindings = await registry.bindings({ accountId: ACCOUNT_ID });
-    expect(bindings.map(b => b.serviceTypeId)).toEqual([localId('who-you')]);
+    expect(bindings.map(b => b.serviceTypeId)).toEqual([localId('records')]);
     const ready = await bindings[0].discover({ accountId: ACCOUNT_ID });
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
-    expect(ready.snapshot.tools.map(t => t.name).sort()).toEqual(['whoyou_mail_message_get', 'whoyou_mail_search']);
-    expect(ready.snapshot.tools.every(t => Boolean(t.sensitiveResult))).toBe(true);
-    const search = { callId: 'page-one', name: 'whoyou_mail_search', arguments: '{}' };
+    expect(ready.snapshot.tools.map(t => t.name).sort()).toEqual([
+      'records_get', 'records_list', 'records_search',
+    ]);
+    expect(ready.snapshot.tools.find(t => t.name === 'records_search')?.sensitiveResult)
+      .toEqual({
+        serviceId: localId('records'),
+        toolName: 'records_search',
+        kind: 'sensitive-data-read',
+      });
+    expect(ready.snapshot.tools.find(t => t.name === 'records_get')?.sensitiveResult)
+      .toBeDefined();
+    expect(ready.snapshot.tools.find(t => t.name === 'records_list')?.sensitiveResult?.kind)
+      .toBe('unclassified-account-service-result');
+    // Discovery exposes the real catalog without probing service identity or
+    // pre-fetching private data.
+    expect(fixture.mcpCalls).toEqual([]);
+    const rawArguments = { query: 'mira', folder: 'archive', limit: 50 };
+    const search = { callId: 'page-one', name: 'records_search', arguments: JSON.stringify(rawArguments) };
     let approval;
     try { await ready.gateway.callTool(search); } catch (error) {
       if (error instanceof ToolApprovalRequiredError) approval = error.approval;
       else throw error;
     }
     expect(approval).toBeDefined();
-    expect(fixture.mcpCalls.map(c => c.tool)).toEqual(['whoyou_whoami']);
+    expect(fixture.mcpCalls).toEqual([]);
     if (!approval) throw new Error('missing approval');
     const approved = await ready.gateway.resolveApproval(approval, 'approved');
     expect(approved.status).toBe('completed');
-    if (approved.status === 'completed') expect(JSON.parse(approved.result.content).nextCursor).toBe('page-two-fixture');
-    await expect(ready.gateway.callTool({ ...search, callId: 'page-two', arguments: '{"cursor":"page-two-fixture"}' })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
-    await expect(ready.gateway.callTool({ ...search, name: 'whoyou_mail_send' })).rejects.toMatchObject({ code: 'TOOL_NOT_DECLARED' });
-    expect(fixture.credentialCalls.every(c => c.serviceId === 'who-you')).toBe(true);
+    if (approved.status === 'completed') {
+      const result = JSON.parse(approved.result.content) as {
+        structuredContent?: { nextCursor?: string; coverage?: unknown };
+      };
+      expect(result.structuredContent?.nextCursor).toBe('page-two-fixture');
+      expect(result.structuredContent?.coverage).toEqual({ partial: false });
+    }
+    expect(fixture.mcpCalls).toEqual([{
+      endpoint: 'https://records.example/mcp',
+      tool: 'records_search',
+      arguments: rawArguments,
+    }]);
+    await expect(ready.gateway.callTool({ ...search, callId: 'page-two', arguments: '{"cursor":"page-two-fixture","limit":50}' })).rejects.toBeInstanceOf(ToolApprovalRequiredError);
+    // An unrelated risk hint is not evidence that the result is public.
+    const publicList = await approvedCall(ready.gateway, {
+      callId: 'public-list',
+      name: 'records_list',
+      arguments: '{}',
+    });
+    expect(publicList.isError).toBeUndefined();
+    expect(publicList.content).toEqual(expect.any(String));
+    await expect(ready.gateway.callTool({ ...search, name: 'records_delete' })).rejects.toMatchObject({ code: 'TOOL_NOT_DECLARED' });
+    expect(fixture.credentialCalls.every(c => c.serviceId === 'records')).toBe(true);
     const previousCalls = fixture.mcpCalls.length;
     // Catalog refresh observes revocation while the original offline bearer
     // still has time left. Neither old approvals nor the old binding can bypass it.
@@ -496,10 +820,8 @@ describe('Mira ID service registry catalog', () => {
     let active = false;
     let now = NOW;
     const fixture = fetchFixture({
-      catalog: () => catalogBody(active ? [{ serviceId: 'who-you' }] : []),
-      toolsFor: () => ['whoyou_whoami', 'whoyou_mailbox_list', 'whoyou_mail_search', 'whoyou_mail_message_get'].map(name => ({
-        name, description: name, inputSchema: { type: 'object' },
-      })),
+      catalog: () => catalogBody(active ? [{ serviceId: 'notes' }] : []),
+      toolsFor,
     });
     const registry = directory({ fetchImpl: fixture.fetchImpl, now: () => now });
     expect(await registry.bindings({ accountId: ACCOUNT_ID })).toEqual([]);
@@ -513,7 +835,7 @@ describe('Mira ID service registry catalog', () => {
     now += 5 * 60_000 + 1;
     // No other run or settings refresh is needed to invalidate an old gateway.
     const before = fixture.mcpCalls.length;
-    await expect(ready.gateway.callTool({callId:'revoked', name:'whoyou_mail_search', arguments:'{}'}))
+    await expect(ready.gateway.callTool({callId:'revoked', name:'notes_lookup', arguments:'{}'}))
       .rejects.toMatchObject({code:'MCP_SERVICE_UNAUTHORIZED'});
     expect(fixture.mcpCalls).toHaveLength(before);
   });
@@ -763,7 +1085,7 @@ describe('Mira ID service registry catalog', () => {
     const ready = await binding.discover({ accountId: ACCOUNT_ID });
     expect(ready.status).toBe('ready');
     if (ready.status !== 'ready') return;
-    await ready.gateway.callTool({
+    await approvedCall(ready.gateway, {
       callId: 'notes-call',
       name: 'notes_lookup',
       arguments: '{}',
@@ -891,6 +1213,7 @@ describe('Mira ID service registry catalog', () => {
     for await (const event of await new PiCoreAgentLoop(gateway).run(
       [{ role: 'user', content: 'use both newly registered services' }],
       modelCall,
+      { approvalRecipient: 'fixture model', requestApproval: async () => 'approved' },
     )) {
       events.push(event);
     }
@@ -920,4 +1243,104 @@ describe('Mira ID service registry catalog', () => {
       .not.toContain(localId('legacy'));
     expect(fixture.catalogCalls()).toBe(1);
   });
+});
+
+describe('MOB-111 combined runtime regression', () => {
+  it('runs 22 actual MCP RPC calls through two newly registered same-name tools, 22 consent checks and service error recovery', async () => {
+    const A = 'audit-alpha', B = 'audit-beta';
+    const canonicalName = 'shared_lookup';
+    const schema = { type: 'object', properties: { step: { type: 'integer' }, cursor: { type: 'string' }, query: { type: 'string' } }, required: ['step', 'query'], additionalProperties: false };
+    const fixture = fetchFixture({
+      catalog: () => catalogBody([
+        { serviceId: A, capabilities: [{ id: 'lookup.read', title: 'Lookup', toolRefs: [canonicalName] }], toolGovernance: [{ toolRef: canonicalName, riskHints: ['sensitive-data-read'] }] },
+        { serviceId: B },
+      ]),
+      toolsFor: () => [{ name: canonicalName, description: 'Lookup fixture records', inputSchema: schema }],
+      resultFor: (service, _tool, args) => args.step === 6 ? {
+        content: [{ type: 'text', text: 'E_AUDIT_QUERY: invalid query' }],
+        structuredContent: { code: 'E_AUDIT_QUERY', detail: { field: 'query' } }, isError: true,
+      } : {
+        content: [{ type: 'text', text: 'page ' + args.step }],
+        structuredContent: { nextCursor: service + ':cursor:' + args.step, coverage: { partial: false } },
+      },
+    });
+    const registry = directory({ fetchImpl: fixture.fetchImpl });
+    const gateway = new LocalAgentToolGateway({
+      local: { listTools: async () => [], callTool: async () => { throw new Error('unexpected local tool'); } },
+      mcp: [], mcpDirectory: registry,
+      cloudContext: () => ({ accountId: ACCOUNT_ID, explicitlySignedOut: false, desktopMode: 'none' }),
+    });
+    const discovery = await gateway.discoverTools();
+    const svcA = discovery.services?.find(s => s.id === localId(A));
+    const svcB = discovery.services?.find(s => s.id === localId(B));
+    if (!svcA || !svcB) throw new Error('missing service');
+    const aliasA = svcA.toolNames[0], aliasB = svcB.toolNames[0];
+    expect(aliasA).not.toBe(aliasB);
+    const approvals: string[] = [];
+    let rounds = 0;
+    const seen: Array<{ service: string; step: number; cursor?: string; query: string }> = [];
+    const eventFor = (id: string, name: string, args: Record<string, unknown>) => ({
+      type: 'tool-call' as const, callId: id, name, arguments: JSON.stringify(args),
+    });
+    const model = async (messages: readonly OpenAiMessage[], tools: readonly OpenAiTool[]) => {
+      rounds += 1;
+      if (rounds <= 2) {
+        const s = rounds === 1 ? svcA : svcB;
+        return (async function* () {
+          yield eventFor('disclose-' + rounds, TOOL_DISCLOSURE_TOOL, { serviceId: s.id, toolNames: [s.toolNames[0]] });
+          yield { type: 'finish' as const, reason: 'tool_calls' as const };
+        })();
+      }
+      const step = rounds - 2;
+      if (step === 7) {
+        expect(messages.some(m => m.role === 'tool' && m.content?.includes('E_AUDIT_QUERY'))).toBe(true);
+      }
+      if (step <= 22) {
+        const service = step % 2 ? A : B;
+        const alias = step % 2 ? aliasA : aliasB;
+        expect(tools.find(t => t.function.name === alias)?.function.parameters).toEqual(schema);
+        const previous = step === 8 ? 4 : step - 2;
+        const cursor = previous > 0 ? service + ':cursor:' + previous : undefined;
+        if (cursor) expect(messages.some(m => m.role === 'tool' && m.content?.includes(cursor))).toBe(true);
+        const query = step === 6 ? 'invalid' : step === 8 ? 'corrected' : 'valid';
+        const args = { step, query, ...(cursor ? { cursor } : {}) };
+        seen.push({ service, ...args });
+        return (async function* () {
+          yield eventFor('audit-' + step, alias, args);
+          yield { type: 'finish' as const, reason: 'tool_calls' as const };
+        })();
+      }
+      return (async function* () {
+        yield { type: 'text-delta' as const, delta: 'completed combined audit' };
+        yield { type: 'finish' as const, reason: 'stop' as const };
+      })();
+    };
+    const events: Array<{ type: string; callId?: string; failed?: boolean; content?: string }> = [];
+    for await (const event of await new PiCoreAgentLoop(gateway).run(
+      [{ role: 'user', content: 'read fixture pages from both services' }], model,
+      {
+        maxToolRounds: 32, overallTimeoutMs: 60_000, approvalRecipient: 'audit-only synthetic model',
+        requestApproval: async approval => {
+          const step = Number(approval.callId.replace('audit-', ''));
+          expect(approval.recipient).toBe('audit-only synthetic model');
+          expect(approval.dataDisclosure?.serviceId).toBe(localId(step % 2 ? A : B));
+          expect(approval.dataDisclosure?.toolName).toBe(canonicalName);
+          expect(approval.dataDisclosure?.kind).toBe(step % 2 ? 'sensitive-data-read' : 'unclassified-account-service-result');
+          expect(fixture.mcpCalls).toHaveLength(approvals.length);
+          approvals.push(approval.callId);
+          return 'approved';
+        },
+      },
+    )) { events.push(event); }
+    expect(approvals).toHaveLength(22);
+    expect(fixture.mcpCalls).toHaveLength(22);
+    expect(fixture.mcpCalls).toEqual(seen.map(({ service, ...args }) => ({
+      endpoint: 'https://' + service + '.example/mcp', tool: canonicalName, arguments: args,
+    })));
+    const results = events.filter(e => e.type === 'tool-result' && e.callId?.startsWith('audit-'));
+    expect(results).toHaveLength(22);
+    expect(results.filter(e => e.failed)).toEqual([expect.objectContaining({ callId: 'audit-6', content: expect.stringContaining('E_AUDIT_QUERY') })]);
+    expect(events).toContainEqual({ type: 'text-delta', delta: 'completed combined audit' });
+    expect(events).toContainEqual({ type: 'finish', reason: 'stop' });
+  }, 90_000);
 });

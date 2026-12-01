@@ -55,6 +55,8 @@ class AsyncPushQueue<T> implements StreamQueue<T>, AsyncIterableIterator<T> {
   private closed = false;
   private failure: unknown = null;
 
+  constructor(private readonly onReturn: () => void) {}
+
   push(value: T): void {
     if (this.closed || this.failure) return;
     const waiter = this.waiters.shift();
@@ -75,21 +77,29 @@ class AsyncPushQueue<T> implements StreamQueue<T>, AsyncIterableIterator<T> {
 
   fail(error: unknown): void {
     if (this.closed || this.failure) return;
+    // Retain already received text; the next read after buffered events fails.
     this.failure = error;
-    this.values.length = 0;
     while (this.waiters.length > 0) {
       this.waiters.shift()?.reject(error);
     }
   }
 
   next(): Promise<IteratorResult<T>> {
-    if (this.failure) return Promise.reject(this.failure);
     const value = this.values.shift();
     if (value !== undefined) return Promise.resolve({ value, done: false });
+    if (this.failure) return Promise.reject(this.failure);
     if (this.closed) return Promise.resolve({ value: undefined, done: true });
     return new Promise((resolve, reject) =>
       this.waiters.push({ resolve, reject }),
     );
+  }
+
+  return(): Promise<IteratorResult<T>> {
+    this.values.length = 0;
+    this.onReturn();
+    this.failure = null;
+    this.close();
+    return Promise.resolve({ value: undefined, done: true });
   }
 
   [Symbol.asyncIterator](): AsyncIterableIterator<T> {
@@ -187,14 +197,15 @@ const parseChatCompletionsFrame = (
 ): ProtocolFrameResult => {
   if (!data) return { events: [], done: false };
   if (data === '[DONE]') {
-    const events = flushChatToolCalls(state.pendingToolCalls);
-    if (!state.receivedFinishReason) {
-      events.push({ type: 'finish', reason: null });
+    if (state.pendingToolCalls.size > 0) {
+      throw new RemoteHostError('INVALID_PROVIDER_EVENT', 'Chat Completions ended without confirming tool calls');
     }
-    return { events, done: true };
+    // Compatible Providers may explicitly end text with [DONE] alone.
+    return { events: state.receivedFinishReason ? [] : [{ type: 'finish', reason: 'stop' }], done: true };
   }
 
   const value = parseJsonObject(data, 'Chat Completions');
+  if (value.error) throw new RemoteHostError('PROVIDER_REQUEST_FAILED', 'Chat Completions returned an error event');
   const choices = value.choices;
   if (!Array.isArray(choices) || !choices[0] || typeof choices[0] !== 'object') {
     return { events: [], done: false };
@@ -203,6 +214,10 @@ const parseChatCompletionsFrame = (
   const item = choices[0] as Record<string, unknown>;
   const events: RuntimeEvent[] = [];
   const delta = item.delta;
+
+  if (state.receivedFinishReason && delta && typeof delta === 'object' && Object.keys(delta).length > 0) {
+    throw new RemoteHostError('INVALID_PROVIDER_EVENT', 'Chat Completions emitted content after finish');
+  }
 
   if (delta && typeof delta === 'object' && !Array.isArray(delta)) {
     const deltaRecord = delta as Record<string, unknown>;
@@ -252,9 +267,19 @@ const parseChatCompletionsFrame = (
   }
 
   if (typeof item.finish_reason === 'string') {
-    events.push(...flushChatToolCalls(state.pendingToolCalls));
+    if (state.receivedFinishReason) throw new RemoteHostError('INVALID_PROVIDER_EVENT', 'Duplicate Chat Completions finish reason');
+    const reason = item.finish_reason;
+    if (!['stop', 'length', 'content_filter', 'tool_calls'].includes(reason)) {
+      throw new RemoteHostError('INVALID_PROVIDER_EVENT', 'Unrecognized Chat Completions finish reason');
+    }
+    if (reason === 'tool_calls') {
+      if (state.pendingToolCalls.size === 0) throw new RemoteHostError('INVALID_PROVIDER_EVENT', 'Missing confirmed tool call');
+      events.push(...flushChatToolCalls(state.pendingToolCalls));
+    } else {
+      state.pendingToolCalls.clear();
+    }
     state.receivedFinishReason = true;
-    events.push({ type: 'finish', reason: item.finish_reason });
+    events.push({ type: 'finish', reason });
   }
 
   return { events, done: false };
@@ -520,13 +545,14 @@ const parseResponsesFrame = (
     state.terminalSeen = true;
     state.completed = false;
     const response = value.response;
-    let reason: string | null = null;
+    let reason = 'incomplete';
     if (response && typeof response === 'object' && !Array.isArray(response)) {
       const details = (response as Record<string, unknown>).incomplete_details;
       if (details && typeof details === 'object' && !Array.isArray(details)) {
         const rawReason = (details as Record<string, unknown>).reason;
         if (typeof rawReason === 'string') {
-          reason = rawReason === 'max_output_tokens' ? 'length' : rawReason;
+          reason = rawReason === 'max_output_tokens' ? 'length'
+            : rawReason === 'content_filter' ? 'content_filter' : 'incomplete';
         }
       }
     }
@@ -774,7 +800,9 @@ export class OpenAiStandardClient {
 
   async streamMessages(
     request: OpenAiModelRequest,
+    signal?: AbortSignal,
   ): Promise<AsyncIterable<RuntimeEvent>> {
+    if (signal?.aborted) throw new RemoteHostError('REQUEST_ABORTED', 'Provider request was cancelled');
     this.cancelActiveRun();
     const continuationBatches =
       this.options.protocol === 'openai-responses'
@@ -798,14 +826,19 @@ export class OpenAiStandardClient {
       timedOut = true;
       controller.abort();
     }, this.requestTimeoutMs);
-    const queue = new AsyncPushQueue<RuntimeEvent>();
+    const queue = new AsyncPushQueue<RuntimeEvent>(() => {
+      if (this.activeAbort === controller) controller.abort();
+    });
+    const abortRequest = () => controller.abort();
+    signal?.addEventListener('abort', abortRequest, { once: true });
     const cleanup = () => {
+      signal?.removeEventListener('abort', abortRequest);
       clearTimeout(timeout);
       if (this.activeAbort === controller) this.activeAbort = null;
     };
 
     controller.signal.addEventListener('abort', () => {
-      if (this.options.protocol === 'openai-responses') {
+      if (this.activeAbort === controller && this.options.protocol === 'openai-responses') {
         this.responsesContinuationBatches = [];
       }
       queue.fail(
@@ -819,13 +852,19 @@ export class OpenAiStandardClient {
       cleanup();
     });
 
-    void this.consumeStream(
+    this.consumeStream(
       wireRequest,
       controller,
       queue,
       () => timedOut,
       cleanup,
-    );
+    ).catch(error => {
+      if (this.activeAbort === controller && this.options.protocol === 'openai-responses') {
+        this.responsesContinuationBatches = [];
+      }
+      queue.fail(error);
+      cleanup();
+    });
     return queue;
   }
 
@@ -859,7 +898,7 @@ export class OpenAiStandardClient {
     };
 
     const finalizeResponsesContinuation = () => {
-      if (this.options.protocol !== 'openai-responses') return;
+      if (this.activeAbort !== controller || this.options.protocol !== 'openai-responses') return;
       if (!responsesState.completed || !responsesState.sawToolCall) {
         this.responsesContinuationBatches = [];
         return;
@@ -877,11 +916,12 @@ export class OpenAiStandardClient {
     const fail = (error: unknown) => {
       if (settled) return;
       settled = true;
-      if (this.options.protocol === 'openai-responses') {
+      if (this.activeAbort === controller && this.options.protocol === 'openai-responses') {
         this.responsesContinuationBatches = [];
       }
       queue.fail(error);
       cleanup();
+      xhr.abort();
     };
 
     const processFrame = (frame: string): ProtocolFrameResult => {
@@ -968,7 +1008,7 @@ export class OpenAiStandardClient {
           this.options.protocol === 'openai-chat-completions' &&
           !chatState.receivedFinishReason
         ) {
-          queue.push({ type: 'finish', reason: null });
+          throw new RemoteHostError('INVALID_PROVIDER_EVENT', 'Chat Completions stream ended without a terminal event');
         }
         settled = true;
         queue.close();
@@ -979,8 +1019,11 @@ export class OpenAiStandardClient {
     };
 
     controller.signal.addEventListener('abort', () => {
-      if (!settled) xhr.abort();
-    });
+      if (!settled) {
+        settled = true;
+        xhr.abort();
+      }
+    }, { once: true });
 
     xhr.open('POST', this.endpointUrl, true);
     xhr.timeout = this.requestTimeoutMs;
@@ -988,10 +1031,10 @@ export class OpenAiStandardClient {
     xhr.setRequestHeader('Content-Type', 'application/json');
     xhr.setRequestHeader('Authorization', `Bearer ${this.options.apiKey}`);
     xhr.onprogress = () => {
+      if (xhr.status < 200 || xhr.status >= 300) return;
       try {
         processChunk();
       } catch (error) {
-        xhr.abort();
         fail(error);
       }
     };
@@ -1035,6 +1078,7 @@ export class OpenAiStandardClient {
       }
     };
 
+    if (controller.signal.aborted) return;
     xhr.send(JSON.stringify(wireRequest));
   }
 }
