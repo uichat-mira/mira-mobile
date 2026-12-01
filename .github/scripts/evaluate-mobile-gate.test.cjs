@@ -16,6 +16,13 @@ const baseNeeds = {
   'publish-prod-release': { result: 'skipped' },
 };
 
+function evaluateTestPush(maestroResult) {
+  const needs = structuredClone(baseNeeds);
+  if (maestroResult === undefined) delete needs['android-maestro'];
+  else needs['android-maestro'].result = maestroResult;
+  return evaluateGate({ eventName: 'push', ref: 'refs/heads/test', needs });
+}
+
 test('pull request requires quality and platform builds while release jobs are not applicable', () => {
   const result = evaluateGate({
     eventName: 'pull_request',
@@ -26,32 +33,12 @@ test('pull request requires quality and platform builds while release jobs are n
 });
 
 test('test push observes successful Android Maestro as non-blocking evidence', () => {
-  const needs = structuredClone(baseNeeds);
-  needs['android-maestro'].result = 'success';
-
-  const result = evaluateGate({
-    eventName: 'push',
-    ref: 'refs/heads/test',
-    needs,
-  });
-  assert.equal(result.ok, true);
+  assert.equal(evaluateTestPush('success').ok, true);
 });
 
 test('test push does not let skipped or failed Android Maestro block the gate', () => {
-  const skipped = evaluateGate({
-    eventName: 'push',
-    ref: 'refs/heads/test',
-    needs: baseNeeds,
-  });
-  assert.equal(skipped.ok, true);
-
-  const needs = structuredClone(baseNeeds);
-  needs['android-maestro'].result = 'failure';
-  const failed = evaluateGate({
-    eventName: 'push',
-    ref: 'refs/heads/test',
-    needs,
-  });
+  assert.equal(evaluateTestPush('skipped').ok, true);
+  const failed = evaluateTestPush('failure');
   assert.equal(failed.ok, true);
   assert.equal(
     failed.checks.find(check => check.job === 'android-maestro')?.expected,
@@ -60,13 +47,7 @@ test('test push does not let skipped or failed Android Maestro block the gate', 
 });
 
 test('Mira Gate still rejects a missing Android Maestro dependency', () => {
-  const needs = structuredClone(baseNeeds);
-  delete needs['android-maestro'];
-  const result = evaluateGate({
-    eventName: 'push',
-    ref: 'refs/heads/test',
-    needs,
-  });
+  const result = evaluateTestPush(undefined);
   assert.equal(result.ok, false);
   assert.match(result.failures.join('\n'), /android-maestro/);
 });
