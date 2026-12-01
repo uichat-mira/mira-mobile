@@ -17,7 +17,7 @@ import type { RootStackParamList } from '../types/navigation';
 import type { Session } from '../types';
 import { miraHostClient } from '../api/miraHostClient';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
-import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
+import { requestDesktopConnection, useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import { useRoleNameMap } from '../hooks/useRoleNameMap';
 import { useTheme } from '../theme/ThemeContext';
@@ -67,6 +67,7 @@ export function SearchScreen() {
   const listActiveSessions = useCallback(() => {
     const state = useDesktopConnectionStore.getState();
     if (state.mode !== desktopMode || state.generation !== connectionGeneration || state.transitioning) return Promise.resolve([]);
+    if (desktopMode !== 'none') requestDesktopConnection(desktopMode);
     return desktopMode === 'direct' ? miraHostClient.listSessions()
       : desktopMode === 'cloud' ? runtimeRegistry.cloud.listSessions() : Promise.resolve([]);
   }, [desktopMode, connectionGeneration]);

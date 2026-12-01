@@ -293,7 +293,7 @@ describe('startup session restore', () => {
     jest.useFakeTimers();
     mockNavigationStateChanged = undefined;
     mockStartupTouch = undefined;
-    useDesktopConnectionStore.setState({ mode: 'none', hydrated: false, transitioning: false });
+    useDesktopConnectionStore.setState({ mode: 'none', hydrated: false, transitioning: false, demandedGeneration: null });
     await localKeyValueStore.set('mira.mobile.desktopConnection.v1', 'direct');
     mockInitialRouteNames.length = 0;
     mockNavigationStacks.length = 0;
@@ -513,7 +513,7 @@ describe('startup session restore', () => {
     expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
   });
 
-  it('mounts SessionList before the first-frame background requests and stays available while both hang', async () => {
+  it('mounts SessionList before update checks and does not connect a retained Direct intent on home launch', async () => {
     await enableAutoUpdateCheck();
     const { remoteMiraHostClient } = jest.requireMock('../src/api/remoteMiraHost');
     const { fetchLatestRelease } = jest.requireMock('../src/update/appUpdate');
@@ -528,13 +528,13 @@ describe('startup session restore', () => {
       jest.advanceTimersByTime(50);
       await flushMicrotasks();
     });
-    expect(remoteMiraHostClient.restoreConnection).toHaveBeenCalledTimes(1);
+    expect(remoteMiraHostClient.restoreConnection).not.toHaveBeenCalled();
     expect(fetchLatestRelease).toHaveBeenCalledTimes(1);
     mockNavigations[0].navigate('Settings');
     expect(mockNavigationStacks[0].at(-1)?.name).toBe('Settings');
   });
 
-  it('restores a local session even if Desktop recovery never returns', async () => {
+  it('restores a local session without requesting Desktop recovery', async () => {
     const { remoteMiraHostClient } = jest.requireMock('../src/api/remoteMiraHost');
     remoteMiraHostClient.restoreConnection.mockImplementation(() => new Promise(() => undefined));
     jest.spyOn(runtimeRegistry.local, 'listSessions').mockResolvedValue([
@@ -543,6 +543,7 @@ describe('startup session restore', () => {
     await enableLastSessionLaunch();
     await saveLastOpenedSession({ sessionId: 'local-42', source: 'local-provider' }, localKeyValueStore);
     await renderApp();
+    expect(remoteMiraHostClient.restoreConnection).not.toHaveBeenCalled();
     expect(mockNavigationStacks[0].at(-1)).toEqual({
       name: 'Chat', params: expect.objectContaining({ sessionId: 'local-42' }),
     });

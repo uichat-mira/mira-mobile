@@ -11,7 +11,7 @@ import {
   type CloudRelayEntry,
 } from '../cloud/cloudRelayEntry';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
-import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
+import { requestDesktopConnection, useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
 import {
   parseRemoteManifest,
   type RemoteManifest,
@@ -624,6 +624,7 @@ export const createDirectDesktopMcpDiscovery = (
       undefined,
       credentialStore,
     );
+    requestDesktopConnection('direct');
     const expected = {
       deviceId: credential.deviceId,
       hostUrl: credential.hostUrl,
@@ -687,6 +688,7 @@ export const createCloudDesktopMcpDiscovery = (input: {
         'DESKTOP_MCP_BINDING_CHANGED',
       );
     }
+    assertDesktopMode('cloud', input.generation);
     const threadId = normalizeThreadId(input.threadId);
     const entry = input.entry ?? cloudRelayEntry;
     const json = input.json ?? requestCloudRelayJson;
@@ -698,6 +700,7 @@ export const createCloudDesktopMcpDiscovery = (input: {
       input.generation,
       entry,
     );
+    requestDesktopConnection('cloud');
     const manifest = await json(access.target, access.tickets, {
       hostUrl: access.target.endpoint,
       path: '/remote/v1/manifest',

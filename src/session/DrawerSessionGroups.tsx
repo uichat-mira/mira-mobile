@@ -115,7 +115,7 @@ export function DrawerSessionGroups({
           <Text style={[styles.sectionLabel, { color: colors.text.soft }]}>置顶</Text>
           <FlatList
             data={pinnedSessions}
-            keyExtractor={(item) => item.id}
+            keyExtractor={(item) => (item.source ?? 'remote-host') + ':' + item.id}
             scrollEnabled={false}
             renderItem={renderDrawerSession}
             ItemSeparatorComponent={listSeparator}
@@ -127,7 +127,7 @@ export function DrawerSessionGroups({
           <Text style={[styles.sectionLabel, { color: colors.text.soft }]}>最近</Text>
           <FlatList
             data={recentSessions}
-            keyExtractor={(item) => item.id}
+            keyExtractor={(item) => (item.source ?? 'remote-host') + ':' + item.id}
             scrollEnabled={false}
             renderItem={renderDrawerSession}
             ItemSeparatorComponent={listSeparator}

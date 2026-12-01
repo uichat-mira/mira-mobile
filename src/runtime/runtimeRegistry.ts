@@ -1,6 +1,6 @@
 import type { Session, SessionSource } from '../types';
 import { RemoteHostError } from '../api/remoteHttp';
-import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
+import { requestDesktopConnection, useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
 import { LocalProviderRuntime } from './localProviderRuntime';
 import { RemoteHostRuntime } from './remoteHostRuntime';
 import { CloudHostRuntime } from './cloudHostRuntime';
@@ -11,6 +11,7 @@ import { desktopThreadWorkspaceService } from '../mcp/desktopThreadWorkspace';
 export type SessionSourceFilter = 'all' | SessionSource;
 
 export class RuntimeRegistry {
+  private pendingRemoteList: { key: string; promise: Promise<Session[]> } | null = null;
   readonly remote: RemoteHostRuntime;
   readonly cloud: CloudHostRuntime;
   readonly local: LocalProviderRuntime;
@@ -46,11 +47,31 @@ export class RuntimeRegistry {
       : !transitioning && mode === 'cloud' ? this.cloud : null;
     const readSelected = async (): Promise<Session[]> => {
       if (!selected) return [];
-      const sessions = await selected.listSessions();
-      const current = useDesktopConnectionStore.getState();
-      if (current.generation !== generation || current.mode !== mode || current.transitioning) return [];
-      if (mode === 'cloud') useDesktopConnectionStore.setState({ cloudConnectionStatus: 'connected' });
-      return sessions;
+      if (!requestDesktopConnection(mode === 'direct' ? 'direct' : 'cloud')) return [];
+      const key = mode + ':' + generation;
+      if (this.pendingRemoteList?.key === key) return this.pendingRemoteList.promise;
+      const promise = (async () => {
+        try {
+          const sessions = await selected.listSessions();
+          const current = useDesktopConnectionStore.getState();
+          if (current.generation !== generation || current.mode !== mode || current.transitioning) return [];
+          if (mode === 'cloud') useDesktopConnectionStore.setState({ cloudConnectionStatus: 'connected' });
+          return sessions;
+        } catch (error) {
+          const current = useDesktopConnectionStore.getState();
+          if (current.generation === generation && current.mode === mode && !current.transitioning && mode === 'cloud') {
+            useDesktopConnectionStore.setState({ cloudConnectionStatus: 'reconnecting' });
+          }
+          throw error;
+        }
+      })();
+      const entry = { key, promise };
+      this.pendingRemoteList = entry;
+      try {
+        return await promise;
+      } finally {
+        if (this.pendingRemoteList === entry) this.pendingRemoteList = null;
+      }
     };
     if (filter === 'remote-host' || filter === 'cloud-host') {
       if ((filter === 'remote-host' && selected !== this.remote) ||

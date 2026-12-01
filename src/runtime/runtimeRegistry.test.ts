@@ -63,6 +63,23 @@ describe('RuntimeRegistry', () => {
     expect(remoteCalls).toBe(1);
   });
 
+  it('shares concurrent remote list reads for a single generation, not across a switch', async () => {
+    useDesktopConnectionStore.setState({ mode: 'direct', generation: 20, demandedGeneration: null });
+    const local = runtime('local-provider', []);
+    const remote = runtime('remote-host', []);
+    let finish!: (value: Session[]) => void;
+    const list = jest.spyOn(remote, 'listSessions').mockImplementation(
+      () => new Promise(resolve => { finish = resolve; }),
+    );
+    const registry = new RuntimeRegistry(local as never, remote as never);
+    const first = registry.listSessions('remote-host');
+    const second = registry.listSessions('remote-host');
+    expect(list).toHaveBeenCalledTimes(1);
+    useDesktopConnectionStore.setState({ mode: 'none', generation: 21, demandedGeneration: null });
+    finish([session('old', 'remote-host', '2026-09-06T02:00:00.000Z')]);
+    await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+  });
+
   it('keeps the explicit Cloud Host source separate from paired Host and Local Provider', async () => {
     const local = runtime('local-provider', []);
     const paired = runtime('remote-host', []);

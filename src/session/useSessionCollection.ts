@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Session } from '../types';
+import type { Session, SessionSource } from '../types';
 import type { SessionSourceFilter } from '../runtime/runtimeRegistry';
 import type { RemoteConnectionDiagnostic } from '../connectivity/remoteConnectionDiagnostics';
-import {
-  classifySessionCollectionFailure,
-  loadSessionCollection,
-} from './sessionCollection';
+import { classifySessionCollectionFailure } from './sessionCollection';
 
 export interface UseSessionCollectionOptions {
   listSessions: (filter: SessionSourceFilter) => Promise<Session[]>;
@@ -17,6 +14,10 @@ export interface UseSessionCollectionOptions {
   autoLoad?: boolean;
   filter?: SessionSourceFilter;
   connectionGeneration?: number;
+  /** When supplied, all is projected as local plus this selected remote source.
+   * null means no remote read has been requested. Undefined preserves the
+   * single-source consumer contract (e.g. Search). */
+  remoteSource?: 'remote-host' | 'cloud-host' | null;
 }
 
 export interface SessionCollectionHandle {
@@ -27,7 +28,7 @@ export interface SessionCollectionHandle {
   /** Re-reads the collection, reusing the surface's current filter. */
   reload: () => Promise<void>;
   /** Drops a deleted session from the in-memory collection. */
-  removeSession: (sessionId: string) => void;
+  removeSession: (sessionId: string, source?: SessionSource) => void;
 }
 
 /**
@@ -57,25 +58,50 @@ export const useSessionCollection = (
     const current = optionsRef.current;
     setLoading(true);
     setDiagnostic(null);
-    try {
-      const snapshot = await loadSessionCollection({
-        listSessions: current.listSessions,
-        canDeleteRemoteSessions: current.canDeleteRemoteSessions,
-        syncUnreadSessions: current.syncUnreadSessions,
-        filter: current.filter,
-      });
-      if (requestSequence !== requestSequenceRef.current) return;
-      setSessions(snapshot.sessions);
-      setCanDeleteSessions(snapshot.canDeleteSessions);
-    } catch (error) {
-      if (requestSequence !== requestSequenceRef.current) return;
-      setCanDeleteSessions(false);
-      setDiagnostic(await classifySessionCollectionFailure(error));
-    } finally {
-      if (requestSequence === requestSequenceRef.current) {
-        setLoading(false);
+    setCanDeleteSessions(false);
+    const filter = current.filter ?? 'all';
+    const isCurrent = () => requestSequence === requestSequenceRef.current &&
+      optionsRef.current.connectionGeneration === current.connectionGeneration &&
+      optionsRef.current.filter === current.filter &&
+      optionsRef.current.remoteSource === current.remoteSource;
+    let remoteReadFailed = false;
+    const read = async (source: SessionSourceFilter) => {
+      try {
+        const list = await current.listSessions(source);
+        if (!isCurrent()) return;
+        setSessions(previous => {
+          const retained = filter !== 'all' || source === 'all' ? [] : previous.filter(item =>
+            source === 'local-provider' ? item.source !== 'local-provider'
+              : item.source === 'local-provider');
+          const combined = [...retained, ...list];
+          const unique = new Map(combined.map(item => [`${item.source ?? 'remote-host'}:${item.id}`, item]));
+          return [...unique.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+        });
+        if (current.syncUnreadSessions && source !== 'local-provider') {
+          void current.syncUnreadSessions(list.filter(item => item.source !== 'local-provider')).catch(() => undefined);
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (source !== 'local-provider') {
+          remoteReadFailed = true;
+          setCanDeleteSessions(false);
+        }
+        const failure = await classifySessionCollectionFailure(error);
+        if (isCurrent()) setDiagnostic(failure);
       }
-    }
+    };
+    const sources: SessionSourceFilter[] = filter === 'all' && current.remoteSource !== undefined
+      ? ['local-provider', ...(current.remoteSource ? [current.remoteSource] : [])]
+      : [filter];
+    const readPermissions = async () => {
+      if (!current.canDeleteRemoteSessions || !sources.some(source => source !== 'local-provider')) return;
+      const allowed = await current.canDeleteRemoteSessions().catch(() => false);
+      if (isCurrent() && !remoteReadFailed) setCanDeleteSessions(allowed);
+    };
+    // Permission probes must not delay list visibility or loading completion.
+    void readPermissions();
+    await Promise.all(sources.map(read));
+    if (isCurrent()) setLoading(false);
   }, []);
 
   // Read hydration through the ref so a caller that recreates the callback
@@ -108,28 +134,35 @@ export const useSessionCollection = (
   const connectionGeneration = options.connectionGeneration;
   const previousFilterRef = useRef(filter);
   const previousGenerationRef = useRef(connectionGeneration);
+  const previousRemoteSourceRef = useRef(options.remoteSource);
   useEffect(() => {
-    if (previousFilterRef.current === filter && previousGenerationRef.current === connectionGeneration) return;
+    if (previousFilterRef.current === filter && previousGenerationRef.current === connectionGeneration && previousRemoteSourceRef.current === options.remoteSource) return;
+    const filterChanged = previousFilterRef.current !== filter;
+    previousRemoteSourceRef.current = options.remoteSource;
     previousFilterRef.current = filter;
     previousGenerationRef.current = connectionGeneration;
     // A source transition changes the collection's authority. Do not keep
     // rendering rows from the previous source while the new read is pending.
-    setSessions([]);
+    setSessions(previous => filter !== 'all' && filter !== 'local-provider' ? [] :
+      filterChanged && filter === 'local-provider' ? [] : previous.filter(item => item.source === 'local-provider'));
     setCanDeleteSessions(false);
     setDiagnostic(null);
     setLoading(true);
     reload().catch(() => undefined);
-  }, [filter, connectionGeneration, reload]);
+  }, [filter, connectionGeneration, options.remoteSource, reload]);
 
-  const removeSession = useCallback((sessionId: string) => {
-    setSessions((current) => current.filter((item) => item.id !== sessionId));
+  const removeSession = useCallback((sessionId: string, source?: SessionSource) => {
+    setSessions((current) => current.filter((item) => item.id !== sessionId || (source !== undefined && item.source !== source)));
   }, []);
 
+  const authorityChanged = previousGenerationRef.current !== connectionGeneration ||
+    previousFilterRef.current !== filter || previousRemoteSourceRef.current !== options.remoteSource;
   return {
-    sessions,
-    loading,
-    diagnostic,
-    canDeleteSessions,
+    sessions: authorityChanged ? (filter === 'all' || filter === 'local-provider'
+      ? sessions.filter(item => item.source === 'local-provider') : []) : sessions,
+    loading: authorityChanged || loading,
+    diagnostic: authorityChanged ? null : diagnostic,
+    canDeleteSessions: !authorityChanged && canDeleteSessions,
     reload,
     removeSession,
   };

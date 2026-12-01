@@ -27,6 +27,8 @@ export interface DesktopConnectionState {
   /** Increments on every committed mode change; late async results compare it. */
   generation: number;
   hydrated: boolean;
+  /** Transient demand for the current authorized transport. */
+  demandedGeneration: number | null;
   transitioning: boolean;
   cloudConnectionStatus: ConnectionStatus;
   message: string | null;
@@ -127,6 +129,7 @@ export const useDesktopConnectionStore = create<DesktopConnectionState>(
     mode: 'none',
     generation: 0,
     hydrated: false,
+    demandedGeneration: null,
     transitioning: false,
     cloudConnectionStatus: 'disconnected',
     message: null,
@@ -167,6 +170,7 @@ export const useDesktopConnectionStore = create<DesktopConnectionState>(
         set({
           mode,
           generation: ++activationSequence,
+          demandedGeneration: null,
           hydrated: true,
           transitioning: false,
           message: null,
@@ -212,6 +216,7 @@ export const useDesktopConnectionStore = create<DesktopConnectionState>(
       set({
         mode: 'direct',
         generation: sequence,
+        demandedGeneration: sequence,
         transitioning: false,
         message: null,
       });
@@ -236,6 +241,7 @@ export const useDesktopConnectionStore = create<DesktopConnectionState>(
         mode: 'cloud',
         cloudConnectionStatus: 'connecting',
         generation: sequence,
+        demandedGeneration: sequence,
         transitioning: false,
         message: null,
       });
@@ -253,6 +259,7 @@ export const useDesktopConnectionStore = create<DesktopConnectionState>(
 
       set({
         mode: 'none',
+        demandedGeneration: null,
         cloudConnectionStatus: 'disconnected',
         generation: sequence,
         transitioning: false,
@@ -267,6 +274,21 @@ export const useDesktopConnectionStore = create<DesktopConnectionState>(
 export const restoreDesktopConnection = (deps?: DesktopConnectionRestoreDeps) =>
   useDesktopConnectionStore.getState().restore(deps);
 
+/** Mark actual remote use without changing the selected transport. */
+export const requestDesktopConnection = (expected?: 'direct' | 'cloud'): boolean => {
+  const state = useDesktopConnectionStore.getState();
+  if (state.mode === 'none' || state.transitioning || (expected && state.mode !== expected)) return false;
+  if (state.demandedGeneration !== state.generation) {
+    useDesktopConnectionStore.setState({ demandedGeneration: state.generation });
+  }
+  return true;
+};
+
+export const isDesktopConnectionDemanded = (): boolean => {
+  const state = useDesktopConnectionStore.getState();
+  return state.mode !== 'none' && !state.transitioning && state.demandedGeneration === state.generation;
+};
+
 /**
  * Runtime gate for a new Desktop operation. Reading retained history stays
  * allowed; executing new remote work must match the active transport.
@@ -275,7 +297,10 @@ export const assertDesktopConnectionActive = (
   expected: 'direct' | 'cloud',
 ): void => {
   const state = useDesktopConnectionStore.getState();
-  if (state.mode === expected && !state.transitioning) return;
+  if (state.mode === expected && !state.transitioning) {
+    requestDesktopConnection(expected);
+    return;
+  }
   throw new RemoteHostError(
     'DESKTOP_CONNECTION_INACTIVE',
     expected === 'direct'
