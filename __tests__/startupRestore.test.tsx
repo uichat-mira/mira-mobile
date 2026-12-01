@@ -28,6 +28,7 @@ const mockNavigationStacks: MockRoute[][] = [];
 const mockNavigations: MockNavigation[] = [];
 const mockScreenListeners: Record<string, MockScreenListenerFactory | undefined> = {};
 let mockNavigationStateChanged: (() => void) | undefined;
+let mockStartupTouch: (() => void) | undefined;
 
 jest.mock('@react-navigation/native', () => {
   const ReactActual = jest.requireActual('react') as typeof import('react');
@@ -51,7 +52,10 @@ jest.mock('@react-navigation/native', () => {
 });
 
 jest.mock('react-native-safe-area-context', () => ({
-  SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children ?? null,
+  SafeAreaProvider: ({ children, onTouchStart }: { children: React.ReactNode; onTouchStart?: () => void }) => {
+    mockStartupTouch = onTouchStart;
+    return children ?? null;
+  },
   SafeAreaView: ({ children }: { children: React.ReactNode }) => children ?? null,
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
   useSafeAreaFrame: () => ({ x: 0, y: 0, width: 390, height: 844 }),
@@ -288,6 +292,7 @@ describe('startup session restore', () => {
   beforeEach(async () => {
     jest.useFakeTimers();
     mockNavigationStateChanged = undefined;
+    mockStartupTouch = undefined;
     useDesktopConnectionStore.setState({ mode: 'none', hydrated: false, transitioning: false });
     await localKeyValueStore.set('mira.mobile.desktopConnection.v1', 'direct');
     mockInitialRouteNames.length = 0;
@@ -541,6 +546,55 @@ describe('startup session restore', () => {
     expect(mockNavigationStacks[0].at(-1)).toEqual({
       name: 'Chat', params: expect.objectContaining({ sessionId: 'local-42' }),
     });
+  });
+
+  it.each([false, true])('restores a delayed local session after ordinary touch but not explicit navigation (navigated=%s)', async (navigated) => {
+    type LocalSessions = Awaited<ReturnType<typeof runtimeRegistry.local.listSessions>>;
+    let finishListing!: (value: LocalSessions) => void;
+    jest.spyOn(runtimeRegistry.local, 'listSessions').mockImplementation(
+      () => new Promise(resolve => { finishListing = resolve; }),
+    );
+    await enableLastSessionLaunch();
+    await saveLastOpenedSession({ sessionId: 'local-42', source: 'local-provider' }, localKeyValueStore);
+    await renderApp(false);
+    expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
+    expect(mockStartupTouch).toBeDefined();
+    mockStartupTouch?.();
+    if (navigated) {
+      mockNavigations[0].navigate('Settings');
+      mockNavigations[0].goBack();
+    }
+    await ReactTestRenderer.act(async () => {
+      finishListing([
+        { id: 'local-42', title: '本地会话', updatedAt: new Date(), source: 'local-provider' },
+      ]);
+      await flushMicrotasks();
+    });
+    if (navigated) {
+      expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
+    } else {
+      expect(mockNavigationStacks[0]).toEqual([
+        { name: 'SessionList' },
+        { name: 'Chat', params: expect.objectContaining({ sessionId: 'local-42' }) },
+      ]);
+    }
+  });
+
+  it('does not interrupt list interaction with a delayed remote restore after ordinary touch', async () => {
+    const { remoteMiraHostClient } = jest.requireMock('../src/api/remoteMiraHost');
+    let finishRestore!: (value: unknown) => void;
+    remoteMiraHostClient.restoreConnection.mockImplementation(() => new Promise(resolve => { finishRestore = resolve; }));
+    await enableLastSessionLaunch();
+    await saveLastOpenedSession({ sessionId: 'thread-42', source: 'remote-host' }, localKeyValueStore);
+    await renderApp();
+    expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
+    expect(mockStartupTouch).toBeDefined();
+    mockStartupTouch?.();
+    await ReactTestRenderer.act(async () => {
+      finishRestore({ hostUrl: 'https://host.example' });
+      await flushMicrotasks();
+    });
+    expect(mockNavigationStacks[0]).toEqual([{ name: 'SessionList' }]);
   });
 
   it('never pushes a delayed remote restore over a user-selected route, even after returning to the list', async () => {

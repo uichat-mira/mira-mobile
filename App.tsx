@@ -82,11 +82,13 @@ function AppInner({
   navigationReady,
   postFrameReady,
   restoreInterrupted,
+  startupTouched,
 }: {
   navigationRef: NavigationContainerRefWithCurrent<RootStackParamList>;
   navigationReady: boolean;
   postFrameReady: boolean;
   restoreInterrupted: React.RefObject<boolean>;
+  startupTouched: React.RefObject<boolean>;
 }) {
   const restoreTarget = useAppBootstrap(postFrameReady);
   const startupRestoreHandled = useRef(false);
@@ -94,11 +96,12 @@ function AppInner({
   useEffect(() => {
     if (!navigationReady || !restoreTarget || startupRestoreHandled.current) return;
     startupRestoreHandled.current = true;
-    // A delayed restore must not steal navigation from an explicit user action
-    // or an incoming deep link, even if the user has returned to the list.
+    // Navigation/deep links supersede both restore paths. Ordinary list
+    // interaction only supersedes a potentially long-running remote restore.
     if (restoreInterrupted.current || navigationRef.getCurrentRoute()?.name !== 'SessionList') return;
+    if (restoreTarget.source !== 'local-provider' && startupTouched.current) return;
     navigationRef.navigate('Chat', restoreTarget);
-  }, [navigationReady, restoreTarget, navigationRef, restoreInterrupted]);
+  }, [navigationReady, restoreTarget, navigationRef, restoreInterrupted, startupTouched]);
 
   return (
     <>
@@ -149,6 +152,7 @@ function App() {
   const [navigationReady, setNavigationReady] = useState(false);
   const [postFrameReady, setPostFrameReady] = useState(false);
   const restoreInterrupted = useRef(false);
+  const startupTouched = useRef(false);
 
   useEffect(() => {
     if (!navigationReady) return;
@@ -164,7 +168,7 @@ function App() {
 
   return (
     <ThemeProvider>
-      <SafeAreaProvider onTouchStart={() => { restoreInterrupted.current = true; }}>
+      <SafeAreaProvider onTouchStart={() => { startupTouched.current = true; }}>
         <ShareCardCaptureRoot />
         <AppUpdateOverlay />
         <NavigationContainer
@@ -188,6 +192,7 @@ function App() {
             navigationReady={navigationReady}
             postFrameReady={postFrameReady}
             restoreInterrupted={restoreInterrupted}
+            startupTouched={startupTouched}
           />
         </NavigationContainer>
       </SafeAreaProvider>
