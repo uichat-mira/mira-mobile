@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { releaseChannel } from 'mira-release-channel';
 import { version } from '../../package.json';
 import { miraHostClient } from '../api/miraHostClient';
 import {
   installDesktopConnectionLifecycle,
   restoreDesktopConnection,
+  requestDesktopConnection,
   useDesktopConnectionStore,
 } from '../connectivity/desktopConnectionAuthority';
 import { activeDesktopConnectionKey, reconnectActiveDesktop } from '../connectivity/reconnectActiveDesktop';
@@ -47,29 +48,34 @@ export const useAppBootstrap = (postFrameReady: boolean): LastOpenedSession | nu
 
   useEffect(() => {
     if (!postFrameReady) return;
-    let cancelled = false;
     installDesktopConnectionLifecycle();
-    // This is the existing explicit connection-intent recovery, now detached
-    // from navigation. MOB-119 owns making transport activation demand-driven.
-    void restoreStartupConnection({
-      restoreIntent: restoreDesktopConnection,
-      connectionKey: activeDesktopConnectionKey,
-      reconnect: reconnectActiveDesktop,
-      setConnectionStatus: status => {
-        const mode = useDesktopConnectionStore.getState().mode;
-        if (mode === 'cloud') useDesktopConnectionStore.setState({ cloudConnectionStatus: status });
-        if (mode === 'direct') useHostStore.getState().setConnectionStatus(status);
-      },
-    }, () => cancelled).then(key => {
-      if (!cancelled) setSettledConnectionKey(key);
-    }).catch(() => undefined);
-    return () => { cancelled = true; };
+    // Restore the authorization and intent without opening a transport.
+    void restoreDesktopConnection().catch(() => undefined);
   }, [postFrameReady]);
 
   const pendingRemoteRestore = bootstrap?.pendingRemoteRestore ?? null;
   const mode = useDesktopConnectionStore(state => state.mode);
   const generation = useDesktopConnectionStore(state => state.generation);
   const currentKey = mode === 'none' ? null : `${mode}:${generation}`;
+  const hydrated = useDesktopConnectionStore(state => state.hydrated);
+  const startupConnectionKey = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!postFrameReady || !pendingRemoteRestore || !hydrated) return;
+    if (startupConnectionKey.current === undefined) startupConnectionKey.current = currentKey;
+    if (mode !== 'direct' || currentKey !== startupConnectionKey.current) return;
+    let cancelled = false;
+    if (!requestDesktopConnection('direct')) return;
+    void restoreStartupConnection({
+      restoreIntent: restoreDesktopConnection,
+      connectionKey: () => activeDesktopConnectionKey() === currentKey ? currentKey : null,
+      reconnect: reconnectActiveDesktop,
+      setConnectionStatus: status => useHostStore.getState().setConnectionStatus(status),
+    }, () => cancelled).then(key => {
+      if (!cancelled) setSettledConnectionKey(key);
+    }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [postFrameReady, pendingRemoteRestore, hydrated, mode, currentKey]);
+
   useEffect(() => {
     if (!pendingRemoteRestore || mode !== 'direct' || !settledConnectionKey ||
         settledConnectionKey !== currentKey) return;

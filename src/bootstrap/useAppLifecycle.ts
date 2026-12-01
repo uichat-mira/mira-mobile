@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
-import { activeDesktopConnectionKey, reconnectActiveDesktop } from '../connectivity/reconnectActiveDesktop';
+import { activeDesktopConnectionKey, demandedDesktopConnectionKey, reconnectActiveDesktop } from '../connectivity/reconnectActiveDesktop';
 import { deviceCredentialStore } from '../security/deviceCredentialStore';
 import { useHostStore } from '../store/hostStore';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
@@ -19,7 +19,7 @@ export const useAppLifecycle = (): void => {
       invalidateAccountServices: () => accountServiceCatalogCache.invalidate(),
       setLocalExecutionSuspended: (suspended) =>
         runtimeRegistry.local.setExecutionSuspended(suspended),
-      connectionKey: activeDesktopConnectionKey,
+      connectionKey: demandedDesktopConnectionKey,
       getConnectionStatus: () => useDesktopConnectionStore.getState().mode === 'cloud'
         ? useDesktopConnectionStore.getState().cloudConnectionStatus
         : useHostStore.getState().connectionStatus,

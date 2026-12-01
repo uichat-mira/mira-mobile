@@ -1,6 +1,6 @@
 import type { ChatMessage, Session } from '../types';
 import { RemoteHostError } from '../api/remoteHttp';
-import { assertDesktopConnectionActive } from '../connectivity/desktopConnectionAuthority';
+import { assertDesktopConnectionActive, requestDesktopConnection } from '../connectivity/desktopConnectionAuthority';
 import {
   messageToChatMessage,
   threadToSession,
@@ -37,12 +37,14 @@ export class CloudHostRuntime implements ConversationRuntime {
     'deleteThread' | 'sendMessage'> = cloudRemoteBusinessClient) {}
 
   async listSessions(): Promise<Session[]> {
+    requestDesktopConnection('cloud');
     return (await this.cloud.listThreads()).map(thread => ({
       ...threadToSession(thread), source: 'cloud-host' as const,
     }));
   }
 
   async getSession(sessionId: string): Promise<Session> {
+    requestDesktopConnection('cloud');
     return {
       ...threadToSession(await this.cloud.getThread(sessionId)),
       source: 'cloud-host',
@@ -50,6 +52,7 @@ export class CloudHostRuntime implements ConversationRuntime {
   }
 
   async getMessages(sessionId: string): Promise<ChatMessage[]> {
+    requestDesktopConnection('cloud');
     return (await this.cloud.getMessages(sessionId)).map(messageToChatMessage);
   }
 

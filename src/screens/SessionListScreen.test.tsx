@@ -202,6 +202,7 @@ describe('SessionListScreen session collection', () => {
     useDesktopConnectionStore.setState({
       mode: 'none',
       generation: 0,
+      demandedGeneration: null,
       hydrated: true,
       transitioning: false,
       message: null,
@@ -245,10 +246,7 @@ describe('SessionListScreen session collection', () => {
     runtimeRegistry.listSessions.mockResolvedValue([]);
 
     const tree = await renderScreen();
-    const initialAllCalls = runtimeRegistry.listSessions.mock.calls.filter(
-      ([filter]: [string]) => filter === 'all',
-    ).length;
-    expect(initialAllCalls).toBe(1);
+    expect(runtimeRegistry.listSessions.mock.calls).toEqual([['local-provider']]);
 
     const switcher = tree.root.findAll(
       (node) => node.props.accessibilityLabel === '切换到本地连接',
@@ -462,6 +460,7 @@ describe('SessionListScreen session collection', () => {
   });
 
   it('does not keep previous-source rows visible while a filter reload is pending', async () => {
+    useDesktopConnectionStore.setState({ mode: 'direct', generation: 10, demandedGeneration: 10 });
     let resolveLocal!: (value: unknown[]) => void;
     runtimeRegistry.listSessions.mockImplementation((filter: string) => {
       if (filter === 'local-provider') {
@@ -473,6 +472,7 @@ describe('SessionListScreen session collection', () => {
         {
           id: 'remote-old',
           title: '远程旧会话',
+          source: 'remote-host',
           updatedAt: new Date('2026-08-28T00:10:00.000Z'),
         },
       ]);
@@ -505,6 +505,56 @@ describe('SessionListScreen session collection', () => {
     });
 
     expect(collectText(tree)).toContain('本地新会话');
+    await act(async () => tree.unmount());
+  });
+
+  it('publishes local sessions before a requested remote list and permission probe settle', async () => {
+    useDesktopConnectionStore.setState({ mode: 'direct', generation: 20, demandedGeneration: null });
+    let finishRemote!: (value: unknown[]) => void;
+    const remote = new Promise<unknown[]>(resolve => { finishRemote = resolve; });
+    runtimeRegistry.listSessions.mockImplementation((filter: string) =>
+      filter === 'local-provider'
+        ? Promise.resolve([{ id: 'local-a', title: '本地优先', source: 'local-provider', updatedAt: new Date(1) }])
+        : remote,
+    );
+    const { miraHostClient } = jest.requireMock('../api/miraHostClient');
+    miraHostClient.canDeleteSession.mockImplementationOnce(() => new Promise(() => undefined));
+    const tree = await renderScreen();
+    expect(collectText(tree)).toContain('本地优先');
+    expect(runtimeRegistry.listSessions.mock.calls).toEqual([['local-provider']]);
+    await act(async () => {
+      useDesktopConnectionStore.setState({ demandedGeneration: 20 });
+      await Promise.resolve();
+    });
+    expect(collectText(tree)).toContain('本地优先');
+    expect(runtimeRegistry.listSessions).toHaveBeenCalledWith('remote-host');
+    await act(async () => {
+      finishRemote([{ id: 'remote-a', title: '远程增量', source: 'remote-host', updatedAt: new Date(2) }]);
+      await Promise.resolve();
+    });
+    expect(collectText(tree)).toContain('本地优先');
+    expect(collectText(tree)).toContain('远程增量');
+    await act(async () => tree.unmount());
+  });
+
+  it('keeps local rows when the old remote generation settles after disconnect', async () => {
+    useDesktopConnectionStore.setState({ mode: 'direct', generation: 30, demandedGeneration: 30 });
+    let finishRemote!: (value: unknown[]) => void;
+    const remote = new Promise<unknown[]>(resolve => { finishRemote = resolve; });
+    runtimeRegistry.listSessions.mockImplementation((filter: string) =>
+      filter === 'local-provider'
+        ? Promise.resolve([{ id: 'local-a', title: '本地保留', source: 'local-provider', updatedAt: new Date(1) }])
+        : remote,
+    );
+    const tree = await renderScreen();
+    expect(collectText(tree)).toContain('本地保留');
+    await act(async () => {
+      useDesktopConnectionStore.setState({ mode: 'none', generation: 31, demandedGeneration: null });
+      await Promise.resolve();
+      finishRemote([{ id: 'remote-a', title: '旧连接迟到', source: 'remote-host', updatedAt: new Date(2) }]);
+    });
+    expect(collectText(tree)).toContain('本地保留');
+    expect(collectText(tree)).not.toContain('旧连接迟到');
     await act(async () => tree.unmount());
   });
 

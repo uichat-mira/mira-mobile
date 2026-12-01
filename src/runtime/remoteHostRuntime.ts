@@ -1,6 +1,6 @@
 import type { ChatMessage, Session } from '../types';
 import { miraHostClient } from '../api/miraHostClient';
-import { assertDesktopConnectionActive } from '../connectivity/desktopConnectionAuthority';
+import { assertDesktopConnectionActive, requestDesktopConnection } from '../connectivity/desktopConnectionAuthority';
 import type { ConversationRuntime, RuntimeEvent } from './conversationRuntime';
 
 export class RemoteHostRuntime implements ConversationRuntime {
@@ -8,6 +8,7 @@ export class RemoteHostRuntime implements ConversationRuntime {
   readonly supportsAgent = false;
 
   listSessions(): Promise<Session[]> {
+    requestDesktopConnection('direct');
     return miraHostClient.listSessions();
   }
 
@@ -17,6 +18,7 @@ export class RemoteHostRuntime implements ConversationRuntime {
   }
 
   getMessages(sessionId: string): Promise<ChatMessage[]> {
+    requestDesktopConnection('direct');
     return miraHostClient.getMessages(sessionId);
   }
 

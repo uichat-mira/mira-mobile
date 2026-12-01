@@ -29,7 +29,7 @@ import type { Session } from '../types';
 import { useTheme } from '../theme/ThemeContext';
 import { miraHostClient } from '../api/miraHostClient';
 import { cloudRemoteBusinessClient } from '../cloud/cloudRemoteBusiness';
-import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
+import { requestDesktopConnection, useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
 import { useRoleNameMap } from '../hooks/useRoleNameMap';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
@@ -90,6 +90,8 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
   const cloudStatus = useCloudAccountStore((state) => state.status);
   const cloudAccount = useCloudAccountStore((state) => state.account);
   const connectionGeneration = useDesktopConnectionStore((state) => state.generation);
+  const desktopMode = useDesktopConnectionStore(state => state.mode);
+  const remoteDemanded = useDesktopConnectionStore(state => state.demandedGeneration === state.generation && !state.transitioning);
   const activateDirect = useDesktopConnectionStore((state) => state.activateDirect);
   const activateCloud = useDesktopConnectionStore((state) => state.activateCloud);
   const [creatingChat, setCreatingChat] = useState(false);
@@ -129,6 +131,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     hydrateLocalState,
     filter: 'all',
     connectionGeneration,
+    remoteSource: remoteDemanded ? desktopMode === 'direct' ? 'remote-host' : desktopMode === 'cloud' ? 'cloud-host' : null : null,
   });
 
   // Group by device-local pin state first, then apply the Recent display cap.
@@ -222,6 +225,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
       return;
     }
 
+    requestDesktopConnection(authority.mode);
     creatingChatRef.current = true;
     setCreatingChat(true);
     try {
@@ -411,6 +415,16 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
           })}
         </View>
 
+        {desktopMode !== 'none' && !remoteDemanded ? (
+          <Pressable accessibilityRole="button" onPress={() => requestDesktopConnection()}>
+            <Text style={[styles.emptyHint, { color: colors.text.soft }]}>加载远程会话</Text>
+          </Pressable>
+        ) : null}
+
+        {collectionState === 'data' && loading ? (
+          <Text style={[styles.emptyHint, { color: colors.text.soft }]}>正在加载远程会话…</Text>
+        ) : null}
+
         {collectionState === 'data' && loadDiagnostic ? (
           <View style={styles.diagnosticWrap}>
             <RemoteDiagnosticNotice
@@ -438,7 +452,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
         ) : null}
 
         {collectionState === 'empty' ? (
-          <Text style={[styles.emptyHint, { color: colors.text.soft }]}>暂无会话</Text>
+          <Text style={[styles.emptyHint, { color: colors.text.soft }]}>{desktopMode !== 'none' && !remoteDemanded ? '暂无本地会话' : '暂无会话'}</Text>
         ) : null}
 
         {collectionState === 'error' && loadDiagnostic ? (

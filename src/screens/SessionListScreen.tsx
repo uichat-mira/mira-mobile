@@ -19,7 +19,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConnectionSourceDropdown, type ConnectionSourceOption } from '../connectivity/ConnectionSourceDropdown';
 import { type ConnectionVisualStatus } from '../connectivity/ConnectionStatusDot';
-import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
+import { requestDesktopConnection, useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
 import { ProviderConfigStore } from '../provider/providerConfigStore';
 import { CustomDrawer } from '../session/CustomDrawer';
 import { EmptyStateIllustration } from '../components/EmptyStateIllustration';
@@ -48,6 +48,8 @@ export function SessionListScreen() {
   const cloudAccountId = useCloudAccountStore(state => state.account?.id);
   const desktopMode = useDesktopConnectionStore(state => state.mode);
   const connectionGeneration = useDesktopConnectionStore(state => state.generation);
+  const remoteDemanded = useDesktopConnectionStore(state => state.demandedGeneration === state.generation && !state.transitioning);
+  const remoteSource = remoteDemanded ? desktopMode === 'direct' ? 'remote-host' : desktopMode === 'cloud' ? 'cloud-host' : null : null;
   const cloudConnectionStatus = useDesktopConnectionStore(state => state.cloudConnectionStatus);
   const activateDirect = useDesktopConnectionStore(state => state.activateDirect);
   const activateCloud = useDesktopConnectionStore(state => state.activateCloud);
@@ -108,13 +110,14 @@ export function SessionListScreen() {
       ? runtimeRegistry.cloud.canDeleteSession()
       : desktopMode === 'direct' ? miraHostClient.canDeleteSession() : Promise.resolve(false),
     connectionGeneration,
+    remoteSource,
     syncUnreadSessions,
     hydrateLocalState,
     autoLoad: false,
     filter: sourceFilter,
   });
 
-  const remoteStatus: ConnectionVisualStatus = loadDiagnostic
+  const remoteStatus: ConnectionVisualStatus = !remoteDemanded ? 'disconnected' : loadDiagnostic
     ? 'error'
     : connectionStatus === 'connected'
       ? 'connected'
@@ -129,7 +132,7 @@ export function SessionListScreen() {
     {
       value: 'all',
       label: '全部任务',
-      description: '同时显示远程和本地会话',
+      description: desktopMode !== 'none' && !remoteDemanded ? '本地会话优先显示，选择后加载远程' : '同时显示远程和本地会话',
       status: (localConfigured || directActive || cloudActive) ? 'connected' : 'not-configured',
     },
     {
@@ -154,7 +157,7 @@ export function SessionListScreen() {
             ? '已启用 · 会话经官方 Relay 读取'
             : '启用 Cloud Relay 并查看账号下的桌面会话',
       status: cloudActive
-        ? loadDiagnostic ? 'error' : cloudConnectionStatus === 'connected' ? 'connected' : 'connecting'
+        ? loadDiagnostic ? 'error' : !remoteDemanded ? 'disconnected' : cloudConnectionStatus === 'connected' ? 'connected' : 'connecting'
         : cloudStatus === 'signed_in'
           ? 'disconnected'
           : 'not-configured',
@@ -272,9 +275,17 @@ export function SessionListScreen() {
 
   const deleteSession = async (session: Session) => {
     try {
+      if (session.source !== 'local-provider') {
+        const authority = useDesktopConnectionStore.getState();
+        const expectedMode = session.source === 'cloud-host' ? 'cloud' : 'direct';
+        if (authority.generation !== connectionGeneration || authority.mode !== expectedMode || authority.transitioning) {
+          throw new Error('桌面连接已变化，请重新选择会话。');
+        }
+      }
       await runtimeRegistry.deleteSession(session.id, session.source);
+      if (session.source !== 'local-provider' && useDesktopConnectionStore.getState().generation !== connectionGeneration) return;
       void removeLastOpenedSession(session.id).catch(() => undefined);
-      removeSession(session.id);
+      removeSession(session.id, session.source);
       const cleanupResults = await Promise.allSettled([
         unpinThread(session.id),
         clearThreadRead(session.id),
@@ -331,6 +342,7 @@ export function SessionListScreen() {
           return;
         }
       }
+      requestDesktopConnection('direct');
       setSourceFilter('remote-host');
       return;
     }
@@ -347,10 +359,12 @@ export function SessionListScreen() {
           return;
         }
       }
+      requestDesktopConnection('cloud');
       setSourceFilter('cloud-host');
       return;
     }
 
+    if (next === 'all') requestDesktopConnection();
     setSourceFilter(next);
   };
 
@@ -423,12 +437,20 @@ export function SessionListScreen() {
 
       <FlatList
         data={orderedSessions}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => (item.source ?? 'remote-host') + ':' + item.id}
         contentContainerStyle={listContentStyle}
         onScrollBeginDrag={() => setOpenSwipeRowId(null)}
-        ListHeaderComponent={
-          null
-        }
+        ListHeaderComponent={sourceFilter === 'all' && desktopMode !== 'none' && !remoteDemanded
+          ? <Pressable accessibilityRole="button" onPress={() => requestDesktopConnection()}>
+              <Text style={{ color: colors.primary, paddingVertical: 12 }}>加载远程会话</Text>
+            </Pressable>
+          : loadDiagnostic && sessions.length > 0
+            ? <Pressable accessibilityRole="button" onPress={() => void loadSessions()}>
+                <Text style={{ color: colors.text.soft, paddingVertical: 12 }}>{loadDiagnostic.title} · 点击重试</Text>
+              </Pressable>
+            : isLoading && remoteDemanded && sourceFilter === 'all' && sessions.length > 0
+              ? <Text style={{ color: colors.text.soft, paddingVertical: 12 }}>正在加载远程会话…</Text>
+              : null}
         renderItem={({ item, index }) => {
           const projection = projectSessionRow(
             item,
@@ -489,8 +511,8 @@ export function SessionListScreen() {
               <View style={styles.emptyIllustration}>
                 <EmptyStateIllustration size={168} />
               </View>
-              <Text style={[styles.emptyTitle, { color: colors.text.ink }]}>暂无会话</Text>
-              <Text style={[styles.emptySubtitle, { color: colors.text.soft }]}>{getEmptyDescription(sourceFilter)}</Text>
+              <Text style={[styles.emptyTitle, { color: colors.text.ink }]}>{sourceFilter === 'all' && desktopMode !== 'none' && !remoteDemanded ? '暂无本地会话' : '暂无会话'}</Text>
+              <Text style={[styles.emptySubtitle, { color: colors.text.soft }]}>{sourceFilter === 'all' && desktopMode !== 'none' && !remoteDemanded ? '远程会话尚未加载' : getEmptyDescription(sourceFilter)}</Text>
             </View>
           );
         }}

@@ -4,7 +4,7 @@ import { remoteMiraHostClient } from '../api/remoteMiraHost';
 import { useHostStore } from '../store/hostStore';
 import { useTailscaleConnectivityStore } from '../store/tailscaleConnectivityStore';
 import { subscribeToSystemNetworkChanges } from './systemNetworkMonitor';
-import { useDesktopConnectionStore } from './desktopConnectionAuthority';
+import { isDesktopConnectionDemanded, useDesktopConnectionStore } from './desktopConnectionAuthority';
 import { activeDesktopConnectionKey, reconnectActiveDesktop } from './reconnectActiveDesktop';
 
 /**
@@ -14,6 +14,8 @@ import { activeDesktopConnectionKey, reconnectActiveDesktop } from './reconnectA
  */
 export function TailscaleConnectivityLifecycle() {
   const mode = useDesktopConnectionStore(state => state.mode);
+  const generation = useDesktopConnectionStore(state => state.generation);
+  const demanded = useDesktopConnectionStore(state => state.demandedGeneration === state.generation && !state.transitioning);
   const configuredHostUrl = useHostStore((state) => state.config?.hostUrl ?? '');
   const setHostUrl = useTailscaleConnectivityStore((state) => state.setHostUrl);
   const probe = useTailscaleConnectivityStore((state) => state.probe);
@@ -24,23 +26,24 @@ export function TailscaleConnectivityLifecycle() {
 
   useEffect(() => {
     let cancelled = false;
-    if (mode !== 'direct' || configuredHostUrl || !remoteMiraHostClient.isSecureStorageAvailable()) {
+    if (!demanded || mode !== 'direct' || configuredHostUrl || !remoteMiraHostClient.isSecureStorageAvailable()) {
       return () => {
         cancelled = true;
       };
     }
 
+    const key = activeDesktopConnectionKey();
     remoteMiraHostClient
       .getStoredHostUrl()
       .then((storedHostUrl) => {
-        if (cancelled || !storedHostUrl) return;
+        if (cancelled || activeDesktopConnectionKey() !== key || !storedHostUrl) return;
         useHostStore.getState().setConfig({
           hostUrl: storedHostUrl,
           token: '',
         });
       })
       .catch(() => {
-        if (!cancelled) {
+        if (!cancelled && activeDesktopConnectionKey() === key) {
           useHostStore.getState().setConnectionStatus('disconnected');
         }
       });
@@ -48,10 +51,10 @@ export function TailscaleConnectivityLifecycle() {
     return () => {
       cancelled = true;
     };
-  }, [configuredHostUrl, mode]);
+  }, [configuredHostUrl, mode, demanded, generation]);
 
   useEffect(() => {
-    if (mode !== 'direct') {
+    if (!demanded || mode !== 'direct') {
       lastConfiguredHost.current = '';
       return;
     }
@@ -59,11 +62,12 @@ export function TailscaleConnectivityLifecycle() {
     if (!target) return;
 
     setHostUrl(target);
-    if (lastConfiguredHost.current !== target) {
-      lastConfiguredHost.current = target;
+    const targetKey = generation + ':' + target;
+    if (lastConfiguredHost.current !== targetKey) {
+      lastConfiguredHost.current = targetKey;
       void probe(target, 'startup');
     }
-  }, [configuredHostUrl, mode, probe, setHostUrl]);
+  }, [configuredHostUrl, mode, demanded, generation, probe, setHostUrl]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
@@ -74,6 +78,7 @@ export function TailscaleConnectivityLifecycle() {
       const target = useTailscaleConnectivityStore.getState().hostUrl.trim();
       const currentState = useTailscaleConnectivityStore.getState().state;
       if (
+        isDesktopConnectionDemanded() &&
         useDesktopConnectionStore.getState().mode === 'direct' &&
         wasBackground &&
         nextState === 'active' &&
@@ -98,6 +103,7 @@ export function TailscaleConnectivityLifecycle() {
       // VPN, Wi-Fi and cellular transitions often emit several callbacks.
       // Debounce them into one transport verification against the actual Host.
       networkRecoveryTimer.current = setTimeout(() => {
+        if (!isDesktopConnectionDemanded()) return;
         const mode = useDesktopConnectionStore.getState().mode;
         if (mode === 'cloud') {
           const key = activeDesktopConnectionKey();
@@ -128,7 +134,7 @@ export function TailscaleConnectivityLifecycle() {
   useEffect(() => {
     let cancelled = false;
     const hostState = useHostStore.getState();
-    if (mode !== 'direct') return;
+    if (!demanded || mode !== 'direct') return;
     const key = activeDesktopConnectionKey();
 
     if (connectivityState === 'probing') {
@@ -190,7 +196,7 @@ export function TailscaleConnectivityLifecycle() {
     return () => {
       cancelled = true;
     };
-  }, [connectivityState, mode]);
+  }, [connectivityState, mode, demanded, generation]);
 
   useEffect(() => {
     const transientHostUrl = useTailscaleConnectivityStore
