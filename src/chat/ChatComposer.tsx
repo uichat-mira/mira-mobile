@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 
 import {
   BackHandler,
   Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -191,7 +192,6 @@ export function ChatComposer(props: Props) {
       </View>
       <View
         testID="composer-container"
-        importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
         onLayout={event => setComposerHeight(event.nativeEvent.layout.height)}
         style={[styles.bar, { backgroundColor: colors.bg.canvas }]}
       >
@@ -226,7 +226,11 @@ export function ChatComposer(props: Props) {
               { color: colors.text.ink },
             ]}
           />
-          <View style={styles.actions}>
+          <View
+            testID="composer-actions"
+            importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
+            style={styles.actions}
+          >
             {expanded && props.strength !== undefined
               ? control(
                   `执行强度：${
@@ -298,7 +302,11 @@ export function ChatComposer(props: Props) {
               )}
             </Pressable>
           </View>
-          <View style={styles.plus}>
+          <View
+            testID="composer-plus"
+            importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
+            style={styles.plus}
+          >
             {control(
               '添加附件',
               <Plus size={23} color={colors.text.ink} />,
@@ -310,7 +318,11 @@ export function ChatComposer(props: Props) {
         </View>
       </View>
       {popup ? (
-        <View style={styles.overlay} accessibilityViewIsModal>
+        <View
+          testID="composer-overlay"
+          style={styles.overlay}
+          accessibilityViewIsModal={Platform.OS === 'ios' ? true : undefined}
+        >
           <Pressable
             style={StyleSheet.absoluteFill}
             accessibilityRole="button"
