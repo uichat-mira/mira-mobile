@@ -1,6 +1,7 @@
 import { launchCamera, launchImageLibrary } from 'react-native-image-picker';
 import { pick } from '@react-native-documents/picker';
 import ReactNativeBlobUtil from 'react-native-blob-util';
+import { check, request, RESULTS } from 'react-native-permissions';
 import {
   AttachmentSelectionError,
   captureImageAttachment,
@@ -22,6 +23,21 @@ jest.mock('react-native-blob-util', () => ({
   __esModule: true,
   default: { fs: { readFile: jest.fn() } },
 }));
+jest.mock('react-native-permissions', () => ({
+  check: jest.fn(),
+  request: jest.fn(),
+  RESULTS: {
+    UNAVAILABLE: 'unavailable',
+    DENIED: 'denied',
+    BLOCKED: 'blocked',
+    GRANTED: 'granted',
+    LIMITED: 'limited',
+  },
+  PERMISSIONS: {
+    IOS: { CAMERA: 'ios.permission.CAMERA' },
+    ANDROID: { CAMERA: 'android.permission.CAMERA' },
+  },
+}));
 
 const mockedLibrary = launchImageLibrary as jest.MockedFunction<
   typeof launchImageLibrary
@@ -31,6 +47,8 @@ const mockedPick = pick as jest.MockedFunction<typeof pick>;
 const readFile = ReactNativeBlobUtil.fs.readFile as jest.MockedFunction<
   typeof ReactNativeBlobUtil.fs.readFile
 >;
+const mockedCheck = check as jest.MockedFunction<typeof check>;
+const mockedRequest = request as jest.MockedFunction<typeof request>;
 
 const expectCode = async (
   promise: Promise<unknown>,
@@ -42,6 +60,7 @@ const expectCode = async (
 describe('chat attachment picker', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedCheck.mockResolvedValue(RESULTS.GRANTED);
   });
 
   test('builds an inline data URL from a library image', async () => {
@@ -69,6 +88,27 @@ describe('chat attachment picker', () => {
     await expectCode(pickImageAttachment(), 'cancelled');
     mockedLibrary.mockResolvedValueOnce({ errorCode: 'permission' });
     await expectCode(pickImageAttachment(), 'denied');
+  });
+
+  test('requests camera permission before capture and fails closed when denied', async () => {
+    mockedCheck.mockResolvedValueOnce(RESULTS.DENIED);
+    mockedRequest.mockResolvedValueOnce(RESULTS.DENIED);
+
+    await expectCode(captureImageAttachment(), 'denied');
+
+    expect(mockedRequest).toHaveBeenCalledTimes(1);
+    expect(mockedCamera).not.toHaveBeenCalled();
+  });
+
+  test('launches the camera after permission is granted', async () => {
+    mockedCheck.mockResolvedValueOnce(RESULTS.DENIED);
+    mockedRequest.mockResolvedValueOnce(RESULTS.GRANTED);
+    mockedCamera.mockResolvedValueOnce({ didCancel: true });
+
+    await expectCode(captureImageAttachment(), 'cancelled');
+
+    expect(mockedRequest).toHaveBeenCalledTimes(1);
+    expect(mockedCamera).toHaveBeenCalledTimes(1);
   });
 
   test('rejects images above the size limit before reading them', async () => {
