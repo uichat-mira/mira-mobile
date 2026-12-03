@@ -12,6 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   Database,
   HardDrive,
+  ImageIcon,
   Mic,
   RefreshCcw,
   ShieldAlert,
@@ -33,6 +34,10 @@ import {
 } from '../storage/deviceStorageUsage';
 import { localKeyValueStore } from '../storage/localKeyValueStore';
 import { localCaptureRepository } from '../shiyan/recording/localCaptureRepository';
+import {
+  conversationMediaCache,
+  describeConversationMediaCache,
+} from '../media/conversationMediaCache';
 
 interface CategoryIconMap {
   [key: string]: React.ComponentType<{ size?: number; color?: string }>;
@@ -87,11 +92,15 @@ export function StorageScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<'purge-audio' | 'reset-ui' | null>(null);
+  const [busyAction, setBusyAction] = useState<
+    'purge-audio' | 'reset-ui' | 'clear-media' | null
+  >(null);
   const [audioSupport, setAudioSupport] = useState<AudioSupportProbe>({
     module: null,
     settled: false,
   });
+  // 媒体缓存原生模块只探测一次；缺失时统计与清理都要明确不可用。
+  const [mediaCacheAvailable, setMediaCacheAvailable] = useState(false);
   // 每次进入 refresh 递增；过期的刷新完成后不得再写回 usage / errorText，
   // 否则探测前启动的那次刷新（不含音频占用）会晚到并覆盖最新结果。
   const refreshGenerationRef = React.useRef(0);
@@ -109,6 +118,7 @@ export function StorageScreen() {
     'shiyan-drafts': Database,
     'shiyan-cloud-config': Database,
     'shiyan-submitted-audio': Mic,
+    'conversation-media': ImageIcon,
     other: HardDrive,
   };
 
@@ -117,9 +127,22 @@ export function StorageScreen() {
     probeNativeAudioRecorder().then((probe) => {
       if (!cancelled) setAudioSupport(probe);
     });
+    // 原生模块探测只读 NativeModules 引用，不做 I/O，可以同步完成。
+    setMediaCacheAvailable(conversationMediaCache.isAvailable());
     return () => {
       cancelled = true;
     };
+  }, []);
+
+  const readMediaCacheUsage = useCallback(async () => {
+    if (!conversationMediaCache.isAvailable()) return null;
+    try {
+      return await conversationMediaCache.readUsage();
+    } catch {
+      // 读不到媒体缓存不该让整页统计失败：其余类目仍然真实，
+      // 媒体缓存按「不可用」处理，并禁用清理入口。
+      return null;
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -149,6 +172,7 @@ export function StorageScreen() {
         fileSizesByCaptureId,
         // 只有 Native 真可用时才计入可清理的拾言文件占用。
         includeAudioFiles: recorder !== null,
+        conversationMedia: await readMediaCacheUsage(),
       });
       if (generation !== refreshGenerationRef.current) return;
       setUsage(result);
@@ -161,7 +185,7 @@ export function StorageScreen() {
           : '读取存储占用失败，请稍后重试。',
       );
     }
-  }, [audioSupport.module]);
+  }, [audioSupport.module, readMediaCacheUsage]);
 
   useEffect(() => {
     let cancelled = false;
@@ -212,6 +236,43 @@ export function StorageScreen() {
       setBusyAction(null);
     }
   }, [refresh]);
+
+  const clearConversationMediaCache = useCallback(async () => {
+    setBusyAction('clear-media');
+    try {
+      await conversationMediaCache.clear();
+      await refresh();
+      Alert.alert(
+        '已清理会话图片与文件缓存',
+        '缓存已清空，会话记录本身不受影响。再次打开同一会话时会重新从 Mira Host 读取图片与附件。',
+      );
+    } catch (error) {
+      Alert.alert(
+        '清理失败',
+        error instanceof Error
+          ? error.message
+          : '无法清理会话图片与文件缓存，请稍后重试。',
+      );
+    } finally {
+      setBusyAction(null);
+    }
+  }, [refresh]);
+
+  const confirmClearConversationMediaCache = useCallback(() => {
+    const bytes = usage?.conversationMediaBytes ?? 0;
+    Alert.alert(
+      '清理会话图片与文件缓存？',
+      `将清空 ${bytes > 0 ? formatBytes(bytes) : '当前'} 的本地缓存。Mira Host 上的会话与附件、本地对话消息记录都不受影响；清理后首次查看需要重新下载。`,
+      [
+        { text: '取消', style: 'cancel' },
+        {
+          text: '清理',
+          style: 'destructive',
+          onPress: () => void clearConversationMediaCache(),
+        },
+      ],
+    );
+  }, [clearConversationMediaCache, usage]);
 
   const confirmPurgeSubmittedAudio = useCallback(() => {
     if (!usage || usage.submittedAudioFileCount === 0) return;
@@ -295,12 +356,20 @@ export function StorageScreen() {
         case 'purge-submitted-audio':
           confirmPurgeSubmittedAudio();
           break;
+        case 'clear-conversation-media':
+          confirmClearConversationMediaCache();
+          break;
         case 'reset-ui-state':
           confirmResetUiState();
           break;
       }
     },
-    [confirmPurgeSubmittedAudio, confirmResetUiState, onRefresh],
+    [
+      confirmClearConversationMediaCache,
+      confirmPurgeSubmittedAudio,
+      confirmResetUiState,
+      onRefresh,
+    ],
   );
 
   const subtitle = loading
@@ -330,6 +399,18 @@ export function StorageScreen() {
             .reduce((sum, c) => sum + c.fileBytes, 0),
         )}；不影响云端 R2 与历史`
       : '当前没有可清理的已提交录音';
+
+  const mediaCacheBytes = usage?.conversationMediaBytes ?? null;
+  const mediaCacheDisabled =
+    busyAction !== null || mediaCacheBytes === null || mediaCacheBytes <= 0;
+
+  const mediaCacheSubtitle = !mediaCacheAvailable
+    ? '当前构建未提供媒体缓存模块，无法读取或清理会话图片与文件缓存'
+    : mediaCacheBytes === null
+      ? '读取会话图片与文件缓存失败；可点上方刷新重试'
+      : mediaCacheBytes > 0
+        ? `${formatBytes(mediaCacheBytes)}；${describeConversationMediaCache()}`
+        : `暂无可清理的缓存。${describeConversationMediaCache()}`;
 
   return (
     <SafeAreaView
@@ -421,6 +502,47 @@ export function StorageScreen() {
         <SectionHeader>维护操作</SectionHeader>
         <RowGroup onAction={handleMaintenanceAction}>
           <Row
+            icon={ImageIcon}
+            title="清理会话图片与文件缓存"
+            subtitle={mediaCacheSubtitle}
+            actionId={mediaCacheDisabled ? undefined : 'clear-conversation-media'}
+            right={
+              <View
+                style={[
+                  styles.actionBtn,
+                  {
+                    backgroundColor: mediaCacheDisabled
+                      ? colors.bg.soft
+                      : colors.bg.elevated,
+                    borderColor: colors.border.default,
+                  },
+                ]}
+              >
+                <Trash2
+                  size={16}
+                  color={
+                    mediaCacheDisabled ? colors.text.soft : colors.status.warning
+                  }
+                />
+                <Text
+                  style={[
+                    styles.actionText,
+                    {
+                      color: mediaCacheDisabled
+                        ? colors.text.soft
+                        : colors.text.ink,
+                    },
+                  ]}
+                >
+                  {busyAction === 'clear-media' ? '正在清理…' : '清理'}
+                </Text>
+              </View>
+            }
+            showChevron={false}
+            isFirst
+            isLast={false}
+          />
+          <Row
             icon={Mic}
             title="清理已提交拾言原始录音"
             subtitle={purgeSubtitle}
@@ -454,7 +576,7 @@ export function StorageScreen() {
               </View>
             }
             showChevron={false}
-            isFirst
+            isFirst={false}
             isLast={false}
           />
           <Row
@@ -506,6 +628,9 @@ export function StorageScreen() {
           <Text style={[styles.noticeText, { color: colors.text.muted }]}>
             本页只统计设备本地的客户端存储，不包含 Mira Host / 拾云端的远端数据。
             设备安全存储里的配对凭据与 Provider API Key 不会出现在统计中；本地 Provider 配置与会话仅作占用展示，不会被「清空本地 UI 状态」清除。
+          </Text>
+          <Text style={[styles.noticeText, { color: colors.text.muted }]}>
+            「清理会话图片与文件缓存」只清空本机的图片 / 附件缓存，不会删除 Mira Host 上的会话与附件，也不会删除本地对话的消息记录；清理后再次查看会重新下载。
           </Text>
           <Text style={[styles.noticeText, { color: colors.text.muted }]}>
             「清理已提交拾言原始录音」只删除已成功提交到 Cloud 的本地原始音频，云端 R2 归档、拾言历史与任务状态不受影响。如需清空未提交草稿，请到「拾言 → 全部记录」逐条删除。

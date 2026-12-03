@@ -22,6 +22,7 @@ class MainApplication : Application(), ReactApplication {
           add(MiraImageSharePackage())
           add(MiraNotificationsPackage())
           add(MiraAppUpdatePackage())
+          add(MiraMediaCachePackage())
         },
       useDevSupport = BuildConfig.DEBUG,
     )

@@ -166,6 +166,45 @@ describe('computeDeviceStorageUsage', () => {
     expect(other!.keyValueBytes).toBeGreaterThan(0);
   });
 
+  it('adds a conversation media category and includes it in the total', async () => {
+    const store = new MemoryLocalKeyValueStore();
+    await store.set('mira.mobile.theme.mode', 'dark');
+
+    const usage = await computeDeviceStorageUsage({
+      store,
+      includeAudioFiles: false,
+      conversationMedia: { imageBytes: 4096, networkBytes: 1024, totalBytes: 5120 },
+    });
+
+    const media = usage.categories.find((c) => c.id === 'conversation-media');
+    expect(media).toBeDefined();
+    expect(media!.fileBytes).toBe(5120);
+    expect(usage.conversationMediaBytes).toBe(5120);
+    const appearance = usage.categories.find((c) => c.id === 'appearance')!;
+    expect(usage.totalBytes).toBe(5120 + appearance.keyValueBytes);
+  });
+
+  it('omits the conversation media category when the cache is empty', async () => {
+    const store = new MemoryLocalKeyValueStore();
+    const usage = await computeDeviceStorageUsage({
+      store,
+      includeAudioFiles: false,
+      conversationMedia: { imageBytes: 0, networkBytes: 0, totalBytes: 0 },
+    });
+    expect(usage.categories.find((c) => c.id === 'conversation-media')).toBeUndefined();
+    expect(usage.conversationMediaBytes).toBe(0);
+  });
+
+  it('reports unknown conversation media usage as null when the module is unavailable', async () => {
+    const store = new MemoryLocalKeyValueStore();
+    const usage = await computeDeviceStorageUsage({
+      store,
+      includeAudioFiles: false,
+    });
+    expect(usage.conversationMediaBytes).toBeNull();
+    expect(usage.categories.find((c) => c.id === 'conversation-media')).toBeUndefined();
+  });
+
   it('propagates read failures so the UI can show a retry state', async () => {
     const broken = {
       get: () => Promise.reject(new Error('storage offline')),
