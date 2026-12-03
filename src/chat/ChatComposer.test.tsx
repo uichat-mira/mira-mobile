@@ -49,6 +49,21 @@ jest.mock('react-native-blob-util', () => ({
   __esModule: true,
   default: { fs: { readFile: jest.fn() } },
 }));
+jest.mock('react-native-permissions', () => ({
+  check: jest.fn(async () => 'granted'),
+  request: jest.fn(async () => 'granted'),
+  RESULTS: {
+    UNAVAILABLE: 'unavailable',
+    DENIED: 'denied',
+    BLOCKED: 'blocked',
+    GRANTED: 'granted',
+    LIMITED: 'limited',
+  },
+  PERMISSIONS: {
+    IOS: { CAMERA: 'ios.permission.CAMERA' },
+    ANDROID: { CAMERA: 'android.permission.CAMERA' },
+  },
+}));
 let mockDarkTheme = false;
 jest.mock('../theme/ThemeContext', () => ({
   useTheme: () => ({
