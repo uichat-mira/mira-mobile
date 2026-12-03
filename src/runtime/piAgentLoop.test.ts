@@ -157,6 +157,54 @@ describe('PiCoreAgentLoop', () => {
     expect(events.some((event) => event.type === 'error')).toBe(false);
   });
 
+  it('preserves multimodal user parts through the Pi provider bridge', async () => {
+    const requests: OpenAiMessage[][] = [];
+    const gateway: ToolGatewayClient = {
+      listTools: async () => [],
+      callTool: async () => ({ content: 'unused' }),
+    };
+    const loop = new PiCoreAgentLoop(gateway);
+    const imageUrl = 'data:image/png;base64,QUJDRA==';
+
+    const events = await collect(await loop.run(
+      [{
+        role: 'user',
+        content: 'describe this image',
+        parts: [
+          { type: 'text', text: 'describe this image' },
+          { type: 'image_url', image_url: { url: imageUrl } },
+        ],
+      }],
+      async (messages) => {
+        requests.push(messages.map(message => ({
+          ...message,
+          ...(message.parts ? { parts: [...message.parts] } : {}),
+        })));
+        return (async function* () {
+          yield { type: 'text-delta' as const, delta: 'seen' };
+          yield { type: 'finish' as const, reason: 'stop' };
+        })();
+      },
+      { maxToolRounds: 0 },
+    ));
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        role: 'user',
+        content: 'describe this image',
+        parts: [
+          { type: 'text', text: 'describe this image' },
+          { type: 'image_url', image_url: { url: imageUrl } },
+        ],
+      }),
+    ]));
+    expect(events).toEqual(expect.arrayContaining([
+      { type: 'text-delta', delta: 'seen' },
+      { type: 'finish', reason: 'stop' },
+    ]));
+  });
+
   it('pauses on approval rejection without running the model again or inventing a result', async () => {
     const { gateway, callTool, resolveApproval } = approvalGateway();
     resolveApproval.mockResolvedValue({ status: 'rejected' });

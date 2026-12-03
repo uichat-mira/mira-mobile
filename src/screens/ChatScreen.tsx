@@ -51,7 +51,6 @@ import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
 import { ChatComposer } from '../chat/ChatComposer';
 import type { ChatAttachment } from '../chat/chatAttachment';
-import { attachmentRejectionReason } from '../chat/chatAttachment';
 import { useComposerControls } from '../chat/useComposerControls';
 import { ConversationSearchBar } from '../chat/ConversationSearchBar';
 import { ChatMessageRow, ChatStreamingBubble } from '../chat/ChatMessagePresentation';
@@ -225,6 +224,7 @@ export function ChatScreen() {
     setAgentPauseReason(null);
     setAgentError(null);
     setAgentNotice(null);
+    setPendingAttachments([]);
     setDesktopThreadBinding(null);
     setThreadWorkspace(null);
     setIsLoadingThreadWorkspace(false);
@@ -1173,11 +1173,7 @@ export function ChatScreen() {
           attachments={pendingAttachments}
           fileAttachmentEnabled={isLocalProvider}
           onAddAttachment={attachment => {
-            setPendingAttachments(prev => {
-              const reason = attachmentRejectionReason(prev, attachment);
-              if (reason) return prev;
-              return [...prev, attachment];
-            });
+            setPendingAttachments(prev => [...prev, attachment]);
           }}
           onRemoveAttachment={attachmentId => {
             setPendingAttachments(prev =>

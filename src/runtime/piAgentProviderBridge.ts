@@ -1,7 +1,7 @@
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { contentText, createAssistantMessageEventStream, getCurrentTools, getSystemMessageText } from '@earendil-works/pi-ai';
-import type { AssistantMessage, JsonObject, Message, Model, ToolCall, Usage } from '@earendil-works/pi-ai';
-import type { OpenAiMessage, OpenAiTool } from '../provider/openAiStandardClient';
+import type { AssistantMessage, ImageContent, JsonObject, Message, Model, ToolCall, Usage } from '@earendil-works/pi-ai';
+import type { OpenAiContentPart, OpenAiMessage, OpenAiTool } from '../provider/openAiStandardClient';
 
 import type { RuntimeEvent } from './conversationRuntime';
 import { abortError } from './piAgentErrors';
@@ -29,7 +29,7 @@ export const PI_MODEL: Model<'mira-local-provider'> = {
   provider: 'mira',
   baseUrl: '',
   reasoning: false,
-  input: ['text'],
+  input: ['text', 'image'],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 0,
   maxTokens: 0,
@@ -82,6 +82,31 @@ const toAssistantMessage = (
   timestamp,
 });
 
+const toPiImage = (url: string): ImageContent => {
+  const match = /^data:([^;,]+);base64,(.+)$/su.exec(url);
+  if (!match?.[1] || !match[2]) {
+    throw new Error('Local Agent image content must be an inline base64 data URL');
+  }
+  return {
+    type: 'image',
+    mimeType: match[1],
+    data: match[2],
+  };
+};
+
+const toAgentUserContent = (
+  message: OpenAiMessage,
+): string | Array<{ type: 'text'; text: string } | ImageContent> => {
+  if (!message.parts || message.parts.length === 0) {
+    return message.content ?? '';
+  }
+  return message.parts.map(part =>
+    part.type === 'text'
+      ? { type: 'text' as const, text: part.text }
+      : toPiImage(part.image_url.url),
+  );
+};
+
 export const toAgentMessages = (
   messages: readonly OpenAiMessage[],
 ): AgentMessage[] => {
@@ -132,7 +157,7 @@ export const toAgentMessages = (
     }
     return [{
       role: 'user',
-      content: message.content ?? '',
+      content: toAgentUserContent(message),
       timestamp,
     }];
   });
@@ -152,7 +177,25 @@ const toOpenAiMessages = (messages: readonly Message[]): OpenAiMessage[] => {
       continue;
     }
     if (message.role === 'user') {
-      result.push({ role: 'user', content: contentText(message.content) });
+      if (typeof message.content === 'string') {
+        result.push({ role: 'user', content: message.content });
+        continue;
+      }
+      const parts: OpenAiContentPart[] = message.content.map(block =>
+        block.type === 'text'
+          ? { type: 'text', text: block.text }
+          : {
+              type: 'image_url',
+              image_url: {
+                url: `data:${block.mimeType};base64,${block.data}`,
+              },
+            },
+      );
+      result.push({
+        role: 'user',
+        content: contentText(message.content),
+        ...(parts.length > 0 ? { parts } : {}),
+      });
       continue;
     }
     if (message.role === 'toolResult') {
