@@ -1,4 +1,5 @@
 import type { ChatMessage, Session } from '../types';
+import type { ChatAttachment } from '../chat/chatAttachment';
 import {
   DEFAULT_LOCAL_SESSION_TITLE,
   LocalSessionRepository,
@@ -44,6 +45,8 @@ export interface LocalConversationTurnInput {
   session: Session;
   input: string;
   messageId?: string;
+  /** Attachments chosen for this turn; not persisted as transcript records. */
+  attachments?: readonly ChatAttachment[];
 }
 
 export interface LocalConversationExecutionDependencies {
@@ -55,6 +58,7 @@ export interface LocalConversationExecutionDependencies {
   resolveAgentStrength(sessionId: string): Promise<AgentExecutionStrengthId>;
   assembleRequest(
     canonicalMessages: readonly ChatMessage[],
+    attachments: readonly ChatAttachment[],
   ): Promise<LocalRequestContext>;
   memoryService: LocalMemoryService;
   config: LocalProviderConfig;
@@ -100,7 +104,10 @@ export async function executeLocalConversationTurn(
     }
   }
 
-  const request = await assembleRequest(canonicalMessages);
+  const request = await assembleRequest(
+    canonicalMessages,
+    turn.attachments ?? [],
+  );
   // Snapshot the effective strength before any model request. The global
   // setting and the thread override are read once for this run; later changes
   // only affect the next send.

@@ -5,9 +5,19 @@ import {
   type OpenAiStandardProtocol,
 } from './openAiStandardProtocol';
 
+export type OpenAiContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
 export interface OpenAiMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
+  /**
+   * Plain text content. Multimodal user turns use `parts` instead; the wire
+   * body then sends a content-part array.
+   */
   content: string | null;
+  /** Multimodal content parts. Only user turns currently produce these. */
+  parts?: OpenAiContentPart[];
   tool_call_id?: string;
   tool_calls?: Array<{
     id: string;
@@ -688,6 +698,18 @@ const toResponsesInput = (
       }
     }
 
+    if (message.parts && message.parts.length > 0) {
+      input.push({
+        role: message.role,
+        content: message.parts.map(part =>
+          part.type === 'text'
+            ? { type: 'input_text', text: part.text }
+            : { type: 'input_image', image_url: part.image_url.url },
+        ),
+      });
+      continue;
+    }
+
     if (message.content !== null && message.content.length > 0) {
       input.push({
         role: message.role,
@@ -745,6 +767,24 @@ const toResponsesTools = (
     parameters: tool.function.parameters,
   }));
 
+const toChatCompletionsMessages = (
+  messages: readonly OpenAiMessage[],
+): Array<Record<string, unknown>> =>
+  messages.map(message => {
+    if (message.parts && message.parts.length > 0) {
+      return {
+        role: message.role,
+        content: message.parts,
+      };
+    }
+    return {
+      role: message.role,
+      content: message.content,
+      ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),
+      ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}),
+    };
+  });
+
 const buildWireRequest = (
   protocol: OpenAiStandardProtocol,
   request: OpenAiModelRequest,
@@ -766,7 +806,7 @@ const buildWireRequest = (
 
   return {
     model: request.model,
-    messages: request.messages,
+    messages: toChatCompletionsMessages(request.messages),
     stream: true,
     ...(request.tools && request.tools.length > 0
       ? { tools: request.tools }

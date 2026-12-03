@@ -106,8 +106,61 @@ describe('OpenAiStandardClient Chat Completions', () => {
     expect(xhr.headers.Authorization).toBe('Bearer secret');
   });
 
-  it('rejects a non-standard tool call delta without index', async () => {
-    await expect(
+  it('serializes multimodal parts as a content-part array', async () => {
+    const xhr = new FakeXhr(
+      sse({ choices: [{ delta: {}, finish_reason: 'stop' }] }, '[DONE]'),
+    );
+
+    const stream = await createClient(
+      'openai-chat-completions',
+      xhr,
+    ).streamMessages(
+      request('describe this', {
+        messages: [
+          {
+            role: 'user',
+            content: 'describe this',
+            parts: [
+              { type: 'text', text: 'describe this' },
+              {
+                type: 'image_url',
+                image_url: { url: 'data:image/png;base64,AAAA' },
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    await collect(stream);
+
+    expect(JSON.parse(xhr.requestBody ?? '{}')).toMatchObject({
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'describe this' },
+            { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('keeps plain text messages on string content', async () => {
+    const xhr = new FakeXhr(
+      sse({ choices: [{ delta: {}, finish_reason: 'stop' }] }, '[DONE]'),
+    );
+    await collect(
+      await createClient('openai-chat-completions', xhr).streamMessages(
+        request('hello'),
+      ),
+    );
+    expect(JSON.parse(xhr.requestBody ?? '{}').messages).toEqual([
+      { role: 'user', content: 'hello' },
+    ]);
+  });
+
+  it('rejects a non-standard tool call delta without index', async () => {    await expect(
       collectChatFrame({
         choices: [{
           delta: {

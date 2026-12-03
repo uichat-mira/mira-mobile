@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  ActivityIndicator,
   BackHandler,
+  Image,
   Keyboard,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -21,6 +22,7 @@ import {
   Layers,
   Plus,
   Square,
+  X,
 } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, shadows, sizing, spacing } from '../theme/tokens';
@@ -29,8 +31,19 @@ import {
   type AgentExecutionStrengthId,
 } from '../settings/agentExecutionStrength';
 import type { LocalProviderModelOption } from '../runtime/localProviderModelSelection';
+import {
+  formatAttachmentSize,
+  type ChatAttachment,
+} from './chatAttachment';
+import {
+  AttachmentSelectionError,
+  captureImageAttachment,
+  pickFileAttachment,
+  pickImageAttachment,
+} from './chatAttachmentPicker';
 
 type Popup = 'attachments' | 'strength' | 'models';
+type AttachmentSource = 'image' | 'camera' | 'file';
 interface Props {
   children?: ReactNode;
   value: string;
@@ -50,17 +63,35 @@ interface Props {
   onRefresh: () => void;
   onStrength: (strength: AgentExecutionStrengthId | null) => void;
   onModel: (providerId: string) => void;
+  attachments?: readonly ChatAttachment[];
+  onAddAttachment?: (attachment: ChatAttachment) => void;
+  onRemoveAttachment?: (attachmentId: string) => void;
+  /** Text files only work on the Local Provider runtime. */
+  fileAttachmentEnabled?: boolean;
+  attachmentError?: string | null;
 }
-const attachments = [
-  { label: '图片', Icon: ImageIcon },
-  { label: '拍照', Icon: Camera },
-  { label: '文件', Icon: File },
+const attachmentEntries: Array<{
+  source: AttachmentSource;
+  label: string;
+  Icon: typeof ImageIcon;
+  hint: string;
+}> = [
+  { source: 'image', label: '图片', Icon: ImageIcon, hint: '从相册选择一张图片' },
+  { source: 'camera', label: '拍照', Icon: Camera, hint: '使用相机拍摄一张照片' },
+  { source: 'file', label: '文件', Icon: File, hint: '选择一个文本类文件' },
 ];
+
+const selectionMessage = (error: unknown): string => {
+  if (error instanceof AttachmentSelectionError) return error.message;
+  return '无法读取所选附件';
+};
 
 export function ChatComposer(props: Props) {
   const { colors } = useTheme();
   const [focused, setFocused] = useState(false);
   const [popup, setPopup] = useState<Popup | null>(null);
+  const [selecting, setSelecting] = useState<AttachmentSource | null>(null);
+  const [localError, setLocalError] = useState<string | null>(null);
   const activePopup = useRef<Popup | null>(null);
   const updatePopup = useCallback((next: Popup | null) => {
     activePopup.current = next;
@@ -79,7 +110,13 @@ export function ChatComposer(props: Props) {
   );
   const currentStrength = AGENT_EXECUTION_STRENGTHS[preview ?? strengthIndex];
   const disabled = props.running || props.busy;
-  const sendDisabled = !props.editable || props.busy || !props.value.trim();
+  const sendDisabled =
+    (!props.editable ||
+      props.busy ||
+      (!props.value.trim() && (props.attachments?.length ?? 0) === 0));
+  const attachments = props.attachments ?? [];
+  const fileAttachmentEnabled = props.fileAttachmentEnabled !== false;
+  const attachmentError = localError ?? props.attachmentError ?? null;
   const close = () => {
     updatePopup(null);
     setPreview(null);
@@ -116,8 +153,34 @@ export function ChatComposer(props: Props) {
       return;
     }
     setPreview(null);
+    setLocalError(null);
     updatePopup(next);
     if (next !== 'attachments') props.onRefresh();
+  };
+  const selectAttachment = async (source: AttachmentSource) => {
+    if (selecting) return;
+    close();
+    setLocalError(null);
+    setSelecting(source);
+    try {
+      const picked =
+        source === 'image'
+          ? await pickImageAttachment()
+          : source === 'camera'
+          ? await captureImageAttachment()
+          : await pickFileAttachment();
+      props.onAddAttachment?.(picked);
+    } catch (error) {
+      if (
+        error instanceof AttachmentSelectionError &&
+        error.code === 'cancelled'
+      ) {
+        return;
+      }
+      setLocalError(selectionMessage(error));
+    } finally {
+      setSelecting(null);
+    }
   };
   const control = (
     label: string,
@@ -192,9 +255,72 @@ export function ChatComposer(props: Props) {
       </View>
       <View
         testID="composer-container"
+        importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
         onLayout={event => setComposerHeight(event.nativeEvent.layout.height)}
         style={[styles.bar, { backgroundColor: colors.bg.canvas }]}
       >
+        {attachments.length > 0 ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.attachmentStrip}
+            keyboardShouldPersistTaps="always"
+          >
+            {attachments.map(attachment => (
+              <View
+                key={attachment.id}
+                testID={`composer-attachment-${attachment.id}`}
+                style={[
+                  styles.attachmentChip,
+                  {
+                    backgroundColor: colors.bg.soft,
+                    borderColor: colors.border.default,
+                  },
+                ]}
+              >
+                {attachment.kind === 'image' && attachment.dataUrl ? (
+                  <Image
+                    source={{ uri: attachment.dataUrl }}
+                    style={styles.attachmentThumb}
+                  />
+                ) : (
+                  <File size={16} color={colors.text.muted} />
+                )}
+                <View style={styles.attachmentText}>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.attachmentName, { color: colors.text.ink }]}
+                  >
+                    {attachment.name}
+                  </Text>
+                  <Text
+                    style={[styles.attachmentMeta, { color: colors.text.muted }]}
+                  >
+                    {attachment.kind === 'image' ? '图片' : '文件'} ·{' '}
+                    {formatAttachmentSize(attachment.size)}
+                  </Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`移除附件 ${attachment.name}`}
+                  hitSlop={8}
+                  onPress={() => props.onRemoveAttachment?.(attachment.id)}
+                  style={styles.attachmentRemove}
+                >
+                  <X size={14} color={colors.text.muted} />
+                </Pressable>
+              </View>
+            ))}
+          </ScrollView>
+        ) : null}
+        {attachmentError ? (
+          <Text
+            accessibilityRole="alert"
+            style={[styles.attachmentError, { color: colors.status.error }]}
+          >
+            {attachmentError}
+          </Text>
+        ) : null}
         <View
           testID={expanded ? 'composer-expanded' : 'composer-compact'}
           style={[
@@ -226,11 +352,7 @@ export function ChatComposer(props: Props) {
               { color: colors.text.ink },
             ]}
           />
-          <View
-            testID="composer-actions"
-            importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
-            style={styles.actions}
-          >
+          <View style={styles.actions}>
             {expanded && props.strength !== undefined
               ? control(
                   `执行强度：${
@@ -302,11 +424,7 @@ export function ChatComposer(props: Props) {
               )}
             </Pressable>
           </View>
-          <View
-            testID="composer-plus"
-            importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
-            style={styles.plus}
-          >
+          <View style={styles.plus}>
             {control(
               '添加附件',
               <Plus size={23} color={colors.text.ink} />,
@@ -318,11 +436,7 @@ export function ChatComposer(props: Props) {
         </View>
       </View>
       {popup ? (
-        <View
-          testID="composer-overlay"
-          style={styles.overlay}
-          accessibilityViewIsModal={Platform.OS === 'ios' ? true : undefined}
-        >
+        <View style={styles.overlay} accessibilityViewIsModal>
           <Pressable
             style={StyleSheet.absoluteFill}
             accessibilityRole="button"
@@ -351,18 +465,55 @@ export function ChatComposer(props: Props) {
           >
             <ScrollView keyboardShouldPersistTaps="always" bounces={false}>
               {popup === 'attachments'
-                ? attachments.map(({ label, Icon }) =>
-                    menuRow(
-                      label,
-                      close,
-                      <Icon size={21} color={colors.text.ink} />,
-                      false,
-                      undefined,
-                      undefined,
-                      undefined,
-                      '仅入口预览，尚未接入附件功能',
-                    ),
-                  )
+                ? attachmentEntries.map(({ source, label, Icon, hint }) => {
+                    const unavailable =
+                      disabled || (source === 'file' && !fileAttachmentEnabled);
+                    return (
+                      <Pressable
+                        key={source}
+                        accessibilityRole="button"
+                        accessibilityLabel={label}
+                        accessibilityHint={
+                          source === 'file' && !fileAttachmentEnabled
+                            ? '当前连接不支持发送文件，仅本地模型对话可用'
+                            : hint
+                        }
+                        accessibilityState={{
+                          disabled: unavailable,
+                          busy: selecting === source,
+                        }}
+                        disabled={unavailable}
+                        onPress={() => {
+                          void selectAttachment(source);
+                        }}
+                        style={({ pressed }) => [
+                          styles.menuRow,
+                          pressed && { backgroundColor: colors.bg.soft },
+                          unavailable && styles.dim,
+                        ]}
+                      >
+                        {selecting === source ? (
+                          <ActivityIndicator size="small" color={colors.text.muted} />
+                        ) : (
+                          <Icon size={21} color={colors.text.ink} />
+                        )}
+                        <View style={styles.rowText}>
+                          <Text
+                            style={[styles.menuText, { color: colors.text.ink }]}
+                          >
+                            {label}
+                          </Text>
+                          {source === 'file' && !fileAttachmentEnabled ? (
+                            <Text
+                              style={[styles.detail, { color: colors.text.muted }]}
+                            >
+                              仅本地模型对话可用
+                            </Text>
+                          ) : null}
+                        </View>
+                      </Pressable>
+                    );
+                  })
                 : null}
               {popup === 'strength' ? (
                 <View style={styles.strengthContent}>
@@ -479,6 +630,28 @@ export function ChatComposer(props: Props) {
 const styles = StyleSheet.create({
   root: { flex: 1 },
   bar: { paddingHorizontal: spacing.md, paddingVertical: spacing.sm },
+  attachmentStrip: { marginBottom: spacing.xs },
+  attachmentChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+    paddingVertical: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    marginRight: spacing.sm,
+    maxWidth: 220,
+  },
+  attachmentThumb: { width: 28, height: 28, borderRadius: radius.sm },
+  attachmentText: { flexShrink: 1, minWidth: 0 },
+  attachmentName: { fontSize: fontSize.caption, fontWeight: '500' },
+  attachmentMeta: { fontSize: fontSize.xs, marginTop: 1 },
+  attachmentRemove: { padding: 2 },
+  attachmentError: {
+    fontSize: fontSize.caption,
+    marginBottom: spacing.xs,
+    paddingHorizontal: spacing.xs,
+  },
   shell: {
     borderWidth: StyleSheet.hairlineWidth,
     padding: spacing.xs,

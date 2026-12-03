@@ -1,4 +1,5 @@
 import type { ChatMessage, Session } from '../types';
+import type { ChatAttachment } from '../chat/chatAttachment';
 import { OpenAiStandardClient } from '../provider/openAiStandardClient';
 import {
   ProviderConfigStore,
@@ -599,7 +600,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string },
+    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>> {
     return this.enqueueSessionOperation(sessionId, () =>
       this.prepareMessageSend(sessionId, input, options),
@@ -609,7 +610,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   private async prepareMessageSend(
     sessionId: string,
     input: string,
-    options?: { messageId?: string },
+    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>> {
     const providerId = await this.sessionRepository.getProviderId(sessionId);
     if (this.deletingProviderIds.has(providerId)) {
@@ -703,6 +704,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
             session,
             input,
             messageId: options?.messageId,
+            attachments: options?.attachments,
           },
           {
             repository: runtime.sessionRepository,
@@ -711,11 +713,15 @@ export class LocalProviderRuntime implements ConversationRuntime {
             agentRun: runtime.agentRun,
             resolveAgentStrength: (targetSessionId) =>
               runtime.getEffectiveAgentStrength(targetSessionId),
-            assembleRequest: (canonicalMessages) =>
-              assembleLocalRequestContext(canonicalMessages, {
-                loadPersonalization: runtime.loadPersonalization,
-                memoryService: runtime.memoryService,
-              }),
+            assembleRequest: (canonicalMessages, attachments) =>
+              assembleLocalRequestContext(
+                canonicalMessages,
+                {
+                  loadPersonalization: runtime.loadPersonalization,
+                  memoryService: runtime.memoryService,
+                },
+                attachments,
+              ),
             memoryService: runtime.memoryService,
             config,
           },

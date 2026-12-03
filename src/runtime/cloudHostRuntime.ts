@@ -14,6 +14,7 @@ import {
   type CloudRemoteBusinessClient,
 } from '../cloud/cloudRemoteBusiness';
 import type { ConversationRuntime, RuntimeEvent } from './conversationRuntime';
+import type { ChatAttachment } from '../chat/chatAttachment';
 import { mapRemoteChatStream } from './remoteChatStream';
 
 const createMessageId = () =>
@@ -80,7 +81,7 @@ export class CloudHostRuntime implements ConversationRuntime {
   async sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string },
+    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>> {
     assertDesktopConnectionActive('cloud');
     const thread = await this.cloud.getThread(sessionId);
@@ -89,6 +90,19 @@ export class CloudHostRuntime implements ConversationRuntime {
         'The Desktop thread is not active', 409);
     }
     const messageId = options?.messageId ?? createMessageId();
+    // Remote V1 has no attachment upload route. Images travel inline as data
+    // URLs, which the Host chat schema accepts; text files have no Host-side
+    // representation here, so the caller must not send them to this runtime.
+    const imageParts = (options?.attachments ?? [])
+      .filter(
+        (attachment): attachment is ChatAttachment & { dataUrl: string } =>
+          attachment.kind === 'image' && typeof attachment.dataUrl === 'string',
+      )
+      .map(attachment => ({
+        image: attachment.dataUrl,
+        filename: attachment.name,
+        mediaType: attachment.mimeType,
+      }));
     // Host owns the transcript, append cursor and Agent execution. The shared
     // business client reads the canonical tail immediately before sending.
     const session = await this.cloud.sendMessage({
@@ -96,6 +110,7 @@ export class CloudHostRuntime implements ConversationRuntime {
       messageId,
       content: input,
       agentEnabled: thread.agentEnabled === true,
+      imageParts,
     });
     this.currentAbort = session.abort;
     const self = this;

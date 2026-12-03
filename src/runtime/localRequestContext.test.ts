@@ -130,4 +130,60 @@ describe('#227 assembleLocalRequestContext', () => {
 
     expect(result.messages.map((message) => message.role)).toEqual(['user', 'assistant']);
   });
+
+  it('folds pending attachments into the last user message as content parts', async () => {
+    const result = await assembleLocalRequestContext(
+      [
+        { id: 'u0', role: 'user', content: 'older turn', timestamp: new Date() },
+        { id: 'u1', role: 'user', content: 'look at this', timestamp: new Date() },
+      ],
+      {
+        loadPersonalization: async () => personalization(),
+        memoryService: memoryService(snapshot('memory')),
+      },
+      [
+        {
+          id: 'img',
+          kind: 'image',
+          name: 'photo.png',
+          mimeType: 'image/png',
+          size: 4,
+          dataUrl: 'data:image/png;base64,AAAA',
+        },
+        {
+          id: 'file',
+          kind: 'file',
+          name: 'notes.md',
+          mimeType: 'text/markdown',
+          size: 7,
+          text: '# Notes',
+        },
+      ],
+    );
+
+    const lastUser = result.messages.at(-1);
+    expect(lastUser?.role).toBe('user');
+    expect(lastUser?.parts).toEqual([
+      { type: 'text', text: 'look at this' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } },
+      {
+        type: 'text',
+        text: '[文件: notes.md]\n[类型: text/markdown]\n# Notes\n[文件结束: notes.md]',
+      },
+    ]);
+    // The earlier turn is untouched: attachments belong only to this send.
+    expect(
+      result.messages.find(message => message.content === 'older turn')?.parts,
+    ).toBeUndefined();
+  });
+
+  it('leaves history untouched when no attachments are pending', async () => {
+    const result = await assembleLocalRequestContext(history, {
+      loadPersonalization: async () => personalization(),
+      memoryService: memoryService(snapshot('memory')),
+    });
+    expect(result.messages.every(message => message.parts === undefined)).toBe(
+      true,
+    );
+  });
 });

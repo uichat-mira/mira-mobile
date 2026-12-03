@@ -318,6 +318,51 @@ describe.each([
     });
   });
 
+  it('appends inline image parts alongside the text of the same turn', async () => {
+    await profile.client.sendMessage(
+      sendInput({
+        content: 'what is this?',
+        imageParts: [
+          {
+            image: 'data:image/png;base64,AAAA',
+            filename: 'shot.png',
+            mediaType: 'image/png',
+          },
+        ],
+      }),
+    );
+    expect(profile.sseRequests[0]!.body).toMatchObject({
+      messages: [
+        {
+          role: 'user',
+          parts: [
+            { type: 'text', text: 'what is this?' },
+            {
+              type: 'image',
+              image: 'data:image/png;base64,AAAA',
+              filename: 'shot.png',
+              mediaType: 'image/png',
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('accepts an image-only turn without a text part', async () => {
+    await profile.client.sendMessage(
+      sendInput({
+        content: '',
+        imageParts: [{ image: 'data:image/png;base64,AAAA' }],
+      }),
+    );
+    expect(profile.sseRequests[0]!.body).toMatchObject({
+      messages: [
+        { role: 'user', parts: [{ type: 'image', image: 'data:image/png;base64,AAAA' }] },
+      ],
+    });
+  });
+
   it('refuses to open the chat stream when canonical history is unavailable', async () => {
     profile.failHistory(new RemoteHostError('NETWORK_ERROR', 'offline'));
     await expect(profile.client.sendMessage(sendInput())).rejects.toMatchObject({

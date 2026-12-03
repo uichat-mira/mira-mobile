@@ -50,6 +50,8 @@ import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
 import { ChatComposer } from '../chat/ChatComposer';
+import type { ChatAttachment } from '../chat/chatAttachment';
+import { attachmentRejectionReason } from '../chat/chatAttachment';
 import { useComposerControls } from '../chat/useComposerControls';
 import { ConversationSearchBar } from '../chat/ConversationSearchBar';
 import { ChatMessageRow, ChatStreamingBubble } from '../chat/ChatMessagePresentation';
@@ -94,6 +96,9 @@ export function ChatScreen() {
   const [isLoadingHistory, setIsLoadingHistory] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [inputText, setInputText] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<
+    ChatAttachment[]
+  >([]);
   const [isLoading, setIsLoading] = useState(false);
   const [preparingSend, setPreparingSend] = useState(false);
   const sendingRef = useRef(false);
@@ -672,6 +677,7 @@ export function ChatScreen() {
         (input) =>
           runtime.sendMessage(sessionId, input.content, {
             messageId: input.messageId,
+            ...(input.attachments ? { attachments: input.attachments } : {}),
           }),
       ),
     [loadMessages, refreshSessionTitle, runtime, sessionId],
@@ -683,6 +689,7 @@ export function ChatScreen() {
       messageId: string,
       userTimestamp: number,
       useLocalAgent: boolean,
+      attachments: readonly ChatAttachment[],
     ) => {
       const orchestrator = getOrchestrator();
       orchestratorRef.current = orchestrator;
@@ -693,6 +700,7 @@ export function ChatScreen() {
             messageId,
             agentEnabled: useLocalAgent,
             userTimestamp,
+            ...(attachments.length > 0 ? { attachments } : {}),
           },
           { emit: handleLifecycleEvent },
           createLocalMessageId,
@@ -708,14 +716,22 @@ export function ChatScreen() {
 
   const sendMessage = useCallback(
     async (text?: string, existingMessage?: ChatMessage) => {
+      // A retry resends the already-persisted turn and must not attach the new
+      // composer selection again, so attachments only ride the original send.
+      const attachments = existingMessage ? [] : pendingAttachments;
       const content = (text ?? existingMessage?.content ?? inputText).trim();
       if (
-        !content ||
+        (!content && attachments.length === 0) ||
         sendingRef.current ||
         isLoading ||
         (isCloudHost && (!cloudAuthorityActive || !cloudCanSend)) ||
         (isLocalProvider && (agentModeLoading || composerMutationPending()))
       ) {
+        return;
+      }
+      // Text files have no Host-side representation in Remote V1; refuse rather
+      // than silently dropping the user's attachment.
+      if (!isLocalProvider && attachments.some(item => item.kind === 'file')) {
         return;
       }
 
@@ -744,6 +760,7 @@ export function ChatScreen() {
         };
         if (!existingMessage) {
           setMessages((prev) => [...prev, userMsg]);
+          setPendingAttachments([]);
         }
 
         // Haptic feedback fires for every user-initiated send (including retries)
@@ -752,7 +769,13 @@ export function ChatScreen() {
         // path must never wait on the vibrator.
         void lightImpact();
 
-        await runTurn(content, userMsg.id, userMsg.timestamp.getTime(), useLocalAgent);
+        await runTurn(
+          content,
+          userMsg.id,
+          userMsg.timestamp.getTime(),
+          useLocalAgent,
+          attachments,
+        );
       } finally {
         sendingRef.current = false;
         setPreparingSend(false);
@@ -768,6 +791,7 @@ export function ChatScreen() {
       isLocalProvider,
       inputText,
       isLoading,
+      pendingAttachments,
       runTurn,
       runtime,
       sessionId,
@@ -1146,6 +1170,20 @@ export function ChatScreen() {
           onRefresh={() => void refreshComposer()}
           onStrength={value => { if (!sendingRef.current) void controls.chooseStrength(value); }}
           onModel={providerId => { if (!sendingRef.current) void controls.chooseModel(providerId); }}
+          attachments={pendingAttachments}
+          fileAttachmentEnabled={isLocalProvider}
+          onAddAttachment={attachment => {
+            setPendingAttachments(prev => {
+              const reason = attachmentRejectionReason(prev, attachment);
+              if (reason) return prev;
+              return [...prev, attachment];
+            });
+          }}
+          onRemoveAttachment={attachmentId => {
+            setPendingAttachments(prev =>
+              prev.filter(item => item.id !== attachmentId),
+            );
+          }}
         >
         <FlatList
           ref={flatListRef}
