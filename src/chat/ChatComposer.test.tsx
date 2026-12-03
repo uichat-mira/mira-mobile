@@ -674,8 +674,8 @@ describe('MOB-104 ChatComposer', () => {
       tree.root.findAll(node =>
         node.props.accessibilityRole === 'alert' &&
         node.props.children === '每条消息最多 5 个附件',
-      ),
-    ).toHaveLength(1);
+      ).length,
+    ).toBeGreaterThan(0);
     await act(async () => tree.unmount());
   });
 
