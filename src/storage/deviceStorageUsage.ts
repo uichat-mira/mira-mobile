@@ -4,6 +4,7 @@
 // 真实设备字节数通过 Native 模块拿，不在本模块伪造。
 
 import type { LocalKeyValueStore } from './localKeyValueStore';
+import type { ConversationMediaCacheUsage } from '../media/conversationMediaCache';
 import { ALL_PERSONALIZATION_STORAGE_KEYS } from '../settings/personalizationStorageKeys';
 import {
   localCaptureRepository,
@@ -40,6 +41,8 @@ export interface DeviceStorageUsage {
    * 并且不允许执行清理操作。
    */
   audioFilesAvailable: boolean;
+  /** 会话图片 / 文件缓存字节数；null 表示当前构建无法读取这一层缓存。 */
+  conversationMediaBytes: number | null;
 }
 
 interface KeyValueCategorySpec {
@@ -174,6 +177,11 @@ export interface DeviceStorageUsageOptions {
   fileSizesByCaptureId?: ReadonlyMap<string, number>;
   /** 是否启用拾言文件占用统计；native 不可用时必须传 false。 */
   includeAudioFiles: boolean;
+  /**
+   * 会话图片 / 文件缓存占用。undefined / null 表示当前构建没有可用的媒体缓存原生模块：
+   * 此时不展示该类目，也不允许清理——不能把「读不到」当成 0 字节。
+   */
+  conversationMedia?: ConversationMediaCacheUsage | null;
 }
 
 export async function computeDeviceStorageUsage(
@@ -259,12 +267,26 @@ export async function computeDeviceStorageUsage(
     }
   }
 
+  const conversationMediaBytes =
+    options.conversationMedia == null ? null : options.conversationMedia.totalBytes;
+  if (conversationMediaBytes !== null && conversationMediaBytes > 0) {
+    categories.push({
+      id: 'conversation-media',
+      label: '会话图片与文件缓存',
+      description: '在会话中看过的图片 / 附件留下的平台缓存；清理后再次查看会重新从 Mira Host 读取',
+      keyValueBytes: 0,
+      fileBytes: conversationMediaBytes,
+    });
+    totalFile += conversationMediaBytes;
+  }
+
   return {
     totalBytes: totalKeyValue + totalFile,
     categories,
     audioFileCount,
     submittedAudioFileCount,
     audioFilesAvailable,
+    conversationMediaBytes,
   };
 }
 
