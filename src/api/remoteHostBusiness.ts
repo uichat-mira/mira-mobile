@@ -60,6 +60,8 @@ export interface SendRemoteMessageInput {
   content: string;
   agentEnabled?: boolean;
   requestedToolGroupIds?: string[];
+  /** Image attachments already normalized to inline data URLs. */
+  imageParts?: ReadonlyArray<{ image: string; filename?: string; mediaType?: string }>;
 }
 
 export interface RemoteHostBusinessGrantPolicy {
@@ -225,7 +227,7 @@ export class RemoteHostBusinessClient {
     input: SendRemoteMessageInput,
   ): Promise<PostSseSession<RemoteChatStreamEvent>> {
     const content = input.content.trim();
-    if (!content) {
+    if (!content && !(input.imageParts && input.imageParts.length > 0)) {
       throw new RemoteHostError('EMPTY_MESSAGE', 'Message content cannot be empty');
     }
     const messageId = input.messageId.trim();
@@ -254,10 +256,24 @@ export class RemoteHostBusinessClient {
     // Desktop Host owns the model/RAG/Agent context. Only the new turn is
     // authorized for append; uploading history would violate the Host's
     // single-message append contract and must not be used to rebuild context.
+    //
+    // Image parts carry inline data URLs: Remote V1 declares no attachment
+    // upload route, and the Host chat schema accepts self-contained image
+    // sources, so the turn stays a single atomic append.
+    const parts: Array<Record<string, unknown>> = [];
+    if (content) parts.push({ type: 'text', text: content });
+    for (const image of input.imageParts ?? []) {
+      parts.push({
+        type: 'image',
+        image: image.image,
+        ...(image.filename ? { filename: image.filename } : {}),
+        ...(image.mediaType ? { mediaType: image.mediaType } : {}),
+      });
+    }
     const messages = [{
       id: messageId,
       role: 'user' as const,
-      parts: [{ type: 'text' as const, text: content }],
+      parts,
     }];
     const expectedTailMessageId = history.length
       ? history[history.length - 1]!.id

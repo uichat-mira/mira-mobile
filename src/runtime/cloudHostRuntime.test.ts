@@ -70,7 +70,7 @@ describe('CloudHostRuntime independent Cloud business origin', () => {
     ]);
     expect(client.sendMessage).toHaveBeenCalledWith({
       threadId: 'remote-1', content: 'Hello', messageId: 'stable-msg',
-      agentEnabled: false,
+      agentEnabled: false, imageParts: [],
     });
   });
 

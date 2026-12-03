@@ -1,0 +1,220 @@
+import {
+  errorCodes,
+  isErrorWithCode,
+  pick,
+} from '@react-native-documents/picker';
+import { launchCamera, launchImageLibrary, type Asset } from 'react-native-image-picker';
+import ReactNativeBlobUtil from 'react-native-blob-util';
+import {
+  MAX_FILE_TEXT_BYTES,
+  MAX_IMAGE_BYTES,
+  createAttachmentId,
+  isSupportedImageMimeType,
+  isSupportedTextFile,
+  type ChatAttachment,
+} from './chatAttachment';
+
+// Device capability boundary for composer attachments.
+//
+// This adapter owns platform pickers, permission prompts and file reading. It
+// returns plain in-memory attachments so no runtime or UI layer depends on a
+// specific native picker library.
+
+export class AttachmentSelectionError extends Error {
+  constructor(
+    message: string,
+    readonly code:
+      | 'cancelled'
+      | 'denied'
+      | 'unsupported'
+      | 'read-failed'
+      | 'too-large',
+  ) {
+    super(message);
+    this.name = 'AttachmentSelectionError';
+  }
+}
+
+// The system picker needs a concrete list of text-like UTTypes/MIME types; the
+// library's predefined `types` map has no markdown/code entries, so declare the
+// same set the runtime accepts.
+const TEXT_DOCUMENT_TYPES = [
+  'text/plain',
+  'application/json',
+  'text/csv',
+  'text/comma-separated-values',
+  'text/html',
+  'text/markdown',
+  'public.plain-text',
+  'public.json',
+  'public.comma-separated-values-text',
+  'public.html',
+];
+
+const extensionOf = (name: string): string => {
+  const index = name.lastIndexOf('.');
+  return index >= 0 ? name.slice(index + 1).toLowerCase() : '';
+};
+
+const guessImageMimeType = (asset: Asset): string => {
+  if (asset.type && isSupportedImageMimeType(asset.type)) return asset.type;
+  switch (extensionOf(asset.fileName ?? '')) {
+    case 'png':
+      return 'image/png';
+    case 'webp':
+      return 'image/webp';
+    case 'gif':
+      return 'image/gif';
+    default:
+      return 'image/jpeg';
+  }
+};
+
+const stripFileScheme = (uri: string): string => uri.replace(/^file:\/\//, '');
+
+const imageFromAsset = async (asset: Asset): Promise<ChatAttachment> => {
+  if (typeof asset.fileSize === 'number' && asset.fileSize > MAX_IMAGE_BYTES) {
+    throw new AttachmentSelectionError(
+      '图片超过 8 MB，请选择更小的图片',
+      'too-large',
+    );
+  }
+  const mimeType = guessImageMimeType(asset);
+  if (!isSupportedImageMimeType(mimeType)) {
+    throw new AttachmentSelectionError('不支持这张图片的格式', 'unsupported');
+  }
+  // `includeBase64` returns base64 without a data prefix, so build the data URL
+  // here rather than re-reading the picked file.
+  const base64 =
+    asset.base64 ??
+    (asset.uri
+      ? await ReactNativeBlobUtil.fs.readFile(stripFileScheme(asset.uri), 'base64')
+      : null);
+  if (!base64) {
+    throw new AttachmentSelectionError('无法读取这张图片', 'read-failed');
+  }
+  return {
+    id: createAttachmentId(),
+    kind: 'image',
+    name: asset.fileName ?? `image-${Date.now()}.jpg`,
+    mimeType,
+    size: asset.fileSize ?? Math.ceil((base64.length * 3) / 4),
+    dataUrl: `data:${mimeType};base64,${base64}`,
+  };
+};
+
+const isImagePickerCancellation = (result: {
+  didCancel?: boolean;
+}): boolean => result.didCancel === true;
+
+/** Opens the photo library and returns one image attachment. */
+export const pickImageAttachment = async (): Promise<ChatAttachment> => {
+  const result = await launchImageLibrary({
+    mediaType: 'photo',
+    selectionLimit: 1,
+    includeBase64: true,
+    maxWidth: 2048,
+    maxHeight: 2048,
+    quality: 0.8,
+  });
+  if (isImagePickerCancellation(result)) {
+    throw new AttachmentSelectionError('已取消', 'cancelled');
+  }
+  if (result.errorCode === 'permission') {
+    throw new AttachmentSelectionError('需要相册访问权限才能选择图片', 'denied');
+  }
+  if (result.errorCode) {
+    throw new AttachmentSelectionError(
+      result.errorMessage ?? '无法打开相册',
+      'read-failed',
+    );
+  }
+  const asset = result.assets?.[0];
+  if (!asset) {
+    throw new AttachmentSelectionError('没有选择图片', 'cancelled');
+  }
+  return imageFromAsset(asset);
+};
+
+/** Captures one photo with the device camera. */
+export const captureImageAttachment = async (): Promise<ChatAttachment> => {
+  const result = await launchCamera({
+    mediaType: 'photo',
+    includeBase64: true,
+    maxWidth: 2048,
+    maxHeight: 2048,
+    quality: 0.8,
+    saveToPhotos: false,
+  });
+  if (isImagePickerCancellation(result)) {
+    throw new AttachmentSelectionError('已取消', 'cancelled');
+  }
+  if (result.errorCode === 'permission') {
+    throw new AttachmentSelectionError('需要相机权限才能拍照', 'denied');
+  }
+  if (result.errorCode) {
+    throw new AttachmentSelectionError(
+      result.errorMessage ?? '无法打开相机',
+      'read-failed',
+    );
+  }
+  const asset = result.assets?.[0];
+  if (!asset) {
+    throw new AttachmentSelectionError('没有拍摄照片', 'cancelled');
+  }
+  return imageFromAsset(asset);
+};
+
+/** Opens the document picker and reads one text-like file into memory. */
+export const pickFileAttachment = async (): Promise<ChatAttachment> => {
+  let picked: { uri: string; name: string | null; type: string | null; size?: number | null };
+  try {
+    const [file] = await pick({
+      type: TEXT_DOCUMENT_TYPES,
+      allowMultiSelection: false,
+    });
+    if (!file) {
+      throw new AttachmentSelectionError('已取消', 'cancelled');
+    }
+    picked = file;
+  } catch (error) {
+    if (error instanceof AttachmentSelectionError) throw error;
+    if (isErrorWithCode(error) && error.code === errorCodes.OPERATION_CANCELED) {
+      throw new AttachmentSelectionError('已取消', 'cancelled');
+    }
+    throw new AttachmentSelectionError('无法打开文件选择器', 'read-failed');
+  }
+
+  const name = picked.name ?? 'attachment.txt';
+  const mimeType = picked.type ?? 'text/plain';
+  if (!isSupportedTextFile(mimeType, name)) {
+    throw new AttachmentSelectionError(
+      '仅支持文本类文件（代码、Markdown、CSV、JSON 等）',
+      'unsupported',
+    );
+  }
+  if (typeof picked.size === 'number' && picked.size > MAX_FILE_TEXT_BYTES) {
+    throw new AttachmentSelectionError(
+      '文本文件超过 1 MB，请选择更小的文件',
+      'too-large',
+    );
+  }
+  const text = await ReactNativeBlobUtil.fs.readFile(
+    stripFileScheme(picked.uri),
+    'utf8',
+  );
+  if (typeof text !== 'string' || text.length === 0) {
+    throw new AttachmentSelectionError(
+      '这个文件没有可读取的文本内容',
+      'unsupported',
+    );
+  }
+  return {
+    id: createAttachmentId(),
+    kind: 'file',
+    name,
+    mimeType,
+    size: picked.size ?? text.length,
+    text,
+  };
+};

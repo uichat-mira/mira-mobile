@@ -276,6 +276,11 @@ export class PairedRemoteMiraHostClient implements MiraHostApi {
     sessionId: string,
     content: string,
     messageId: string = createMessageId(),
+    imageParts: ReadonlyArray<{
+      image: string;
+      filename?: string;
+      mediaType?: string;
+    }> = [],
   ): Promise<AsyncIterable<string>> {
     const stableMessageId = messageId.trim();
     if (!stableMessageId) {
@@ -289,6 +294,7 @@ export class PairedRemoteMiraHostClient implements MiraHostApi {
       threadId: sessionId,
       messageId: stableMessageId,
       content,
+      imageParts,
     });
     this.lastRuntimeEvents = [];
     this.currentSendAbort = session.abort;

@@ -41,6 +41,7 @@ describe('PairedRemoteMiraHostClient chat stream contract', () => {
       threadId: 'thread-1',
       messageId: 'user-1',
       content: 'hello',
+      imageParts: [],
     });
   });
 
@@ -66,6 +67,7 @@ describe('PairedRemoteMiraHostClient chat stream contract', () => {
       threadId: 'thread-1',
       messageId: 'user-new',
       content: 'what was it?',
+      imageParts: [],
     });
   });
 

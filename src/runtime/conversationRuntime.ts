@@ -1,5 +1,6 @@
 import type { ChatMessage, Session } from '../types';
 import type { ToolApprovalDecision, ToolSensitiveResultPolicy } from '../tools/toolGatewayClient';
+import type { ChatAttachment } from '../chat/chatAttachment';
 import type { LocalProviderModelOption } from './localProviderModelSelection';
 
 import type { ToolRiskLevel, ToolRiskReason } from '../mcp/mcpToolRisk';
@@ -94,7 +95,7 @@ export interface ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string },
+    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>>;
   cancelActiveRun(): void;
   /** Local Provider thread-level execution-strength APIs. */

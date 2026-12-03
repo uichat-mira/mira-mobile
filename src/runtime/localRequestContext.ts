@@ -1,7 +1,8 @@
 import type { ChatMessage } from '../types';
-import type { OpenAiMessage } from '../provider/openAiStandardClient';
+import type { OpenAiContentPart, OpenAiMessage } from '../provider/openAiStandardClient';
 import type { PersonalizationSettings } from '../settings/personalizationSettings';
 import type { LocalMemoryService } from '../memory';
+import type { ChatAttachment } from '../chat/chatAttachment';
 import { buildLocalPersonalizationContext } from './localPersonalizationContext';
 import { hasLocalSensitiveData } from '../local/localDataProtection';
 import { buildMemoryContext } from '../memory';
@@ -52,12 +53,42 @@ const compileMemoryContext = async (
 };
 
 /**
+ * Project one attachment into provider request content.
+ *
+ * Images become `image_url` parts so multimodal Providers can see them. Text
+ * files become delimited text blocks; the delimiter keeps the model from
+ * treating file content as a new instruction channel.
+ */
+const attachmentContentParts = (
+  attachments: readonly ChatAttachment[],
+): OpenAiContentPart[] =>
+  attachments.map(attachment => {
+    if (attachment.kind === 'image' && attachment.dataUrl) {
+      return { type: 'image_url', image_url: { url: attachment.dataUrl } };
+    }
+    return {
+      type: 'text',
+      text: [
+        `[文件: ${attachment.name}]`,
+        `[类型: ${attachment.mimeType}]`,
+        attachment.text ?? '',
+        `[文件结束: ${attachment.name}]`,
+      ].join('\n'),
+    };
+  });
+
+/**
  * Compile the canonical history plus the Local-only Personalization and Local
  * Memory system contexts into one Provider request payload.
+ *
+ * `pendingAttachments` belong to the turn currently being sent. They are folded
+ * into the last user message as content parts instead of being persisted as a
+ * separate transcript record.
  */
 export async function assembleLocalRequestContext(
   canonicalMessages: readonly ChatMessage[],
   dependencies: LocalRequestContextDependencies,
+  pendingAttachments: readonly ChatAttachment[] = [],
 ): Promise<LocalRequestContext> {
   const messages = canonicalMessages
     // Per-call consent to disclose private service data expires after that
@@ -68,6 +99,23 @@ export async function assembleLocalRequestContext(
       role: message.role,
       content: message.content,
     }));
+
+  if (pendingAttachments.length > 0) {
+    const lastUserIndex = messages.reduce(
+      (found, message, index) => (message.role === 'user' ? index : found),
+      -1,
+    );
+    if (lastUserIndex >= 0) {
+      const current = messages[lastUserIndex]!;
+      messages[lastUserIndex] = {
+        ...current,
+        parts: [
+          ...(current.content ? [{ type: 'text', text: current.content } as const] : []),
+          ...attachmentContentParts(pendingAttachments),
+        ],
+      };
+    }
+  }
 
   const personalizationContext = await compilePersonalizationContext(
     dependencies.loadPersonalization,

@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../types';
+import type { ChatAttachment } from './chatAttachment';
 import { getChatSendErrorMessage } from './chatSessionState';
 import type {
   ConversationRuntime,
@@ -102,6 +103,7 @@ export interface ConversationLifecycleOptions {
 export interface ConversationSendInput {
   content: string;
   messageId: string;
+  attachments?: readonly ChatAttachment[];
 }
 
 export interface DispatchConversationTurnOptions {
@@ -109,6 +111,8 @@ export interface DispatchConversationTurnOptions {
   /** Reuse the same user-message id on retry so an uncertain reconnect cannot duplicate it. */
   messageId?: string;
   agentEnabled?: boolean;
+  /** Composer attachments for this turn; not part of the persisted transcript. */
+  attachments?: readonly ChatAttachment[];
   /**
    * Timestamp (ms) of the user message that started this turn. Used to tell a
    * canonical Assistant reply for *this* turn apart from older history, so a
@@ -163,6 +167,9 @@ export class ConversationOrchestrator {
       const stream = await this.send({
         content: input.content,
         messageId,
+        ...(input.attachments && input.attachments.length > 0
+          ? { attachments: input.attachments }
+          : {}),
       });
       for await (const event of stream) {
         if (this.abortRequested) break;

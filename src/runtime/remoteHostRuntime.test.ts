@@ -66,6 +66,7 @@ describe('RemoteHostRuntime active transport gate', () => {
       'thread-1',
       'hello',
       'stable',
+      [],
     );
     expect(seen).toEqual([
       { type: 'text-delta', delta: 'reply' },

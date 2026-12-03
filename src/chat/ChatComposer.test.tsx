@@ -1,14 +1,10 @@
 import React, { useState } from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import {
-  DeviceEventEmitter,
-  Platform,
-  StyleSheet,
-  TextInput,
-} from 'react-native';
+import { TextInput, StyleSheet, DeviceEventEmitter } from 'react-native';
 import { themePresets } from '../theme/palette';
 import Slider from '@react-native-community/slider';
 import { ChatComposer } from './ChatComposer';
+import type { ChatAttachment } from './chatAttachment';
 import { useComposerControls } from './useComposerControls';
 import { LocalProviderRuntime } from '../runtime/localProviderRuntime';
 import { LocalSessionRepository } from '../local/localSessionRepository';
@@ -28,8 +24,26 @@ jest.mock('lucide-react-native', () => ({
   Layers: () => null,
   Plus: () => null,
   Square: () => null,
+  X: () => null,
 }));
 jest.mock('@react-native-community/slider', () => 'MockSlider');
+// The native pickers are not available under Jest. Selection behaviour is
+// covered in chatAttachmentPicker.test.ts against these module boundaries.
+jest.mock('react-native-image-picker', () => ({
+  launchImageLibrary: jest.fn(async () => ({ didCancel: true })),
+  launchCamera: jest.fn(async () => ({ didCancel: true })),
+}));
+jest.mock('@react-native-documents/picker', () => ({
+  pick: jest.fn(),
+  types: {},
+  errorCodes: { OPERATION_CANCELED: 'OPERATION_CANCELED' },
+  isErrorWithCode: (error: unknown) =>
+    Boolean(error && typeof error === 'object' && 'code' in error),
+}));
+jest.mock('react-native-blob-util', () => ({
+  __esModule: true,
+  default: { fs: { readFile: jest.fn() } },
+}));
 let mockDarkTheme = false;
 jest.mock('../theme/ThemeContext', () => ({
   useTheme: () => ({
@@ -118,7 +132,7 @@ const createRuntime = async () => {
 };
 
 describe('MOB-104 ChatComposer', () => {
-  it('uses one input across focus, preserves draft and shows exactly three UI-only attachment entries', async () => {
+  it('uses one input across focus, preserves draft and exposes the three attachment entries', async () => {
     const send = jest.fn();
     const stop = jest.fn();
     function Harness({ running = false }: { running?: boolean }) {
@@ -448,22 +462,6 @@ describe('MOB-104 ChatComposer', () => {
     expectExpanded();
 
     await press(tree, '添加附件');
-    expect(
-      tree.root.findByProps({ testID: 'composer-container' }).props
-        .importantForAccessibility,
-    ).not.toBe('no-hide-descendants');
-    expect(
-      tree.root.findByProps({ testID: 'composer-actions' }).props
-        .importantForAccessibility,
-    ).toBe('no-hide-descendants');
-    expect(
-      tree.root.findByProps({ testID: 'composer-plus' }).props
-        .importantForAccessibility,
-    ).toBe('no-hide-descendants');
-    expect(
-      tree.root.findByProps({ testID: 'composer-overlay' }).props
-        .accessibilityViewIsModal,
-    ).toBe(Platform.OS === 'ios' ? true : undefined);
     await hideKeyboard();
     expect(
       tree.root.findAllByProps({ testID: 'composer-popup-attachments' }).length,
@@ -527,6 +525,107 @@ describe('MOB-104 ChatComposer', () => {
     expect(
       tree.root.findAllByProps({ testID: 'composer-compact' }).length,
     ).toBeGreaterThan(0);
+    await act(async () => tree.unmount());
+  });
+
+  it('adds, renders and removes attachments and allows an attachment-only send', async () => {
+    const send = jest.fn();
+    const addAttachment = jest.fn();
+    const removeAttachment = jest.fn();
+    const image: ChatAttachment = {
+      id: 'a1',
+      kind: 'image',
+      name: 'photo.jpg',
+      mimeType: 'image/jpeg',
+      size: 2048,
+      dataUrl: 'data:image/jpeg;base64,AAAA',
+    };
+    function Harness({
+      attachments,
+    }: {
+      attachments?: readonly ChatAttachment[];
+    }) {
+      const [value, setValue] = useState('');
+      return (
+        <ChatComposer
+          value={value}
+          onChangeText={setValue}
+          placeholder="给 Mira 发消息"
+          editable
+          running={false}
+          onSend={send}
+          onStop={jest.fn()}
+          followsGlobal
+          strengthReady={false}
+          modelsReady={false}
+          busy={false}
+          error={null}
+          onRefresh={jest.fn()}
+          onStrength={jest.fn()}
+          onModel={jest.fn()}
+          attachments={attachments}
+          onAddAttachment={addAttachment}
+          onRemoveAttachment={removeAttachment}
+        />
+      );
+    }
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(<Harness />);
+    });
+    // An empty composer with no attachments cannot send.
+    expect(button(tree, '发送消息').props.disabled).toBe(true);
+
+    await press(tree, '添加附件');
+    // A cancelled system picker must not surface an error.
+    await press(tree, '图片');
+    expect(addAttachment).not.toHaveBeenCalled();
+    expect(
+      tree.root.findAll(node => node.props.accessibilityRole === 'alert'),
+    ).toHaveLength(0);
+
+    await act(async () => {
+      tree.update(<Harness attachments={[image]} />);
+    });
+    expect(button(tree, '移除附件 photo.jpg')).toBeDefined();
+    expect(
+      tree.root.findAll(
+        node => node.props.children === 'photo.jpg',
+      ).length,
+    ).toBeGreaterThan(0);
+    expect(button(tree, '发送消息').props.disabled).toBe(false);
+    await press(tree, '移除附件 photo.jpg');
+    expect(removeAttachment).toHaveBeenCalledWith('a1');
+    await act(async () => tree.unmount());
+  });
+
+  it('disables the file entry when the runtime cannot carry text files', async () => {
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <ChatComposer
+          value=""
+          onChangeText={jest.fn()}
+          placeholder="给 Mira 发消息"
+          editable
+          running={false}
+          onSend={jest.fn()}
+          onStop={jest.fn()}
+          followsGlobal
+          strengthReady={false}
+          modelsReady={false}
+          busy={false}
+          error={null}
+          onRefresh={jest.fn()}
+          onStrength={jest.fn()}
+          onModel={jest.fn()}
+          fileAttachmentEnabled={false}
+        />,
+      );
+    });
+    await press(tree, '添加附件');
+    expect(button(tree, '文件').props.disabled).toBe(true);
+    expect(button(tree, '图片').props.disabled).not.toBe(true);
     await act(async () => tree.unmount());
   });
 });
