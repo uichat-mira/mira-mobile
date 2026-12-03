@@ -1,4 +1,4 @@
-# MOB-013：会话媒体与附件读取
+﻿# MOB-013：会话媒体与附件读取
 
 状态：待实施
 
@@ -11,6 +11,23 @@
 范围：Mira Mobile；消费现有 Remote Message Parts 与 `artifacts:read`
 
 Desktop / Host 依赖：现有 Message `image/file` parts、线程媒体读取路由与 `artifacts:read` scope；不新增上传合同
+
+## 能力边界（2026-12-03 更新）
+
+本卡与「发送端附件」是两件不同的事，此前文档中的排他表述容易造成混淆，此处明确区分：
+
+| 能力 | 归属 | 状态 |
+| --- | --- | --- |
+| **读取**远端会话中已有的 `image` / `file` parts | 本卡 | 仍未实施 |
+| **发送端**附件：相册 / 相机 / 文档选择并随消息发出 | [MOB-125](https://github.com/uichat-mira/mira-mobile/issues/464)，实现见 [PR #463](https://github.com/uichat-mira/mira-mobile/pull/463) | 已交付（dev） |
+
+本卡的「非目标」中「不做拍照上传、相册上传、文件上传」仅描述**本卡自身不承担发送端实现**，不再代表整个 Mobile 产品不支持发送附件。发送端能力已由维护者于 2026-12-03 明确放开，其规则、限额与两条运行时链路的差异以 MOB-125 为准。
+
+发送端已交付内容的要点（不在本卡验收范围）：
+
+- Local Provider：图片走 `image_url` content part，文本文件以带分隔的文本块内联；
+- Remote Host / Cloud Host：图片以 `/proxy/chat/default` 的内联 data URL `image` part 发送；
+- Remote 链路的文本文件当前不可用：Host 侧 `file` part 仅接受 Host 内部附件 URL，Mobile 无法生成，故入口禁用。解除条件为 mira-desktop 新增远程附件上传合同（新路由 + manifest 声明 + 作用域），届时需另立工作项。
 
 ## 背景
 
@@ -60,9 +77,11 @@ MOB-014 应在 MOB-012 稳定后与本卡协调 Chat 入口；MOB-015 可独立�
 
 ## 非目标
 
-- 不做拍照上传；
-- 不做相册上传；
-- 不做文件上传；
+以下各项只表示**本卡不承担发送端实现**，不代表 Mobile 产品不支持发送附件（发送端见 MOB-125）：
+
+- 本卡不实现拍照上传；
+- 本卡不实现相册上传；
+- 本卡不实现文件上传；
 - 不新增附件管理中心；
 - 不重做文件库入口；
 - 不修改 Host 媒体存储合同。
