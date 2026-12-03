@@ -49,7 +49,7 @@ export const PI_MODEL: Model<'mira-local-provider'> = {
   maxTokens: 0,
 };
 
-const DATA_IMAGE_URL = /^data:([^;,]+);base64,([\\s\\S]*)$/u;
+const DATA_IMAGE_URL = /^data:([^;,]+);base64,(.*)$/u;
 
 const toPiUserContent = (
   message: OpenAiMessage,
