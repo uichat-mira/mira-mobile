@@ -5,6 +5,15 @@ import {
 } from '@react-native-documents/picker';
 import { launchCamera, launchImageLibrary, type Asset } from 'react-native-image-picker';
 import ReactNativeBlobUtil from 'react-native-blob-util';
+import { Platform } from 'react-native';
+import {
+  check,
+  PERMISSIONS,
+  request,
+  RESULTS,
+  type Permission,
+  type PermissionStatus,
+} from 'react-native-permissions';
 import {
   MAX_FILE_TEXT_BYTES,
   MAX_IMAGE_BYTES,
@@ -38,6 +47,35 @@ export class AttachmentSelectionError extends Error {
 // The system picker needs a concrete list of text-like UTTypes/MIME types; the
 // library's predefined `types` map has no markdown/code entries, so declare the
 // same set the runtime accepts.
+const cameraPermission: Permission =
+  Platform.OS === 'ios' ? PERMISSIONS.IOS.CAMERA : PERMISSIONS.ANDROID.CAMERA;
+
+const ensureCameraPermission = async (): Promise<void> => {
+  let next: PermissionStatus;
+  try {
+    const current = await check(cameraPermission);
+    next =
+      current === RESULTS.DENIED ? await request(cameraPermission) : current;
+  } catch {
+    throw new AttachmentSelectionError(
+      '无法检查相机权限，请稍后重试',
+      'read-failed',
+    );
+  }
+
+  if (next === RESULTS.GRANTED || next === RESULTS.LIMITED) return;
+  if (next === RESULTS.BLOCKED) {
+    throw new AttachmentSelectionError(
+      '相机权限已被关闭，请在系统设置中允许 Mira 使用相机',
+      'denied',
+    );
+  }
+  if (next === RESULTS.UNAVAILABLE) {
+    throw new AttachmentSelectionError('当前设备无法使用相机', 'unsupported');
+  }
+  throw new AttachmentSelectionError('需要相机权限才能拍照', 'denied');
+};
+
 const TEXT_DOCUMENT_TYPES = [
   'text/plain',
   'application/json',
@@ -138,6 +176,7 @@ export const pickImageAttachment = async (): Promise<ChatAttachment> => {
 
 /** Captures one photo with the device camera. */
 export const captureImageAttachment = async (): Promise<ChatAttachment> => {
+  await ensureCameraPermission();
   const result = await launchCamera({
     mediaType: 'photo',
     includeBase64: true,
