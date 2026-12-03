@@ -1,6 +1,12 @@
 import React, { useState } from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { TextInput, StyleSheet, DeviceEventEmitter } from 'react-native';
+import {
+  DeviceEventEmitter,
+  Platform,
+  StyleSheet,
+  TextInput,
+} from 'react-native';
+import { launchImageLibrary } from 'react-native-image-picker';
 import { themePresets } from '../theme/palette';
 import Slider from '@react-native-community/slider';
 import { ChatComposer } from './ChatComposer';
@@ -462,6 +468,22 @@ describe('MOB-104 ChatComposer', () => {
     expectExpanded();
 
     await press(tree, '添加附件');
+    expect(
+      tree.root.findByProps({ testID: 'composer-container' }).props
+        .importantForAccessibility,
+    ).not.toBe('no-hide-descendants');
+    expect(
+      tree.root.findByProps({ testID: 'composer-actions' }).props
+        .importantForAccessibility,
+    ).toBe('no-hide-descendants');
+    expect(
+      tree.root.findByProps({ testID: 'composer-plus' }).props
+        .importantForAccessibility,
+    ).toBe('no-hide-descendants');
+    expect(
+      tree.root.findByProps({ testID: 'composer-overlay' }).props
+        .accessibilityViewIsModal,
+    ).toBe(Platform.OS === 'ios' ? true : undefined);
     await hideKeyboard();
     expect(
       tree.root.findAllByProps({ testID: 'composer-popup-attachments' }).length,
@@ -596,6 +618,64 @@ describe('MOB-104 ChatComposer', () => {
     expect(button(tree, '发送消息').props.disabled).toBe(false);
     await press(tree, '移除附件 photo.jpg');
     expect(removeAttachment).toHaveBeenCalledWith('a1');
+    await act(async () => tree.unmount());
+  });
+
+  it('surfaces the per-message attachment limit instead of silently dropping a pick', async () => {
+    const addAttachment = jest.fn();
+    const existing: ChatAttachment[] = Array.from({ length: 5 }, (_, index) => ({
+      id: `existing-${index}`,
+      kind: 'image',
+      name: `existing-${index}.png`,
+      mimeType: 'image/png',
+      size: 4,
+      dataUrl: 'data:image/png;base64,AAAA',
+    }));
+    (launchImageLibrary as jest.MockedFunction<typeof launchImageLibrary>)
+      .mockResolvedValueOnce({
+        assets: [{
+          base64: 'AAAA',
+          fileName: 'sixth.png',
+          type: 'image/png',
+          fileSize: 4,
+        }],
+      });
+
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <ChatComposer
+          value=""
+          onChangeText={jest.fn()}
+          placeholder="给 Mira 发消息"
+          editable
+          running={false}
+          onSend={jest.fn()}
+          onStop={jest.fn()}
+          followsGlobal
+          strengthReady={false}
+          modelsReady={false}
+          busy={false}
+          error={null}
+          onRefresh={jest.fn()}
+          onStrength={jest.fn()}
+          onModel={jest.fn()}
+          attachments={existing}
+          onAddAttachment={addAttachment}
+        />,
+      );
+    });
+
+    await press(tree, '添加附件');
+    await press(tree, '图片');
+
+    expect(addAttachment).not.toHaveBeenCalled();
+    expect(
+      tree.root.findAll(node =>
+        node.props.accessibilityRole === 'alert' &&
+        node.props.children === '每条消息最多 5 个附件',
+      ),
+    ).toHaveLength(1);
     await act(async () => tree.unmount());
   });
 
