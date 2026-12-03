@@ -1,7 +1,21 @@
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { contentText, createAssistantMessageEventStream, getCurrentTools, getSystemMessageText } from '@earendil-works/pi-ai';
-import type { AssistantMessage, JsonObject, Message, Model, ToolCall, Usage } from '@earendil-works/pi-ai';
-import type { OpenAiMessage, OpenAiTool } from '../provider/openAiStandardClient';
+import type {
+  AssistantMessage,
+  ImageContent,
+  JsonObject,
+  Message,
+  Model,
+  TextContent,
+  ToolCall,
+  Usage,
+  UserMessage,
+} from '@earendil-works/pi-ai';
+import type {
+  OpenAiContentPart,
+  OpenAiMessage,
+  OpenAiTool,
+} from '../provider/openAiStandardClient';
 
 import type { RuntimeEvent } from './conversationRuntime';
 import { abortError } from './piAgentErrors';
@@ -29,10 +43,55 @@ export const PI_MODEL: Model<'mira-local-provider'> = {
   provider: 'mira',
   baseUrl: '',
   reasoning: false,
-  input: ['text'],
+  input: ['text', 'image'],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   contextWindow: 0,
   maxTokens: 0,
+};
+
+const DATA_IMAGE_URL = /^data:([^;,]+);base64,([\\s\\S]*)$/u;
+
+const toPiUserContent = (
+  message: OpenAiMessage,
+): string | Array<TextContent | ImageContent> => {
+  if (!message.parts || message.parts.length === 0) {
+    return message.content ?? '';
+  }
+  return message.parts.map((part): TextContent | ImageContent => {
+    if (part.type === 'text') {
+      return { type: 'text', text: part.text };
+    }
+    const match = DATA_IMAGE_URL.exec(part.image_url.url);
+    if (!match) {
+      throw new Error('Local Agent image input must use a base64 data URL');
+    }
+    return {
+      type: 'image',
+      mimeType: match[1]!,
+      data: match[2]!,
+    };
+  });
+};
+
+const toOpenAiUserMessage = (message: UserMessage): OpenAiMessage => {
+  if (typeof message.content === 'string') {
+    return { role: 'user', content: message.content };
+  }
+  const parts: OpenAiContentPart[] = message.content.map((part) =>
+    part.type === 'text'
+      ? { type: 'text', text: part.text }
+      : {
+          type: 'image_url',
+          image_url: {
+            url: `data:${part.mimeType};base64,${part.data}`,
+          },
+        },
+  );
+  return {
+    role: 'user',
+    content: null,
+    parts,
+  };
 };
 
 // Some Host tools dispatch by operation and declare root oneOf object variants.
@@ -132,7 +191,7 @@ export const toAgentMessages = (
     }
     return [{
       role: 'user',
-      content: message.content ?? '',
+      content: toPiUserContent(message),
       timestamp,
     }];
   });
@@ -152,7 +211,7 @@ const toOpenAiMessages = (messages: readonly Message[]): OpenAiMessage[] => {
       continue;
     }
     if (message.role === 'user') {
-      result.push({ role: 'user', content: contentText(message.content) });
+      result.push(toOpenAiUserMessage(message));
       continue;
     }
     if (message.role === 'toolResult') {
