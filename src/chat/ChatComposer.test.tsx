@@ -1,6 +1,11 @@
 import React, { useState } from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { TextInput, StyleSheet, DeviceEventEmitter } from 'react-native';
+import {
+  DeviceEventEmitter,
+  Platform,
+  StyleSheet,
+  TextInput,
+} from 'react-native';
 import { themePresets } from '../theme/palette';
 import Slider from '@react-native-community/slider';
 import { ChatComposer } from './ChatComposer';
@@ -443,6 +448,22 @@ describe('MOB-104 ChatComposer', () => {
     expectExpanded();
 
     await press(tree, '添加附件');
+    expect(
+      tree.root.findByProps({ testID: 'composer-container' }).props
+        .importantForAccessibility,
+    ).not.toBe('no-hide-descendants');
+    expect(
+      tree.root.findByProps({ testID: 'composer-actions' }).props
+        .importantForAccessibility,
+    ).toBe('no-hide-descendants');
+    expect(
+      tree.root.findByProps({ testID: 'composer-plus' }).props
+        .importantForAccessibility,
+    ).toBe('no-hide-descendants');
+    expect(
+      tree.root.findByProps({ testID: 'composer-overlay' }).props
+        .accessibilityViewIsModal,
+    ).toBe(Platform.OS === 'ios' ? true : undefined);
     await hideKeyboard();
     expect(
       tree.root.findAllByProps({ testID: 'composer-popup-attachments' }).length,
