@@ -20,6 +20,7 @@ class MainApplication : Application(), ReactApplication {
           add(MiraWebFetcherPackage())
           add(MiraAudioRecorderPackage())
           add(MiraImageSharePackage())
+          add(MiraImagePickerPackage())
           add(MiraNotificationsPackage())
           add(MiraAppUpdatePackage())
           add(MiraMediaCachePackage())

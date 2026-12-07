@@ -5,7 +5,7 @@ import {
 } from '@react-native-documents/picker';
 import { launchCamera, launchImageLibrary, type Asset } from 'react-native-image-picker';
 import ReactNativeBlobUtil from 'react-native-blob-util';
-import { Platform } from 'react-native';
+import { NativeModules, Platform } from 'react-native';
 import {
   check,
   PERMISSIONS,
@@ -44,9 +44,6 @@ export class AttachmentSelectionError extends Error {
   }
 }
 
-// The system picker needs a concrete list of text-like UTTypes/MIME types; the
-// library's predefined `types` map has no markdown/code entries, so declare the
-// same set the runtime accepts.
 const cameraPermission: Permission =
   Platform.OS === 'ios' ? PERMISSIONS.IOS.CAMERA : PERMISSIONS.ANDROID.CAMERA;
 
@@ -76,7 +73,10 @@ const ensureCameraPermission = async (): Promise<void> => {
   throw new AttachmentSelectionError('需要相机权限才能拍照', 'denied');
 };
 
-const TEXT_DOCUMENT_TYPES = [
+// The system picker needs a concrete list of text-like UTTypes/MIME types; the
+// library's predefined `types` map has no markdown/code entries, so declare the
+// same set the runtime accepts.
+const IOS_TEXT_DOCUMENT_TYPES = [
   'text/plain',
   'application/json',
   'text/csv',
@@ -88,6 +88,30 @@ const TEXT_DOCUMENT_TYPES = [
   'public.comma-separated-values-text',
   'public.html',
 ];
+
+// DocumentsUI hides entries whose provider MIME type it cannot match, and code
+// files frequently report application/octet-stream. Android therefore opens the
+// full document tree and text-likeness is decided by `isSupportedTextFile`.
+const ANDROID_TEXT_DOCUMENT_TYPES = ['*/*'];
+
+interface NativePickedImage {
+  uri: string;
+  fileName?: string | null;
+  mimeType?: string | null;
+  size?: number | null;
+}
+
+interface NativeImagePickerModule {
+  pickImage(options: {
+    maxDimension: number;
+    quality: number;
+  }): Promise<NativePickedImage>;
+}
+
+// Read lazily so a host without the native module degrades with a clear error
+// instead of failing while this module is being imported.
+const getNativeImagePicker = (): NativeImagePickerModule | undefined =>
+  NativeModules.MiraImagePicker as NativeImagePickerModule | undefined;
 
 const extensionOf = (name: string): string => {
   const index = name.lastIndexOf('.');
@@ -110,6 +134,23 @@ const guessImageMimeType = (asset: Asset): string => {
 
 const stripFileScheme = (uri: string): string => uri.replace(/^file:\/\//, '');
 
+const readFileAsBase64 = (uri: string): Promise<string> =>
+  ReactNativeBlobUtil.fs.readFile(stripFileScheme(uri), 'base64');
+
+const buildImageAttachment = (
+  name: string,
+  mimeType: string,
+  size: number,
+  base64: string,
+): ChatAttachment => ({
+  id: createAttachmentId(),
+  kind: 'image',
+  name,
+  mimeType,
+  size,
+  dataUrl: `data:${mimeType};base64,${base64}`,
+});
+
 const imageFromAsset = async (asset: Asset): Promise<ChatAttachment> => {
   if (typeof asset.fileSize === 'number' && asset.fileSize > MAX_IMAGE_BYTES) {
     throw new AttachmentSelectionError(
@@ -125,28 +166,84 @@ const imageFromAsset = async (asset: Asset): Promise<ChatAttachment> => {
   // here rather than re-reading the picked file.
   const base64 =
     asset.base64 ??
-    (asset.uri
-      ? await ReactNativeBlobUtil.fs.readFile(stripFileScheme(asset.uri), 'base64')
-      : null);
+    (asset.uri ? await readFileAsBase64(asset.uri) : null);
   if (!base64) {
     throw new AttachmentSelectionError('无法读取这张图片', 'read-failed');
   }
-  return {
-    id: createAttachmentId(),
-    kind: 'image',
-    name: asset.fileName ?? `image-${Date.now()}.jpg`,
+  return buildImageAttachment(
+    asset.fileName ?? `image-${Date.now()}.jpg`,
     mimeType,
-    size: asset.fileSize ?? Math.ceil((base64.length * 3) / 4),
-    dataUrl: `data:${mimeType};base64,${base64}`,
-  };
+    asset.fileSize ?? Math.ceil((base64.length * 3) / 4),
+    base64,
+  );
 };
 
 const isImagePickerCancellation = (result: {
   didCancel?: boolean;
 }): boolean => result.didCancel === true;
 
+/**
+ * Android opens the vendor gallery through `ACTION_PICK`.
+ *
+ * `launchImageLibrary` maps to AndroidX `PickVisualMedia`. Devices without an
+ * in-OS photo picker have to download the Google Play services photopicker
+ * module first, which cannot complete where Google services are unavailable.
+ * `ACTION_PICK` is served by the installed gallery app and works offline.
+ */
+const pickImageFromAndroidGallery = async (): Promise<ChatAttachment> => {
+  const imagePicker = getNativeImagePicker();
+  if (!imagePicker) {
+    throw new AttachmentSelectionError(
+      '当前版本缺少相册选择组件，请更新应用',
+      'unsupported',
+    );
+  }
+  let picked: NativePickedImage;
+  try {
+    picked = await imagePicker.pickImage({
+      maxDimension: 2048,
+      quality: 85,
+    });
+  } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'E_CANCELLED') {
+      throw new AttachmentSelectionError('已取消', 'cancelled');
+    }
+    if (code === 'E_UNAVAILABLE') {
+      throw new AttachmentSelectionError('无法打开相册', 'read-failed');
+    }
+    throw new AttachmentSelectionError(
+      (error as Error | null)?.message ?? '无法读取这张图片',
+      'read-failed',
+    );
+  }
+  const mimeType = picked.mimeType ?? 'image/jpeg';
+  if (!isSupportedImageMimeType(mimeType)) {
+    throw new AttachmentSelectionError('不支持这张图片的格式', 'unsupported');
+  }
+  if (typeof picked.size === 'number' && picked.size > MAX_IMAGE_BYTES) {
+    throw new AttachmentSelectionError(
+      '图片超过 8 MB，请选择更小的图片',
+      'too-large',
+    );
+  }
+  const base64 = await readFileAsBase64(picked.uri);
+  if (!base64) {
+    throw new AttachmentSelectionError('无法读取这张图片', 'read-failed');
+  }
+  return buildImageAttachment(
+    picked.fileName ?? `image-${Date.now()}.jpg`,
+    mimeType,
+    picked.size ?? Math.ceil((base64.length * 3) / 4),
+    base64,
+  );
+};
+
 /** Opens the photo library and returns one image attachment. */
 export const pickImageAttachment = async (): Promise<ChatAttachment> => {
+  if (Platform.OS === 'android') {
+    return pickImageFromAndroidGallery();
+  }
   const result = await launchImageLibrary({
     mediaType: 'photo',
     selectionLimit: 1,
@@ -208,10 +305,21 @@ export const captureImageAttachment = async (): Promise<ChatAttachment> => {
 export const pickFileAttachment = async (): Promise<ChatAttachment> => {
   let picked: { uri: string; name: string | null; type: string | null; size?: number | null };
   try {
-    const [file] = await pick({
-      type: TEXT_DOCUMENT_TYPES,
-      allowMultiSelection: false,
-    });
+    const [file] =
+      Platform.OS === 'android'
+        ? // `import` maps to ACTION_GET_CONTENT and writes every MIME type into
+          // the Intent `type` as a `a|b|c` string. Android requires a single
+          // MIME there, so DocumentsUI ended up with no selectable entries.
+          // `open` maps to ACTION_OPEN_DOCUMENT, which filters correctly.
+          await pick({
+            mode: 'open',
+            type: ANDROID_TEXT_DOCUMENT_TYPES,
+            allowMultiSelection: false,
+          })
+        : await pick({
+            type: IOS_TEXT_DOCUMENT_TYPES,
+            allowMultiSelection: false,
+          });
     if (!file) {
       throw new AttachmentSelectionError('已取消', 'cancelled');
     }
