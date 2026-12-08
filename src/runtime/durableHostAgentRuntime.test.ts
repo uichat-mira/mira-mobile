@@ -212,7 +212,40 @@ describe('DurableHostAgentRuntimeAdapter', () => {
     const fake = makeRemote([makeRun('running', '2026-09-07T00:00:00.000Z')]);
     const runtime = new DurableHostAgentRuntimeAdapter(fake.remote, 0);
     await expect(runtime.resolve('thread-1', 'run-1', 'recover')).resolves.toMatchObject({ id: 'run-1', status: 'running' });
-    expect(fake.recoverAgentRun).toHaveBeenCalledWith('run-1');
+    expect(fake.recoverAgentRun).toHaveBeenCalledWith('run-1', expect.anything());
+    expect(fake.abort).toHaveBeenCalledTimes(1);
+    expect(fake.cancelAgentRun).not.toHaveBeenCalled();
+  });
+
+  test('releases a recovery reader that never sends a binding without cancelling the Host', async () => {
+    const fake = makeRemote([makeRun('running', '2026-09-07T00:00:00.000Z')]);
+    let closeReader: (() => void) | undefined;
+    const abort = jest.fn(() => closeReader?.());
+    fake.recoverAgentRun.mockResolvedValueOnce({
+      abort,
+      events: (async function* () {
+        await new Promise<void>(resolve => { closeReader = resolve; });
+      })(),
+    });
+    const runtime = new DurableHostAgentRuntimeAdapter(fake.remote, 0, () => undefined, 10);
+    await expect(runtime.resolve('thread-1', 'run-1', 'recover'))
+      .rejects.toMatchObject({ code: 'AGENT_RECOVERY_UNCONFIRMED' });
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(fake.recoverAgentRun).toHaveBeenCalledTimes(1);
+    expect(fake.cancelAgentRun).not.toHaveBeenCalled();
+  });
+
+  test('detaches a recovery session that opens after confirmation expires', async () => {
+    const fake = makeRemote([makeRun('running', '2026-09-07T00:00:00.000Z')]);
+    const opened = await fake.recoverAgentRun();
+    fake.recoverAgentRun.mockClear();
+    let openLate!: (value: typeof opened) => void;
+    fake.recoverAgentRun.mockImplementationOnce(() => new Promise(resolve => { openLate = resolve; }));
+    const runtime = new DurableHostAgentRuntimeAdapter(fake.remote, 0, () => undefined, 10);
+    await expect(runtime.resolve('thread-1', 'run-1', 'recover'))
+      .rejects.toMatchObject({ code: 'AGENT_RECOVERY_UNCONFIRMED' });
+    openLate(opened);
+    await Promise.resolve();
     expect(fake.abort).toHaveBeenCalledTimes(1);
     expect(fake.cancelAgentRun).not.toHaveBeenCalled();
   });

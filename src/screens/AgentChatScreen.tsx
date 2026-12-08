@@ -315,11 +315,8 @@ function RemoteAgentChatOverlay({
         }
       } catch (actionError) {
         setError(getAgentRunErrorMessage(actionError));
-        // Refresh without approving a replacement request or resending chat.
-        try {
-          const refreshed = await runRuntime.readRun(sessionId, run.id);
-          if (runIdRef.current === run.id) { runRef.current = refreshed; setRun(refreshed); }
-        } catch { /* retain the action error */ }
+        // Restart the existing observation instead of holding the action
+        // lock during another unbounded read, or replaying a mutation.
       } finally {
         actionLockRef.current = false;
         setActionInFlight(null);

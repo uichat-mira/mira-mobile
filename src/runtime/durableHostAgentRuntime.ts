@@ -1,3 +1,5 @@
+import type { PostSseSession } from '../api/postSse';
+import type { RemoteChatStreamEvent } from '../protocol/remoteHostV1';
 import { RemoteHostError } from '../api/remoteHttp';
 import {
   remoteMiraHostClient,
@@ -95,6 +97,7 @@ export class DurableHostAgentRuntimeAdapter {
     private readonly remote: HostAgentRunClient = remoteMiraHostClient,
     private readonly pollIntervalMs = 1_200,
     private readonly assertTransportActive: () => void = () => undefined,
+    private readonly recoveryTimeoutMs = 30_000,
   ) {}
 
   private assertCapability(
@@ -120,11 +123,11 @@ export class DurableHostAgentRuntimeAdapter {
     }
   }
 
-  async readRun(threadId: string, runId: string): Promise<RemoteAgentRun> {
-    const manifest = await this.remote.getManifest();
+  async readRun(threadId: string, runId: string, signal?: AbortSignal): Promise<RemoteAgentRun> {
+    const manifest = await (signal ? this.remote.getManifest(signal) : this.remote.getManifest());
     this.assertCapability(manifest, 'read');
     return assertDurableHostRunBelongsToThread(
-      await this.remote.getAgentRun(runId),
+      await (signal ? this.remote.getAgentRun(runId, signal) : this.remote.getAgentRun(runId)),
       threadId,
       runId,
     );
@@ -152,23 +155,7 @@ export class DurableHostAgentRuntimeAdapter {
       throw new RemoteHostError('AGENT_RUN_ACTION_UNAVAILABLE', 'Agent Run has already settled');
     }
     if (action === 'recover') {
-      // Recover an already-owned Submission. Receiving the binding confirms
-      // attachment; closing this reader never cancels the Host execution.
-      const session = await this.remote.recoverAgentRun(runId);
-      try {
-        for await (const event of session.events) {
-          if (event.type !== 'data-durable-binding') continue;
-          const binding = parseRemoteDurableBinding(event.data);
-          if (binding.runId !== runId || binding.threadId !== threadId ||
-              binding.userId !== current.userId) {
-            throw new RemoteHostError('AGENT_RUN_THREAD_MISMATCH', 'Host recovery binding does not match');
-          }
-          return await this.readRun(threadId, runId);
-        }
-        throw new RemoteHostError('CHAT_STREAM_INCOMPLETE', 'Host recovery was not confirmed');
-      } finally {
-        session.abort();
-      }
+      return this.recover(current);
     }
     if (action === 'cancel') {
       return assertDurableHostRunBelongsToThread(await this.remote.cancelAgentRun(runId), threadId, runId);
@@ -184,6 +171,48 @@ export class DurableHostAgentRuntimeAdapter {
       ? await this.remote.approveAgentRun(runId, approvalId)
       : await this.remote.rejectAgentRun(runId, approvalId);
     return assertDurableHostRunBelongsToThread(updated, current.threadId, runId);
+  }
+
+  private async recover(current: RemoteAgentRun): Promise<RemoteAgentRun> {
+    // Bound only the client's confirmation window, not the lifetime of the
+    // original Host Submission. An uncertain response must never resend chat.
+    const controller = new AbortController();
+    let session: PostSseSession<RemoteChatStreamEvent> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new RemoteHostError(
+        'AGENT_RECOVERY_UNCONFIRMED', '恢复确认超时，Host 可能仍在运行，请刷新原运行状态。',
+      )), this.recoveryTimeoutMs);
+    });
+    const confirm = async () => {
+      const opened = await this.remote.recoverAgentRun(current.id, controller.signal);
+      if (controller.signal.aborted) {
+        opened.abort();
+        throw new RemoteHostError('REQUEST_ABORTED', 'Recovery confirmation ended');
+      }
+      session = opened;
+      for await (const event of opened.events) {
+        if (event.type === 'error') {
+          throw new RemoteHostError('CHAT_STREAM_ERROR', String(event.errorText));
+        }
+        if (event.type === 'finish') break;
+        if (event.type !== 'data-durable-binding') continue;
+        const binding = parseRemoteDurableBinding(event.data);
+        if (binding.runId !== current.id || binding.threadId !== current.threadId ||
+            binding.userId !== current.userId) {
+          throw new RemoteHostError('AGENT_RUN_THREAD_MISMATCH', 'Host recovery binding does not match');
+        }
+        return await this.readRun(current.threadId, current.id, controller.signal);
+      }
+      throw new RemoteHostError('CHAT_STREAM_INCOMPLETE', 'Host recovery was not confirmed');
+    };
+    try {
+      return await Promise.race([confirm(), timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      controller.abort();
+      session?.abort();
+    }
   }
 
   async *observeRun(

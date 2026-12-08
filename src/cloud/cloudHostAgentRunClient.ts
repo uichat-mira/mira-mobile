@@ -84,8 +84,9 @@ export class CloudHostAgentRunClient implements HostAgentRunClient {
     return result;
   }
 
-  async recoverAgentRun(runId: string): Promise<PostSseSession<RemoteChatStreamEvent>> {
+  async recoverAgentRun(runId: string, signal?: AbortSignal): Promise<PostSseSession<RemoteChatStreamEvent>> {
     const access = await this.currentAccess();
+    if (signal?.aborted) throw new RemoteHostError('REQUEST_ABORTED', 'Recovery was cancelled before dispatch');
     const session = this.sse(access.target, access.tickets, {
       hostUrl: access.target.endpoint,
       allowInsecureDevelopment: false,

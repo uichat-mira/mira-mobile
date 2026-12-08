@@ -591,9 +591,10 @@ export class RemoteMiraHostClient {
     return this.agentRequest(runId, 'POST', '/cancel');
   }
 
-  async recoverAgentRun(runId: string): Promise<PostSseSession<RemoteChatStreamEvent>> {
+  async recoverAgentRun(runId: string, signal?: AbortSignal): Promise<PostSseSession<RemoteChatStreamEvent>> {
     return this.withCredentialScope('agent:control', async credential => {
-      const manifest = await this.getManifestWithCredential(credential);
+      const manifest = await this.getManifestWithCredential(credential, signal);
+      if (signal?.aborted) throw new RemoteHostError('REQUEST_ABORTED', 'Recovery was cancelled before dispatch');
       if (!manifest.routes.agent.includes('POST /agent/runs/:runId/recover')) {
         throw new RemoteHostError('AGENT_ROUTE_UNAVAILABLE', 'Host does not advertise Agent recovery', 403);
       }

@@ -782,12 +782,15 @@ export const parseRemoteAgentRun = (value: unknown): RemoteAgentRun => {
   if (!isRecord(value)) {
     throw new Error('Agent run must be an object');
   }
+  if (typeof value.userId !== 'number' || !Number.isSafeInteger(value.userId) || value.userId <= 0) {
+    throw new Error('Agent run must contain a valid userId');
+  }
 
   return {
     ...value,
     id: requiredString(value, 'id', 'agentRun'),
     threadId: requiredString(value, 'threadId', 'agentRun'),
-    userId: typeof value.userId === 'number' ? value.userId : 0,
+    userId: value.userId,
     status: requiredString(value, 'status', 'agentRun') as RemoteAgentRunStatus,
     traceId: requiredString(value, 'traceId', 'agentRun'),
     createdAt: requiredString(value, 'createdAt', 'agentRun'),
