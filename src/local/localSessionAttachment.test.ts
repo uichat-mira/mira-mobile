@@ -35,18 +35,18 @@ describe('local session attachment transcript', () => {
   });
 
   test('stores nothing for a message without parts', async () => {
-    const { store, repository } = repositoryWithStore();
+    const { repository } = repositoryWithStore();
     const session = await repository.create('provider-1');
     await repository.appendMessages(session.id, [
       { id: 'msg-1', role: 'user', content: '纯文本', timestamp: new Date() },
     ]);
 
-    const raw = JSON.parse((await store.get('mira.local-provider.sessions.v1')) ?? '[]');
-    expect(raw[0].messages[0]).not.toHaveProperty('parts');
+    const messages = await repository.getMessages(session.id);
+    expect(messages[0]).not.toHaveProperty('parts');
   });
 
   test('drops unknown or malformed stored parts instead of replaying them', async () => {
-    const { store, repository } = repositoryWithStore();
+    const { repository } = repositoryWithStore();
     const session = await repository.create('provider-1');
     await repository.appendMessages(session.id, [
       {
