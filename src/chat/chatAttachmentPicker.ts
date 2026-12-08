@@ -212,8 +212,10 @@ const pickImageFromAndroidGallery = async (): Promise<ChatAttachment> => {
     if (code === 'E_UNAVAILABLE') {
       throw new AttachmentSelectionError('无法打开相册', 'read-failed');
     }
+    // Native decode failures are reported in English for the log, but the
+    // composer must show something the user can act on.
     throw new AttachmentSelectionError(
-      (error as Error | null)?.message ?? '无法读取这张图片',
+      '无法读取这张图片，请换一张或改为截图后重试',
       'read-failed',
     );
   }
