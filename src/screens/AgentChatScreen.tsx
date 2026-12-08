@@ -12,7 +12,7 @@ import { miraHostClient } from '../api/miraHostClient';
 import { CloudHostAgentRunClient } from '../cloud/cloudHostAgentRunClient';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import { AgentRunApprovalCard } from '../agent/AgentRunApprovalCard';
-import type { RemoteAgentRun } from '../protocol/remoteHostV1';
+import { describeRemoteDurableActivity, isRemoteDurableMessage, type RemoteAgentRun } from '../protocol/remoteHostV1';
 import {
   DurableHostAgentRuntimeAdapter,
   durableHostAgentRuntime,
@@ -51,7 +51,7 @@ export function AgentChatScreen() {
   }
 
   return <RemoteAgentChatOverlay
-    key={source === 'cloud-host' ? `cloud:${routeCloudAccountId}` : `paired:${sessionId}`}
+    key={source === 'cloud-host' ? `cloud:${routeCloudAccountId}:${sessionId}` : `paired:${sessionId}`}
     sessionId={sessionId}
     source={source === 'cloud-host' ? 'cloud-host' : 'remote-host'}
     cloudAccountId={source === 'cloud-host' ? routeCloudAccountId ?? null : null}
@@ -75,6 +75,9 @@ function RemoteAgentChatOverlay({
     [source, cloudAccountId],
   );
   const [runId, setRunId] = useState<string | null>(null);
+  const [nativeRun, setNativeRun] = useState(false);
+  const [hostMessages, setHostMessages] = useState<ChatMessage[] | undefined>();
+  const snapshotRef = useRef('');
   const [run, setRun] = useState<RemoteAgentRun | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,6 +108,16 @@ function RemoteAgentChatOverlay({
   const syncAgentRun = useCallback(
     async (messages: readonly ChatMessage[]) => {
       const nextRunId = getStableAgentRunId(messages);
+      const latest = [...messages].reverse().find(message => message.role === 'assistant');
+      const native = Boolean(nextRunId && isRemoteDurableMessage(latest?.metadata));
+      setNativeRun(native);
+      // The existing discovery poll already reads the authoritative message.
+      // Reuse it for history/Activity rather than build a second event ledger.
+      const fingerprint = native ? JSON.stringify(latest) : '';
+      if (snapshotRef.current !== fingerprint) {
+        snapshotRef.current = fingerprint;
+        setHostMessages(native ? [...messages] : undefined);
+      }
       const previousRunId = runIdRef.current;
       const existingRun = runRef.current;
 
@@ -279,15 +292,17 @@ function RemoteAgentChatOverlay({
   }, [refreshCanonicalMessages]);
 
   const handleAction = useCallback(
-    async (action: AgentRunAction) => {
+    async (action: AgentRunAction, approvalId?: string) => {
       if (!run || actionLockRef.current) return;
       actionLockRef.current = true;
       setActionInFlight(action);
       setError(null);
       requestSequenceRef.current += 1;
+      observationGenerationRef.current += 1;
 
       try {
-        const updated = await applyAgentRunAction(sessionId, run.id, action, runRuntime);
+        const updated = await applyAgentRunAction(sessionId, run.id, action, runRuntime, approvalId);
+        if (runIdRef.current !== run.id) return;
         runIdRef.current = updated.id;
         runRef.current = updated;
         setRunId(updated.id);
@@ -300,9 +315,15 @@ function RemoteAgentChatOverlay({
         }
       } catch (actionError) {
         setError(getAgentRunErrorMessage(actionError));
+        // Refresh without approving a replacement request or resending chat.
+        try {
+          const refreshed = await runRuntime.readRun(sessionId, run.id);
+          if (runIdRef.current === run.id) { runRef.current = refreshed; setRun(refreshed); }
+        } catch { /* retain the action error */ }
       } finally {
         actionLockRef.current = false;
         setActionInFlight(null);
+        setObservationGeneration(observationGenerationRef.current);
       }
     },
     [run, sessionId, runRuntime, refreshCanonicalMessages],
@@ -310,7 +331,7 @@ function RemoteAgentChatOverlay({
 
   return (
     <View style={styles.container}>
-      <ChatScreen />
+      <ChatScreen hostMessages={hostMessages} />
       <View pointerEvents="box-none" style={styles.overlay}>
         <AgentRunApprovalCard
           runId={runId}
@@ -318,7 +339,9 @@ function RemoteAgentChatOverlay({
           loading={loading}
           error={error}
           actionInFlight={actionInFlight}
-          onAction={action => void handleAction(action)}
+          nativeRun={nativeRun}
+          activity={hostMessages?.at(-1)?.parts?.map(describeRemoteDurableActivity).filter(Boolean).at(-1) ?? undefined}
+          onAction={(action, approvalId) => void handleAction(action, approvalId)}
           onRetry={retry}
         />
       </View>

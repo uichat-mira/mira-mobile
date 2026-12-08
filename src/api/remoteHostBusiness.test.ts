@@ -310,6 +310,12 @@ describe.each([
     });
   });
 
+  it('does not POST chat again after the original message was admitted', async () => {
+    await expect(profile.client.sendMessage(sendInput({ messageId: 'user-old' })))
+      .rejects.toMatchObject({ code: 'MESSAGE_ALREADY_ADMITTED', status: 409 });
+    expect(profile.sseRequests).toHaveLength(0);
+  });
+
   it('uses a null cursor for a genuinely empty Host transcript', async () => {
     profile.setHistory([]);
     await profile.client.sendMessage(sendInput());

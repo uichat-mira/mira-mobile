@@ -253,6 +253,10 @@ export class RemoteHostBusinessClient {
       path: '/threads/' + encodeURIComponent(input.threadId) + '/messages',
       parse: value => parseArray(value, parseRemoteMessage, 'messages'),
     });
+    if (history.some(message => message.id === messageId)) {
+      throw new RemoteHostError('MESSAGE_ALREADY_ADMITTED',
+        '此消息已由 Host 接收，请刷新会话并恢复原运行，不要重新发送。', 409);
+    }
     // Desktop Host owns the model/RAG/Agent context. Only the new turn is
     // authorized for append; uploading history would violate the Host's
     // single-message append contract and must not be used to rebuild context.

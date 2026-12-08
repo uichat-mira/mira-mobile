@@ -55,6 +55,7 @@ interface Props {
   running: boolean;
   onSend: () => void;
   onStop: () => void;
+  stopLabel?: string;
   strength?: AgentExecutionStrengthId;
   followsGlobal: boolean;
   strengthReady: boolean;
@@ -394,7 +395,7 @@ export function ChatComposer(props: Props) {
               : null}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel={props.running ? '停止生成' : '发送消息'}
+              accessibilityLabel={props.running ? (props.stopLabel ?? '停止生成') : '发送消息'}
               accessibilityState={{ disabled: !props.running && sendDisabled }}
               disabled={!props.running && sendDisabled}
               onPress={props.running ? props.onStop : props.onSend}

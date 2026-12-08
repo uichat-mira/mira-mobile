@@ -6,7 +6,7 @@ import {
   durableHostAgentRuntime,
 } from '../runtime/durableHostAgentRuntime';
 
-export type AgentRunAction = 'approve' | 'reject' | 'cancel';
+export type AgentRunAction = 'approve' | 'reject' | 'cancel' | 'recover';
 
 export type AgentRunMessage = Pick<RemoteMessage, 'role' | 'metadata'>;
 
@@ -39,8 +39,8 @@ export function canApplyAgentRunAction(
   run: RemoteAgentRun,
   action: AgentRunAction,
 ): boolean {
-  if (action === 'cancel') {
-    return run.status === 'queued' || run.status === 'running';
+  if (action === 'cancel' || action === 'recover') {
+    return run.status === 'queued' || run.status === 'running' || run.status === 'waiting_approval';
   }
   return run.status === 'waiting_approval' && Boolean(run.pendingApproval);
 }
@@ -95,14 +95,7 @@ export async function applyAgentRunAction(
   runId: string,
   action: AgentRunAction,
   runtime: DurableHostAgentRuntimeAdapter = durableHostAgentRuntime,
+  approvalId?: string,
 ): Promise<RemoteAgentRun> {
-  const current = await runtime.readRun(threadId, runId);
-  if (!canApplyAgentRunAction(current, action)) {
-    throw new RemoteHostError(
-      'AGENT_RUN_ACTION_UNAVAILABLE',
-      `Agent Run cannot ${action} while status is ${current.status}`,
-    );
-  }
-
-  return runtime.resolve(threadId, runId, action);
+  return runtime.resolve(threadId, runId, action, approvalId);
 }

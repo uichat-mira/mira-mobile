@@ -856,6 +856,56 @@ describe('RemoteMiraHostClient chat request', () => {
 
 
 describe('RemoteMiraHostClient abortable durable reads', () => {
+  it('opens only the advertised recovery stream using the existing paired credential', async () => {
+    const store = new MemoryDeviceCredentialStore();
+    await store.save({
+      hostUrl: 'https://mira.example.ts.net', credential: 'mira_device_device-1.secret',
+      deviceId: 'device-1', scopes: ['agent:control'], savedAt: '2026-09-07T00:00:00.000Z',
+    });
+    const json: JsonTransport = async request => request.parse({
+      ...manifestPayload,
+      device: { ...manifestPayload.device, scopes: ['agent:control'] },
+      routes: { ...manifestPayload.routes, agent: ['POST /agent/runs/:runId/recover'] },
+    });
+    const abort = jest.fn();
+    const sse = jest.fn(() => ({
+      abort,
+      events: (async function* () {
+        yield { type: 'data-durable-binding', data: { runId: 'run-1', threadId: 'thread-1', userId: 1, messageId: 'assistant-1' } };
+      })(),
+    }));
+    const client = new RemoteMiraHostClient(store, json, sse as never);
+    const session = await client.recoverAgentRun('run-1');
+    expect(sse).toHaveBeenCalledWith(expect.objectContaining({
+      path: '/agent/runs/run-1/recover', credential: 'mira_device_device-1.secret', body: {},
+    }));
+    session.abort();
+    expect(abort).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends the displayed approval ID in the actual paired JSON mutation', async () => {
+    const store = new MemoryDeviceCredentialStore();
+    await store.save({
+      hostUrl: 'https://mira.example.ts.net', credential: 'mira_device_device-1.secret',
+      deviceId: 'device-1', scopes: ['agent:approve'], savedAt: '2026-09-07T00:00:00.000Z',
+    });
+    const requests: RemoteJsonRequest<unknown>[] = [];
+    const json: JsonTransport = async request => {
+      requests.push(request as RemoteJsonRequest<unknown>);
+      return request.parse({
+        id: 'run-1', threadId: 'thread-1', userId: 1, status: 'running', traceId: 'trace-1',
+        createdAt: '2026-09-07T00:00:00.000Z', updatedAt: '2026-09-07T00:00:01.000Z',
+      });
+    };
+    const client = new RemoteMiraHostClient(store, json);
+    await client.approveAgentRun('run-1', 'approval-exact');
+    await client.rejectAgentRun('run-1', 'approval-exact');
+    expect(requests.map(request => ({ path: request.path, method: request.method, body: request.body }))).toEqual([
+      { path: '/agent/runs/run-1/approve', method: 'POST', body: { approvalId: 'approval-exact' } },
+      { path: '/agent/runs/run-1/reject', method: 'POST', body: { approvalId: 'approval-exact' } },
+    ]);
+  });
+
   it('forwards AbortSignal to manifest and Agent Run JSON requests', async () => {
     const store = new MemoryDeviceCredentialStore();
     await store.save({

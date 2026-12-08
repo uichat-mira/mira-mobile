@@ -579,16 +579,31 @@ export class RemoteMiraHostClient {
     return this.agentRequest(runId, 'GET', '', signal);
   }
 
-  async approveAgentRun(runId: string): Promise<RemoteAgentRun> {
-    return this.agentRequest(runId, 'POST', '/approve');
+  async approveAgentRun(runId: string, approvalId: string): Promise<RemoteAgentRun> {
+    return this.agentRequest(runId, 'POST', '/approve', undefined, { approvalId });
   }
 
-  async rejectAgentRun(runId: string): Promise<RemoteAgentRun> {
-    return this.agentRequest(runId, 'POST', '/reject');
+  async rejectAgentRun(runId: string, approvalId: string): Promise<RemoteAgentRun> {
+    return this.agentRequest(runId, 'POST', '/reject', undefined, { approvalId });
   }
 
   async cancelAgentRun(runId: string): Promise<RemoteAgentRun> {
     return this.agentRequest(runId, 'POST', '/cancel');
+  }
+
+  async recoverAgentRun(runId: string): Promise<PostSseSession<RemoteChatStreamEvent>> {
+    return this.withCredentialScope('agent:control', async credential => {
+      const manifest = await this.getManifestWithCredential(credential);
+      if (!manifest.routes.agent.includes('POST /agent/runs/:runId/recover')) {
+        throw new RemoteHostError('AGENT_ROUTE_UNAVAILABLE', 'Host does not advertise Agent recovery', 403);
+      }
+      return this.openDirectSse(credential, {
+        path: '/agent/runs/' + encodeURIComponent(runId) + '/recover',
+        credential: credential.credential,
+        body: {},
+        parse: parseRemoteChatStreamEvent,
+      });
+    });
   }
 
   // ─── Memory (canonical Host /memory surface) ───────────────
@@ -876,6 +891,7 @@ export class RemoteMiraHostClient {
     method: 'GET' | 'POST',
     suffix: string,
     signal?: AbortSignal,
+    body?: { approvalId: string },
   ): Promise<RemoteAgentRun> {
     return this.withCredential(credential =>
       this.requestCredentialJson(credential, {
@@ -883,6 +899,7 @@ export class RemoteMiraHostClient {
         method,
         credential: credential.credential,
         signal,
+        ...(body ? { body } : {}),
         parse: parseRemoteAgentRun,
       }),
     );

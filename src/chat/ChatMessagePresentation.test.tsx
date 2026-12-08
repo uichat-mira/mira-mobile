@@ -78,6 +78,30 @@ describe('chat message presentation boundaries', () => {
     await act(async () => renderer.unmount());
   });
 
+  it('renders canonical native Activity between real text parts without raw private details', async () => {
+    let renderer!: ReactTestRenderer.ReactTestRenderer;
+    const item: ChatMessage = {
+      ...userMessage, id: 'assistant-1', role: 'assistant', content: 'Before\nAfter',
+      metadata: { agent: { runtime: 'durable', runId: 'run-1' } },
+      parts: [
+        { type: 'text', id: 'one', text: 'Before' },
+        { type: 'data', name: 'durable-activity', value: { kind: 'tool', toolId: 'read', status: 'completed', private: 'not-rendered' } },
+        { type: 'data', name: 'durable-activity', value: { kind: 'child', status: 'completed' } },
+        { type: 'text', id: 'two', text: 'After' },
+      ],
+    };
+    await act(async () => {
+      renderer = ReactTestRenderer.create(<ChatMessageRow item={item} colors={themePresets.default.light}
+        threadId="thread-1" showAttachments={false} searchFocused={false} onRetry={jest.fn()} />);
+    });
+    expect(renderer.root.findAllByType(AssistantMarkdown).map(node => node.props.content)).toEqual(['Before', 'After']);
+    const text = renderer.root.findAllByType(Text).map(node => node.props.children);
+    expect(text).toContain('read · 已完成');
+    expect(text).toContain('协作智能体 · 已完成');
+    expect(JSON.stringify(text)).not.toContain('not-rendered');
+    await act(async () => renderer.unmount());
+  });
+
   it('keeps streaming content and history loading as separate presentational states', async () => {
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {

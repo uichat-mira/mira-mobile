@@ -30,6 +30,7 @@ const makeManifest = (
       'POST /agent/runs/:runId/approve',
       'POST /agent/runs/:runId/reject',
       'POST /agent/runs/:runId/cancel',
+      'POST /agent/runs/:runId/recover',
     ],
     tools: [], artifacts: [],
   },
@@ -69,10 +70,17 @@ const fixture = (
     }
     throw new Error('Unexpected Cloud Agent path ' + operation.path);
   });
+  const abort = jest.fn();
+  const sse = jest.fn(() => ({
+    abort,
+    events: (async function* () {
+      yield { type: 'data-durable-binding', data: { runId: 'run-1', threadId: 'thread-1', userId: 1, messageId: 'assistant-1' } };
+    })(),
+  }));
   const client = new CloudHostAgentRunClient(
-    'account-a', entry as never, json as never, () => state.current,
+    'account-a', entry as never, json as never, () => state.current, sse as never,
   );
-  return { access, entry, json, client, runtime: new DurableHostAgentRuntimeAdapter(client, 0) };
+  return { access, entry, json, client, sse, abort, runtime: new DurableHostAgentRuntimeAdapter(client, 0) };
 };
 
 describe('Cloud Host Agent Run transport uses existing durable business runtime', () => {
@@ -99,17 +107,28 @@ describe('Cloud Host Agent Run transport uses existing durable business runtime'
 
   it('reuses Host Run approval and rejection with exact run ownership', async () => {
     const approve = fixture();
-    const approved = await approve.runtime.resolve('thread-1', 'run-1', 'approve');
+    const approved = await approve.runtime.resolve('thread-1', 'run-1', 'approve', 'approval-1');
     expect(approved.status).toBe('running');
     expect(approve.json.mock.calls.at(-1)?.[2]).toMatchObject({
-      path: '/agent/runs/run-1/approve', method: 'POST',
+      path: '/agent/runs/run-1/approve', method: 'POST', body: { approvalId: 'approval-1' },
     });
     const reject = fixture();
-    const rejected = await reject.runtime.resolve('thread-1', 'run-1', 'reject');
+    const rejected = await reject.runtime.resolve('thread-1', 'run-1', 'reject', 'approval-1');
     expect(rejected.status).toBe('blocked');
     expect(reject.json.mock.calls.at(-1)?.[2]).toMatchObject({
-      path: '/agent/runs/run-1/reject', method: 'POST',
+      path: '/agent/runs/run-1/reject', method: 'POST', body: { approvalId: 'approval-1' },
     });
+  });
+
+  it('recovers the bound Cloud Run via the existing Relay stream, not chat POST', async () => {
+    const f = fixture();
+    await expect(f.runtime.resolve('thread-1', 'run-1', 'recover')).resolves.toMatchObject({ id: 'run-1' });
+    expect(f.sse).toHaveBeenCalledTimes(1);
+    expect(f.sse).toHaveBeenCalledWith(f.access.target, f.access.tickets, expect.objectContaining({
+      path: '/agent/runs/run-1/recover', body: {}, credential: '',
+    }));
+    expect(f.abort).toHaveBeenCalled();
+    expect(f.json.mock.calls.map(([, , req]) => req.path)).not.toContain('/proxy/chat/default');
   });
 
   it('cancels an active Host run via existing control gate', async () => {
@@ -123,7 +142,7 @@ describe('Cloud Host Agent Run transport uses existing durable business runtime'
 
   it('rejects missing effective scopes before any Agent mutation', async () => {
     const f = fixture(['agent:read']);
-    await expect(f.runtime.resolve('thread-1', 'run-1', 'approve'))
+    await expect(f.runtime.resolve('thread-1', 'run-1', 'approve', 'approval-1'))
       .rejects.toMatchObject({ code: 'REMOTE_SCOPE_REQUIRED', status: 403 });
     expect(f.json.mock.calls.map(([, , req]) => req.path))
       .not.toContain('/agent/runs/run-1/approve');
@@ -131,7 +150,7 @@ describe('Cloud Host Agent Run transport uses existing durable business runtime'
 
   it('rejects wrong-thread Run before permitting approval', async () => {
     const f = fixture();
-    await expect(f.runtime.resolve('thread-other', 'run-1', 'approve'))
+    await expect(f.runtime.resolve('thread-other', 'run-1', 'approve', 'approval-1'))
       .rejects.toMatchObject({ code: 'AGENT_RUN_THREAD_MISMATCH' });
     expect(f.json.mock.calls.map(([, , req]) => req.path))
       .not.toContain('/agent/runs/run-1/approve');
@@ -146,7 +165,7 @@ describe('Cloud Host Agent Run transport uses existing durable business runtime'
       if (args[2].path === '/agent/runs/run-1') state.current = false;
       return result;
     });
-    await expect(f.runtime.resolve('thread-1', 'run-1', 'approve'))
+    await expect(f.runtime.resolve('thread-1', 'run-1', 'approve', 'approval-1'))
       .rejects.toMatchObject({ code: 'CLOUD_AGENT_SESSION_CHANGED' });
     expect(f.json.mock.calls.map(([, , req]) => req.path))
       .not.toContain('/agent/runs/run-1/approve');
@@ -156,7 +175,7 @@ describe('Cloud Host Agent Run transport uses existing durable business runtime'
     const f = fixture();
     const otherAccess = { ...f.access, target: { ...f.access.target, room: 'room-b' } };
     f.entry.discover.mockResolvedValueOnce(f.access).mockResolvedValue(otherAccess as never);
-    await expect(f.runtime.resolve('thread-1', 'run-1', 'approve'))
+    await expect(f.runtime.resolve('thread-1', 'run-1', 'approve', 'approval-1'))
       .rejects.toMatchObject({ code: 'CLOUD_RELAY_SESSION_REJECTED' });
     expect(f.json.mock.calls.map(([, , req]) => req.path))
       .not.toContain('/agent/runs/run-1/approve');

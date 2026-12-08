@@ -116,11 +116,11 @@ describe('AgentChatScreen Cloud source routing', () => {
     const card = tree!.root.findAll(node => Boolean(node.props.onAction && node.props.run))[0]!;
     expect(card.props.run?.status).toBe('waiting_approval');
     await act(async () => {
-      card.props.onAction('approve');
+      card.props.onAction('approve', 'approval-1');
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(mockHostRunClient.approveAgentRun).toHaveBeenCalledWith('run-1');
+    expect(mockHostRunClient.approveAgentRun).toHaveBeenCalledWith('run-1', 'approval-1');
     expect(mockPairedClient.getMessages).not.toHaveBeenCalled();
   });
 

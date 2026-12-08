@@ -1,6 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ChatMessage } from '../types';
+import { describeRemoteDurableActivity, isRemoteDurableMessage } from '../protocol/remoteHostV1';
 import type { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, spacing } from '../theme/tokens';
 import { AssistantMarkdown } from './AssistantMarkdown';
@@ -28,6 +29,8 @@ export function ChatMessageRow({
 }: ChatMessageRowProps) {
   const isUser = item.role === 'user';
   const isFailed = isUser && failureMessage !== undefined;
+  const durableParts = !isUser && isRemoteDurableMessage(item.metadata) ? item.parts ?? [] : [];
+  const hasActivity = durableParts.some(part => describeRemoteDurableActivity(part) !== null);
 
   return (
     <View
@@ -53,7 +56,19 @@ export function ChatMessageRow({
               {item.content}
             </Text>
           ) : (
-            <AssistantMarkdown content={item.content} />
+            hasActivity ? (
+              <>
+                {durableParts.map((part, index) => {
+                  if (part.type === 'text') {
+                    return <AssistantMarkdown key={part.id ?? index} content={part.text} />;
+                  }
+                  const label = describeRemoteDurableActivity(part);
+                  return label ? <Text key={index} style={[styles.activity, { color: colors.text.muted }]}>{label}</Text> : null;
+                })}
+                {!durableParts.some(part => part.type === 'text') && item.content
+                  ? <AssistantMarkdown content={item.content} /> : null}
+              </>
+            ) : <AssistantMarkdown content={item.content} />
           )}
           {showAttachments ? <MessageAttachments threadId={threadId} parts={item.parts} /> : null}
         </View>
@@ -123,6 +138,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
   },
   bubbleText: { fontSize: fontSize.md, lineHeight: 24 },
+  activity: { fontSize: fontSize.sm, marginVertical: spacing.xs },
   retryBtn: {
     marginTop: 4,
     alignSelf: 'flex-end',

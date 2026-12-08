@@ -4,6 +4,7 @@ import {
   type RemoteMiraHostClient,
 } from '../api/remoteMiraHost';
 import { assertDesktopConnectionActive } from '../connectivity/desktopConnectionAuthority';
+import { parseRemoteDurableBinding } from '../protocol/remoteHostV1';
 import type {
   RemoteAgentRun,
   RemoteDeviceScope,
@@ -13,16 +14,17 @@ import type {
 /** Same Host Agent Run business contract, independent of Cloud/paired transport. */
 export type HostAgentRunClient = Pick<
   RemoteMiraHostClient,
-  'getManifest' | 'getAgentRun' | 'approveAgentRun' | 'rejectAgentRun' | 'cancelAgentRun'
+  'getManifest' | 'getAgentRun' | 'approveAgentRun' | 'rejectAgentRun' | 'cancelAgentRun' | 'recoverAgentRun'
 >;
 
-export type DurableHostAgentAction = 'approve' | 'reject' | 'cancel';
+export type DurableHostAgentAction = 'approve' | 'reject' | 'cancel' | 'recover';
 
 const AGENT_ROUTES = {
   read: 'GET /agent/runs/:runId',
   approve: 'POST /agent/runs/:runId/approve',
   reject: 'POST /agent/runs/:runId/reject',
   cancel: 'POST /agent/runs/:runId/cancel',
+  recover: 'POST /agent/runs/:runId/recover',
 } as const;
 
 const TERMINAL_STATUSES = new Set<RemoteAgentRun['status']>([
@@ -37,8 +39,8 @@ const capabilityForAction = (
 ): { scope: RemoteDeviceScope; route: string } =>
   action === 'read'
     ? { scope: 'agent:read', route: AGENT_ROUTES.read }
-    : action === 'cancel'
-      ? { scope: 'agent:control', route: AGENT_ROUTES.cancel }
+    : action === 'cancel' || action === 'recover'
+      ? { scope: 'agent:control', route: AGENT_ROUTES[action] }
       : {
           scope: 'agent:approve',
           route: action === 'approve' ? AGENT_ROUTES.approve : AGENT_ROUTES.reject,
@@ -77,8 +79,9 @@ const fingerprintRun = (run: RemoteAgentRun) =>
 export function assertDurableHostRunBelongsToThread(
   run: RemoteAgentRun,
   threadId: string,
+  runId?: string,
 ): RemoteAgentRun {
-  if (run.threadId !== threadId) {
+  if (run.threadId !== threadId || (runId !== undefined && run.id !== runId)) {
     throw new RemoteHostError(
       'AGENT_RUN_THREAD_MISMATCH',
       'Mira Host returned an Agent Run that does not belong to this thread',
@@ -123,6 +126,7 @@ export class DurableHostAgentRuntimeAdapter {
     return assertDurableHostRunBelongsToThread(
       await this.remote.getAgentRun(runId),
       threadId,
+      runId,
     );
   }
 
@@ -130,6 +134,7 @@ export class DurableHostAgentRuntimeAdapter {
     threadId: string,
     runId: string,
     action: DurableHostAgentAction,
+    approvalId?: string,
   ): Promise<RemoteAgentRun> {
     // Approval/rejection/cancel are new Host mutations, so they must obey the
     // active Desktop transport even for an already-open Agent thread.
@@ -141,15 +146,44 @@ export class DurableHostAgentRuntimeAdapter {
     const current = assertDurableHostRunBelongsToThread(
       await this.remote.getAgentRun(runId),
       threadId,
+      runId,
     );
-    const updated =
-      action === 'approve'
-        ? await this.remote.approveAgentRun(runId)
-        : action === 'reject'
-          ? await this.remote.rejectAgentRun(runId)
-          : await this.remote.cancelAgentRun(runId);
-
-    return assertDurableHostRunBelongsToThread(updated, current.threadId);
+    if (TERMINAL_STATUSES.has(current.status)) {
+      throw new RemoteHostError('AGENT_RUN_ACTION_UNAVAILABLE', 'Agent Run has already settled');
+    }
+    if (action === 'recover') {
+      // Recover an already-owned Submission. Receiving the binding confirms
+      // attachment; closing this reader never cancels the Host execution.
+      const session = await this.remote.recoverAgentRun(runId);
+      try {
+        for await (const event of session.events) {
+          if (event.type !== 'data-durable-binding') continue;
+          const binding = parseRemoteDurableBinding(event.data);
+          if (binding.runId !== runId || binding.threadId !== threadId ||
+              binding.userId !== current.userId) {
+            throw new RemoteHostError('AGENT_RUN_THREAD_MISMATCH', 'Host recovery binding does not match');
+          }
+          return await this.readRun(threadId, runId);
+        }
+        throw new RemoteHostError('CHAT_STREAM_INCOMPLETE', 'Host recovery was not confirmed');
+      } finally {
+        session.abort();
+      }
+    }
+    if (action === 'cancel') {
+      return assertDurableHostRunBelongsToThread(await this.remote.cancelAgentRun(runId), threadId, runId);
+    }
+    if (current.status !== 'waiting_approval' || !current.pendingApproval) {
+      throw new RemoteHostError('AGENT_RUN_ACTION_UNAVAILABLE', 'Agent Run is not waiting for approval');
+    }
+    if (!approvalId || current.pendingApproval.id !== approvalId ||
+        current.pendingApproval.runId !== runId) {
+      throw new RemoteHostError('AGENT_APPROVAL_CHANGED', '审批请求已变化，请核对新的请求后再操作');
+    }
+    const updated = action === 'approve'
+      ? await this.remote.approveAgentRun(runId, approvalId)
+      : await this.remote.rejectAgentRun(runId, approvalId);
+    return assertDurableHostRunBelongsToThread(updated, current.threadId, runId);
   }
 
   async *observeRun(
@@ -167,6 +201,7 @@ export class DurableHostAgentRuntimeAdapter {
         const run = assertDurableHostRunBelongsToThread(
           await this.remote.getAgentRun(runId, signal),
           threadId,
+          runId,
         );
         if (signal?.aborted) return;
         const fingerprint = fingerprintRun(run);
