@@ -1,5 +1,7 @@
 import type { ChatMessage, Session } from '../types';
 import type { ChatAttachment } from '../chat/chatAttachment';
+import { persistMessageAttachments } from '../local/localAttachmentStore';
+import type { RemoteMessagePart } from '../protocol/remoteHostV1';
 import {
   DEFAULT_LOCAL_SESSION_TITLE,
   LocalSessionRepository,
@@ -32,6 +34,31 @@ const createMessageId = () => {
 };
 
 const MAX_SESSION_TITLE_LENGTH = 30;
+
+/**
+ * Persist this turn's images and project them into read-only message parts.
+ * A storage failure degrades to "text-only transcript" rather than failing the
+ * send, because the Provider request already carries the attachments.
+ */
+const attachmentsAsMessageParts = async (
+  sessionId: string,
+  messageId: string,
+  attachments: readonly ChatAttachment[],
+): Promise<RemoteMessagePart[]> => {
+  if (attachments.length === 0) return [];
+  let persisted: Awaited<ReturnType<typeof persistMessageAttachments>>;
+  try {
+    persisted = await persistMessageAttachments(sessionId, messageId, attachments);
+  } catch {
+    return [];
+  }
+  return persisted.map(attachment => ({
+    type: 'image',
+    image: attachment.uri,
+    filename: attachment.name,
+    mediaType: attachment.mimeType,
+  }));
+};
 
 const deriveSessionTitle = (input: string): string => {
   const normalized = input.replace(/\s+/gu, ' ').trim();
@@ -88,7 +115,16 @@ export async function executeLocalConversationTurn(
   const previous = await repository.getMessages(turn.session.id);
   const alreadyRecorded = previous.some((message) => message.id === userMessage.id);
   if (!alreadyRecorded) {
-    await repository.appendMessages(turn.session.id, [userMessage]);
+    // Attachments are written to disk and recorded as read-only `image` parts so
+    // the transcript can redraw them. They never enter later model context.
+    const parts = await attachmentsAsMessageParts(
+      turn.session.id,
+      userMessage.id,
+      turn.attachments ?? [],
+    );
+    await repository.appendMessages(turn.session.id, [
+      parts.length > 0 ? { ...userMessage, parts } : userMessage,
+    ]);
   }
   const canonicalMessages = alreadyRecorded ? previous : [...previous, userMessage];
 

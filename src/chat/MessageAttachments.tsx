@@ -43,6 +43,10 @@ const mediaErrorMessage = (error: unknown) => {
 const safeStandaloneUri = (value: string) => {
   const trimmed = value.trim();
   if (/^data:/iu.test(trimmed) || /^https:\/\//iu.test(trimmed)) return trimmed;
+  // Local Provider transcripts keep their own images in the app document
+  // directory, so the renderer must accept that scheme. `file:` is only ever
+  // produced inside this app, never read back from the Host.
+  if (/^file:\/\//iu.test(trimmed)) return trimmed;
   if (__DEV__ && /^http:\/\//iu.test(trimmed)) return trimmed;
   return null;
 };

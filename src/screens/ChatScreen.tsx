@@ -51,6 +51,10 @@ import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
 import { ChatComposer } from '../chat/ChatComposer';
 import type { ChatAttachment } from '../chat/chatAttachment';
+import {
+  toPendingImageAttachment,
+  type LocalMessageAttachment,
+} from '../local/localAttachmentStore';
 import { useComposerControls } from '../chat/useComposerControls';
 import { ConversationSearchBar } from '../chat/ConversationSearchBar';
 import { ChatMessageRow, ChatStreamingBubble } from '../chat/ChatMessagePresentation';
@@ -757,6 +761,21 @@ export function ChatScreen() {
           role: 'user',
           content,
           timestamp: new Date(),
+          // Show the picked image immediately. The canonical reload that follows
+          // the turn replaces this with the durable `file://` copy.
+          ...(isLocalProvider
+            ? {
+                parts: attachments
+                  .map(toPendingImageAttachment)
+                  .filter((item): item is LocalMessageAttachment => item !== null)
+                  .map(item => ({
+                    type: 'image' as const,
+                    image: item.uri,
+                    filename: item.name,
+                    mediaType: item.mimeType,
+                  })),
+              }
+            : {}),
         };
         if (!existingMessage) {
           setMessages((prev) => [...prev, userMsg]);

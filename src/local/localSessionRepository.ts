@@ -1,5 +1,7 @@
 import type { ChatMessage, Session } from '../types';
+import type { RemoteMessagePart } from '../protocol/remoteHostV1';
 import { localKeyValueStore, type LocalKeyValueStore } from '../storage/localKeyValueStore';
+import { deleteSessionAttachments } from './localAttachmentStore';
 import { LOCAL_SENSITIVE_DATA_METADATA_KEY, localSensitiveDataMetadata } from './localDataProtection';
 import {
   isAgentExecutionStrengthId,
@@ -27,12 +29,68 @@ interface StoredLocalSession {
     sensitiveData?: true;
     /** Legacy marker from the private-mail slice; never written, only migrated. */
     mailPrivate?: true;
+    /**
+     * Composer attachments kept so the transcript can redraw them. Only
+     * read-only `image` / `file` parts are stored; nothing here enters later
+     * model context, which is assembled from `content` alone.
+     */
+    parts?: RemoteMessagePart[];
   }>;
 }
 
 const STORAGE_KEY = 'mira.local-provider.sessions.v1';
 const writeQueues = new WeakMap<LocalKeyValueStore, Promise<void>>();
 let localSessionIdSequence = 0;
+
+/**
+ * Only read-only `image` / `file` parts survive a read. Unknown shapes are
+ * dropped instead of being replayed into the transcript.
+ */
+const parseStoredMessageParts = (value: unknown): RemoteMessagePart[] => {
+  if (!Array.isArray(value)) return [];
+  const parts: RemoteMessagePart[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const part = entry as Record<string, unknown>;
+    if (
+      part.type === 'image' &&
+      typeof part.image === 'string' &&
+      part.image.length > 0
+    ) {
+      parts.push({
+        type: 'image',
+        image: part.image,
+        ...(typeof part.filename === 'string' ? { filename: part.filename } : {}),
+        ...(typeof part.mediaType === 'string' ? { mediaType: part.mediaType } : {}),
+      });
+      continue;
+    }
+    if (
+      part.type === 'file' &&
+      typeof part.data === 'string' &&
+      typeof part.filename === 'string' &&
+      typeof part.mimeType === 'string'
+    ) {
+      parts.push({
+        type: 'file',
+        data: part.data,
+        filename: part.filename,
+        mimeType: part.mimeType,
+      });
+    }
+  }
+  return parts;
+};
+
+/** Persist only renderable attachment parts; never text or data parts. */
+const storedMessageParts = (
+  message: ChatMessage,
+): { parts?: RemoteMessagePart[] } => {
+  const parts = (message.parts ?? []).filter(
+    part => part.type === 'image' || part.type === 'file',
+  );
+  return parts.length > 0 ? { parts } : {};
+};
 
 export const DEFAULT_LOCAL_SESSION_TITLE = 'New local conversation';
 
@@ -73,6 +131,9 @@ const toMessage = (value: StoredLocalSession['messages'][number]): ChatMessage =
   role: value.role,
   content: value.content,
   timestamp: new Date(value.timestamp),
+  ...(value.parts && value.parts.length > 0
+    ? { parts: parseStoredMessageParts(value.parts) }
+    : {}),
   ...(value.sensitiveData === true || value.mailPrivate === true
     ? { metadata: localSensitiveDataMetadata() }
     : {}),
@@ -110,6 +171,7 @@ const parseStored = (value: unknown): StoredLocalSession => {
       role: item.role as ChatMessage['role'],
       content: item.content,
       timestamp: item.timestamp,
+      ...(Array.isArray(item.parts) ? { parts: parseStoredMessageParts(item.parts) } : {}),
       ...(item.sensitiveData === true || item.mailPrivate === true
         ? { sensitiveData: true as const }
         : {}),
@@ -284,6 +346,7 @@ export class LocalSessionRepository {
           role: message.role,
           content: message.content,
           timestamp: message.timestamp.toISOString(),
+          ...storedMessageParts(message),
           ...(message.role === 'assistant' &&
               message.metadata?.[LOCAL_SENSITIVE_DATA_METADATA_KEY] === true
             ? { sensitiveData: true as const }
@@ -308,6 +371,8 @@ export class LocalSessionRepository {
         ...values.slice(0, index),
         ...values.slice(index + 1),
       ]);
+      // The transcript record is gone, so its attachment files have no owner.
+      await deleteSessionAttachments(sessionId);
     });
   }
 
