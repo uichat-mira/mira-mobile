@@ -20,6 +20,7 @@ import com.facebook.react.bridge.WritableMap
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 import java.util.UUID
 
@@ -119,22 +120,20 @@ class MiraImagePickerModule(
   }
 
   private fun writePickedImage(uri: Uri, options: PickOptions): WritableMap {
-    val resolver = reactApplicationContext.contentResolver
-    val mimeType = resolver.getType(uri)?.lowercase(Locale.ROOT)
+    val mimeType = reactApplicationContext.contentResolver.getType(uri)?.lowercase(Locale.ROOT)
     val name = displayName(uri)
 
     // Re-encoding a GIF would drop its animation, so keep the original bytes.
     if (mimeType == "image/gif") {
       val target = outputFile("gif")
-      resolver.openInputStream(uri)?.use { input ->
-        FileOutputStream(target).use { output -> input.copyTo(output) }
-      } ?: throw IOException("Unable to open the picked image")
+      FileOutputStream(target).use { output -> openStream(uri).use { input -> input.copyTo(output) } }
       return result(target, "image/gif", name)
     }
 
+    // `inJustDecodeBounds` makes `decodeStream` return null by design, so the
+    // measurement pass must not be treated as a bitmap result.
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-      ?: throw IOException("Unable to open the picked image")
+    openStream(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
     if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
       throw IOException("Unsupported image")
     }
@@ -142,9 +141,9 @@ class MiraImagePickerModule(
     val decodeOptions = BitmapFactory.Options().apply {
       inSampleSize = sampleSizeFor(bounds.outWidth, bounds.outHeight, options.maxDimension)
     }
-    val decoded = resolver.openInputStream(uri)?.use {
-      BitmapFactory.decodeStream(it, null, decodeOptions)
-    } ?: throw IOException("Unable to decode the picked image")
+    val decoded =
+      openStream(uri).use { BitmapFactory.decodeStream(it, null, decodeOptions) }
+        ?: throw IOException("Unable to decode the picked image")
 
     val oriented = rotateForExif(uri, decoded)
     val scaled = scaleToLimit(oriented, options.maxDimension)
@@ -156,6 +155,11 @@ class MiraImagePickerModule(
     }
     return result(target, "image/jpeg", name)
   }
+
+  /** Opens a picked `content://` (or `file://`) image, failing loudly when absent. */
+  private fun openStream(uri: Uri): InputStream =
+    reactApplicationContext.contentResolver.openInputStream(uri)
+      ?: throw IOException("Unable to open the picked image")
 
   /** Decode at the smallest power-of-two sample that still covers the limit. */
   private fun sampleSizeFor(width: Int, height: Int, maxDimension: Int): Int {
@@ -176,12 +180,12 @@ class MiraImagePickerModule(
   private fun rotateForExif(uri: Uri, bitmap: Bitmap): Bitmap {
     val orientation =
       try {
-        reactApplicationContext.contentResolver.openInputStream(uri)?.use { input ->
+        openStream(uri).use { input ->
           ExifInterface(input).getAttributeInt(
             ExifInterface.TAG_ORIENTATION,
             ExifInterface.ORIENTATION_NORMAL,
           )
-        } ?: ExifInterface.ORIENTATION_NORMAL
+        }
       } catch (error: IOException) {
         ExifInterface.ORIENTATION_NORMAL
       }

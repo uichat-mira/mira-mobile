@@ -118,6 +118,18 @@ describe('chat attachment picker', () => {
     await expectCode(pickImageAttachment(), 'read-failed');
   });
 
+  test('never surfaces the native decode wording to the composer', async () => {
+    nativePicker.pickImage.mockRejectedValueOnce(
+      Object.assign(new Error('Unable to open the picked image'), {
+        code: 'E_FAILED',
+      }),
+    );
+
+    await expect(pickImageAttachment()).rejects.toThrow(
+      '无法读取这张图片，请换一张或改为截图后重试',
+    );
+  });
+
   test('rejects a gallery image above the size limit without reading it', async () => {
     nativePicker.pickImage.mockResolvedValueOnce({
       uri: 'file:///cache/mira-picked-images/picked-2.jpg',
