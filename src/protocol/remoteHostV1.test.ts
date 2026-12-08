@@ -2,6 +2,7 @@ import {
   normalizeHostUrl,
   parsePairingUri,
   parseRemoteManifest,
+  parseRemoteAgentRun,
   parseRemoteThread,
   parseRemoteToolGatewayStreamEvent,
   parseRemoteToolInvocationProjection,
@@ -240,4 +241,12 @@ describe('remoteHostV1 protocol', () => {
       ),
     ).toThrow('denied');
   });
+});
+
+test('requires the Host schema userId for an authoritative Run', () => {
+  const run = { id: 'run', threadId: 'thread', status: 'running', traceId: 'trace',
+    createdAt: '2026-12-08T00:00:00Z', updatedAt: '2026-12-08T00:00:00Z' };
+  expect(() => parseRemoteAgentRun(run)).toThrow('valid userId');
+  expect(() => parseRemoteAgentRun({ ...run, userId: 0 })).toThrow('valid userId');
+  expect(parseRemoteAgentRun({ ...run, userId: 1 }).userId).toBe(1);
 });

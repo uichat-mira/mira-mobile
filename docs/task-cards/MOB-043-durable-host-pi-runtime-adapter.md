@@ -47,3 +47,12 @@
 - **审批恢复保持后台执行。** approve 请求返回后，Host 在 microtask 中继续恢复执行；恢复运行同样登记 run-control，因此随后仍可 cancel。
 - **本地 Provider 不透明搬运到 Host。** 当前没有把 Local Provider transcript / Provider identity 迁移成 Host Run 的稳定合同。需要持久执行时必须显式进入/创建 Remote Host 会话，由 Host 自己的 Provider / Tool 凭据执行；Mobile Local Provider API Key 永不转交给 Host，Host Tool / MCP 凭据也永不下发给 Mobile。
 - Android / iOS + 真实 Provider / Host / 网络切换矩阵继续归 MOB-044，不在本卡重复造第二套真机验收。
+
+## 2026-12-09 — AGT-093.2 Host 原生运行时消费
+
+本次施工合同由 [Desktop AGT-093 #589](https://github.com/uichat-mira/mira-desktop/issues/589) 持有；Host 候选为 `a4c8cd2ff0835a9107bb3889c6fb32894189f3d4`，不切换默认执行器。继续复用现有 Remote Host V1 canonical-state-replay 和 Agent adapter，不增加移动端 Agent 循环、事件账本、依赖或连接/认证机制。
+
+- approve/reject 传递界面实际展示的 `approvalId`，刷新后的不同审批不得被旧点击批准。原有 manifest、scope、账号/Host 及线程/Run 校验继续生效。
+- Host 持久消息的 `durable-activity` 部件提供真实工具/Child 活动与终态；继续用既有 canonical 历史轮询，展示公开部件，不消费私有 Pi 状态、不生成旧 Planner 步骤。同步不覆盖尚未接收的本地发送或已知终态。
+- 仅当 Host 广告 `POST /agent/runs/:runId/recover` 且具备 read/control 时，用户可显式恢复原 Run；通过原有 Direct/Cloud SSE 接收并核对绑定，结束订阅后仍按 canonical 状态读取。停止接收不等于取消；取消仍调用 Host control 路由。已被 Host 接收的 messageId 不再次发送聊天。
+- Local Provider、Pi Core、本机工具、认证、网络传输层及权限范围保持不变。Android/iOS 真实设备、实际配对/Relay 与正式 Desktop 候选联合验证仍待完成；维护者要求无设备/无人操作时不临时搭建其他联调环境。常规工程检查不代替实机验收。

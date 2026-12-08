@@ -129,7 +129,7 @@ describe('remoteAgentApproval', () => {
     const waiting = makeRun('waiting_approval');
     expect(canApplyAgentRunAction(waiting, 'approve')).toBe(true);
     expect(canApplyAgentRunAction(waiting, 'reject')).toBe(true);
-    expect(canApplyAgentRunAction(waiting, 'cancel')).toBe(false);
+    expect(canApplyAgentRunAction(waiting, 'cancel')).toBe(true);
 
     for (const status of ['queued', 'running'] as const) {
       const run = makeRun(status);
@@ -155,7 +155,7 @@ describe('remoteAgentApproval', () => {
     const fake = makeRemote(makeRun('completed'));
 
     await expect(
-      applyAgentRunAction('thread-1', 'run-1', 'approve', fake.runtime),
+      applyAgentRunAction('thread-1', 'run-1', 'approve', fake.runtime, 'approval-1'),
     ).rejects.toMatchObject({ code: 'AGENT_RUN_ACTION_UNAVAILABLE' });
     expect(fake.approveAgentRun).not.toHaveBeenCalled();
   });
@@ -163,21 +163,31 @@ describe('remoteAgentApproval', () => {
   test('uses Host result as the returned state after approve, reject and cancel', async () => {
     const approve = makeRemote(makeRun('waiting_approval'));
     await expect(
-      applyAgentRunAction('thread-1', 'run-1', 'approve', approve.runtime),
+      applyAgentRunAction('thread-1', 'run-1', 'approve', approve.runtime, 'approval-1'),
     ).resolves.toMatchObject({ status: 'running' });
-    expect(approve.approveAgentRun).toHaveBeenCalledTimes(1);
+    expect(approve.approveAgentRun).toHaveBeenCalledWith('run-1', 'approval-1');
 
     const reject = makeRemote(makeRun('waiting_approval'));
     await expect(
-      applyAgentRunAction('thread-1', 'run-1', 'reject', reject.runtime),
+      applyAgentRunAction('thread-1', 'run-1', 'reject', reject.runtime, 'approval-1'),
     ).resolves.toMatchObject({ status: 'blocked' });
-    expect(reject.rejectAgentRun).toHaveBeenCalledTimes(1);
+    expect(reject.rejectAgentRun).toHaveBeenCalledWith('run-1', 'approval-1');
 
     const cancel = makeRemote(makeRun('running'));
     await expect(
       applyAgentRunAction('thread-1', 'run-1', 'cancel', cancel.runtime),
     ).resolves.toMatchObject({ status: 'cancelled' });
     expect(cancel.cancelAgentRun).toHaveBeenCalledTimes(1);
+  });
+
+  test('never approves a replacement request that was not displayed', async () => {
+    const fake = makeRemote(makeRun('waiting_approval'));
+    await expect(applyAgentRunAction('thread-1', 'run-1', 'approve', fake.runtime, 'previous-approval'))
+      .rejects.toMatchObject({ code: 'AGENT_APPROVAL_CHANGED' });
+    await expect(applyAgentRunAction('thread-1', 'run-1', 'reject', fake.runtime))
+      .rejects.toMatchObject({ code: 'AGENT_APPROVAL_CHANGED' });
+    expect(fake.approveAgentRun).not.toHaveBeenCalled();
+    expect(fake.rejectAgentRun).not.toHaveBeenCalled();
   });
 
   test('maps auth, missing run, network and thread mismatch errors truthfully', () => {

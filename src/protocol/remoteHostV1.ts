@@ -122,7 +122,7 @@ export interface RemoteThread {
 export type RemoteMessageRole = 'user' | 'assistant' | 'system' | 'tool';
 
 export type RemoteMessagePart =
-  | { type: 'text'; text: string }
+  | { type: 'text'; text: string; id?: string }
   | {
       type: 'image';
       image: string;
@@ -138,6 +138,43 @@ export type RemoteMessagePart =
       mimeType: string;
     }
   | { type: 'data'; name: string; value: unknown };
+
+/** Read-only display of the Host's canonical native public activities.
+ * Never interpret tool arguments, private output, or native task mechanics. */
+export function describeRemoteDurableActivity(part: RemoteMessagePart): string | null {
+  if (part.type !== 'data' || part.name !== 'durable-activity' || !isRecord(part.value)) return null;
+  const value = part.value;
+  const labels: Record<string, string> = {
+    requested: '请求', running: '运行中', approval_wait: '等待批准',
+    approval_resumed: '审批恢复', waiting: '等待中', completed: '已完成',
+    failed: '失败', cancelled: '已取消', uncertain: '结果不确定', started: '已启动',
+  };
+  if (value.kind === 'tool' && typeof value.toolId === 'string' && value.toolId.trim() &&
+      typeof value.status === 'string' &&
+      ['requested', 'running', 'approval_wait', 'approval_resumed', 'waiting',
+        'completed', 'failed', 'cancelled', 'uncertain'].includes(value.status)) {
+    return value.toolId + ' · ' + labels[value.status];
+  }
+  if (value.kind === 'child' && typeof value.status === 'string' &&
+      ['started', 'completed', 'failed', 'cancelled'].includes(value.status)) {
+    return '协作智能体 · ' + labels[value.status];
+  }
+  if (value.kind === 'run_outcome') {
+    if (value.effectsUncertain === true) return '外部操作结果不确定，请核查';
+    const outcomes: Record<string, string> = {
+      unanswered: '未完成回答', blocked: '运行受阻', cancelled: '已取消', budget_exhausted: '运行预算耗尽',
+    };
+    if (typeof value.status === 'string' && Object.prototype.hasOwnProperty.call(outcomes, value.status)) {
+      return outcomes[value.status];
+    }
+  }
+  return null;
+}
+
+export function isRemoteDurableMessage(metadata?: Record<string, unknown>): boolean {
+  return isRecord(metadata?.agent) && metadata.agent.runtime === 'durable' &&
+    typeof metadata.agent.runId === 'string' && Boolean(metadata.agent.runId);
+}
 
 export interface RemoteMessage {
   id: string;
@@ -225,7 +262,28 @@ export type RemoteToolGatewayStreamEvent =
     }
   | { type: 'tool:error'; code: string; message: string }
   | { type: 'tool:complete'; invocation: RemoteToolInvocationProjection };
+export interface RemoteDurableBinding {
+  runId: string;
+  threadId: string;
+  userId: number;
+  messageId: string;
+}
+
+export const parseRemoteDurableBinding = (value: unknown): RemoteDurableBinding => {
+  if (!isRecord(value) || !Number.isSafeInteger(value.userId) ||
+      typeof value.userId !== 'number' || value.userId <= 0) {
+    throw new Error('Invalid Host Durable binding');
+  }
+  return {
+    runId: requiredString(value, 'runId', 'durableBinding'),
+    threadId: requiredString(value, 'threadId', 'durableBinding'),
+    userId: value.userId,
+    messageId: requiredString(value, 'messageId', 'durableBinding'),
+  };
+};
+
 export type RemoteChatStreamEvent =
+  | { type: 'data-durable-binding'; data: RemoteDurableBinding }
   | { type: 'start'; messageId?: string }
   | { type: 'start-step' }
   | { type: 'text-start'; id: string }
@@ -662,7 +720,8 @@ const parseRemoteMessagePart = (value: unknown): RemoteMessagePart | null => {
   }
 
   if (value.type === 'text') {
-    return { type: 'text', text: requiredString(value, 'text', 'message.part') };
+    return { type: 'text', text: requiredString(value, 'text', 'message.part'),
+      ...(typeof value.id === 'string' ? { id: value.id } : {}) };
   }
   if (value.type === 'image') {
     return {
@@ -723,12 +782,15 @@ export const parseRemoteAgentRun = (value: unknown): RemoteAgentRun => {
   if (!isRecord(value)) {
     throw new Error('Agent run must be an object');
   }
+  if (typeof value.userId !== 'number' || !Number.isSafeInteger(value.userId) || value.userId <= 0) {
+    throw new Error('Agent run must contain a valid userId');
+  }
 
   return {
     ...value,
     id: requiredString(value, 'id', 'agentRun'),
     threadId: requiredString(value, 'threadId', 'agentRun'),
-    userId: typeof value.userId === 'number' ? value.userId : 0,
+    userId: value.userId,
     status: requiredString(value, 'status', 'agentRun') as RemoteAgentRunStatus,
     traceId: requiredString(value, 'traceId', 'agentRun'),
     createdAt: requiredString(value, 'createdAt', 'agentRun'),
@@ -741,6 +803,9 @@ export const parseRemoteChatStreamEvent = (value: unknown): RemoteChatStreamEven
     throw new Error('Chat stream event must contain a type');
   }
 
+  if (value.type === 'data-durable-binding') {
+    return { type: value.type, data: parseRemoteDurableBinding(value.data) };
+  }
   if (value.type === 'text-delta' && typeof value.delta !== 'string') {
     throw new Error('text-delta event must contain delta text');
   }

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react-native';
 import type { RootStackParamList } from '../types/navigation';
 import type { ChatMessage } from '../types';
+import { isRemoteDurableMessage } from '../protocol/remoteHostV1';
 import type { AgentExecutionStrengthId } from '../settings/agentExecutionStrength';
 import type { ConversationMatch } from '../chat/conversationTools';
 import {
@@ -83,7 +84,7 @@ import {
 const createLocalMessageId = () =>
   `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
-export function ChatScreen() {
+export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = {}) {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const route = useRoute<RouteProp<RootStackParamList, 'Chat'>>();
@@ -339,6 +340,26 @@ export function ChatScreen() {
       };
     }, [loadMessages, refreshDesktopThreadBinding, refreshSessionTitle]),
   );
+
+  useEffect(() => {
+    if (!hostMessages || isLocalProvider || !cloudAuthorityActive || isLoading || preparingSend) return;
+    setMessages(previous => {
+      const last = previous.at(-1);
+      if (last && !hostMessages.some(message => message.id === last.id)) return previous;
+      const incoming = hostMessages.at(-1);
+      // A poll begun before settlement can arrive after the chat's final
+      // canonical read. It may not replace a settled version of that message.
+      if (last && incoming?.id === last.id && isRemoteDurableMessage(last.metadata)) {
+        const settled = (message: ChatMessage) => {
+          const agent = message.metadata?.agent as { status?: string } | undefined;
+          return ['completed', 'failed', 'blocked', 'cancelled'].includes(agent?.status ?? '');
+        };
+        if (settled(last) && !settled(incoming)) return previous;
+      }
+      return hostMessages;
+    });
+    assistantHapticsRef.current?.observe(hostMessages);
+  }, [hostMessages, isLocalProvider, cloudAuthorityActive, isLoading, preparingSend]);
 
   const retryHistory = useCallback(() => {
     setIsLoadingHistory(true);
@@ -1179,6 +1200,7 @@ export function ChatScreen() {
           running={isLoading}
           onSend={() => void sendMessage()}
           onStop={handleStop}
+          stopLabel={hostMessages ? '停止接收（Host 继续运行）' : undefined}
           strength={controls.supportsStrength ? agentStrength : undefined}
           followsGlobal={controls.override === null}
           strengthReady={controls.strengthReady}

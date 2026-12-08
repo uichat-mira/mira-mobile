@@ -38,6 +38,7 @@ const manifest = (
       'POST /agent/runs/:runId/approve',
       'POST /agent/runs/:runId/reject',
       'POST /agent/runs/:runId/cancel',
+      'POST /agent/runs/:runId/recover',
     ],
     tools: [],
     artifacts: [],
@@ -58,7 +59,15 @@ const makeRemote = (runs: RemoteAgentRun[]) => {
   const rejectAgentRun = jest.fn(async () => makeRun('blocked', '2026-09-07T00:00:02.000Z'));
   const cancelAgentRun = jest.fn(async () => makeRun('cancelled', '2026-09-07T00:00:02.000Z'));
 
+  const abort = jest.fn();
+  const recoverAgentRun = jest.fn(async () => ({
+    abort,
+    events: (async function* () {
+      yield { type: 'data-durable-binding', data: { runId: 'run-1', threadId: 'thread-1', userId: 1, messageId: 'assistant-1' } };
+    })(),
+  }));
   const remote = {
+    recoverAgentRun,
     getManifest,
     getAgentRun,
     approveAgentRun,
@@ -68,6 +77,8 @@ const makeRemote = (runs: RemoteAgentRun[]) => {
 
   return {
     remote,
+    recoverAgentRun,
+    abort,
     getManifest,
     getAgentRun,
     approveAgentRun,
@@ -194,6 +205,65 @@ describe('DurableHostAgentRuntimeAdapter', () => {
       status: 403,
     });
     expect(fake.getAgentRun).not.toHaveBeenCalled();
+    expect(fake.cancelAgentRun).not.toHaveBeenCalled();
+  });
+
+  test('explicit recovery reopens only the original Run and detaches its reader', async () => {
+    const fake = makeRemote([makeRun('running', '2026-09-07T00:00:00.000Z')]);
+    const runtime = new DurableHostAgentRuntimeAdapter(fake.remote, 0);
+    await expect(runtime.resolve('thread-1', 'run-1', 'recover')).resolves.toMatchObject({ id: 'run-1', status: 'running' });
+    expect(fake.recoverAgentRun).toHaveBeenCalledWith('run-1', expect.anything());
+    expect(fake.abort).toHaveBeenCalledTimes(1);
+    expect(fake.cancelAgentRun).not.toHaveBeenCalled();
+  });
+
+  test('releases a recovery reader that never sends a binding without cancelling the Host', async () => {
+    const fake = makeRemote([makeRun('running', '2026-09-07T00:00:00.000Z')]);
+    let closeReader: (() => void) | undefined;
+    const abort = jest.fn(() => closeReader?.());
+    fake.recoverAgentRun.mockResolvedValueOnce({
+      abort,
+      events: (async function* () {
+        await new Promise<void>(resolve => { closeReader = resolve; });
+      })(),
+    });
+    const runtime = new DurableHostAgentRuntimeAdapter(fake.remote, 0, () => undefined, 10);
+    await expect(runtime.resolve('thread-1', 'run-1', 'recover'))
+      .rejects.toMatchObject({ code: 'AGENT_RECOVERY_UNCONFIRMED' });
+    expect(abort).toHaveBeenCalledTimes(1);
+    expect(fake.recoverAgentRun).toHaveBeenCalledTimes(1);
+    expect(fake.cancelAgentRun).not.toHaveBeenCalled();
+  });
+
+  test('detaches a recovery session that opens after confirmation expires', async () => {
+    const fake = makeRemote([makeRun('running', '2026-09-07T00:00:00.000Z')]);
+    const opened = await fake.recoverAgentRun();
+    fake.recoverAgentRun.mockClear();
+    let openLate!: (value: typeof opened) => void;
+    fake.recoverAgentRun.mockImplementationOnce(() => new Promise(resolve => { openLate = resolve; }));
+    const runtime = new DurableHostAgentRuntimeAdapter(fake.remote, 0, () => undefined, 10);
+    await expect(runtime.resolve('thread-1', 'run-1', 'recover'))
+      .rejects.toMatchObject({ code: 'AGENT_RECOVERY_UNCONFIRMED' });
+    openLate(opened);
+    await Promise.resolve();
+    expect(fake.abort).toHaveBeenCalledTimes(1);
+    expect(fake.cancelAgentRun).not.toHaveBeenCalled();
+  });
+
+  test('does not recover without control scope or a matching binding', async () => {
+    const fake = makeRemote([makeRun('running', '2026-09-07T00:00:00.000Z')]);
+    const runtime = new DurableHostAgentRuntimeAdapter(fake.remote, 0);
+    fake.getManifest.mockResolvedValueOnce(manifest(['agent:read']));
+    await expect(runtime.resolve('thread-1', 'run-1', 'recover')).rejects.toMatchObject({ code: 'REMOTE_SCOPE_REQUIRED' });
+    expect(fake.recoverAgentRun).not.toHaveBeenCalled();
+    fake.recoverAgentRun.mockResolvedValueOnce({
+      abort: fake.abort,
+      events: (async function* () {
+        yield { type: 'data-durable-binding', data: { runId: 'other', threadId: 'thread-1', userId: 1, messageId: 'assistant-1' } };
+      })(),
+    });
+    await expect(runtime.resolve('thread-1', 'run-1', 'recover')).rejects.toMatchObject({ code: 'AGENT_RUN_THREAD_MISMATCH' });
+    expect(fake.abort).toHaveBeenCalledTimes(1);
     expect(fake.cancelAgentRun).not.toHaveBeenCalled();
   });
 

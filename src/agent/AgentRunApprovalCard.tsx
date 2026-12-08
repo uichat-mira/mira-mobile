@@ -18,7 +18,9 @@ interface AgentRunApprovalCardProps {
   loading: boolean;
   error: string | null;
   actionInFlight: AgentRunAction | null;
-  onAction: (action: AgentRunAction) => void;
+  nativeRun?: boolean;
+  activity?: string;
+  onAction: (action: AgentRunAction, approvalId?: string) => void;
   onRetry: () => void;
 }
 
@@ -43,6 +45,8 @@ export function AgentRunApprovalCard({
   loading,
   error,
   actionInFlight,
+  nativeRun,
+  activity,
   onAction,
   onRetry,
 }: AgentRunApprovalCardProps) {
@@ -51,7 +55,7 @@ export function AgentRunApprovalCard({
   if (!loading && !error && !shouldDisplayAgentRun(run)) return null;
 
   const waitingApproval = run?.status === 'waiting_approval' && run.pendingApproval;
-  const cancellable = run?.status === 'queued' || run?.status === 'running';
+  const cancellable = run?.status === 'queued' || run?.status === 'running' || run?.status === 'waiting_approval';
   const disabled = actionInFlight !== null;
 
   return (
@@ -73,6 +77,8 @@ export function AgentRunApprovalCard({
       <Text style={[styles.status, { color: colors.text.muted }]}>
         {getStatusLabel(run)}
       </Text>
+
+      {activity ? <Text style={[styles.reason, { color: colors.text.muted }]}>{activity}</Text> : null}
 
       {waitingApproval ? (
         <View style={styles.details}>
@@ -110,7 +116,7 @@ export function AgentRunApprovalCard({
             accessibilityLabel="拒绝 Agent 操作"
             accessibilityState={{ disabled }}
             disabled={disabled}
-            onPress={() => onAction('reject')}
+            onPress={() => onAction('reject', waitingApproval.id)}
             style={({ pressed }) => [
               styles.secondaryButton,
               { borderColor: colors.border.default },
@@ -125,7 +131,7 @@ export function AgentRunApprovalCard({
             accessibilityLabel="批准 Agent 操作"
             accessibilityState={{ disabled }}
             disabled={disabled}
-            onPress={() => onAction('approve')}
+            onPress={() => onAction('approve', waitingApproval.id)}
             style={({ pressed }) => [
               styles.primaryButton,
               {
@@ -141,6 +147,18 @@ export function AgentRunApprovalCard({
             )}
           </Pressable>
         </View>
+      ) : null}
+
+      {nativeRun && cancellable ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="恢复原 Agent 运行"
+          disabled={disabled}
+          onPress={() => onAction('recover')}
+          style={[styles.retryButton, disabled && styles.disabled]}
+        >
+          <Text style={[styles.retryText, { color: colors.primary }]}>恢复原运行</Text>
+        </Pressable>
       ) : null}
 
       {cancellable ? (
