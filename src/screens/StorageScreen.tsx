@@ -630,7 +630,7 @@ export function StorageScreen() {
             设备安全存储里的配对凭据与 Provider API Key 不会出现在统计中；本地 Provider 配置与会话仅作占用展示，不会被「清空本地 UI 状态」清除。
           </Text>
           <Text style={[styles.noticeText, { color: colors.text.muted }]}>
-            「清理会话图片与文件缓存」只清空本机的图片 / 附件缓存，不会删除 Mira Host 上的会话与附件，也不会删除本地对话的消息记录；清理后再次查看会重新下载。
+            「清理会话图片与文件缓存」只清空本机可重建的图片缓存与选图临时文件，不会删除 Mira Host 上的会话与附件，也不会删除本地对话的消息记录；清理后重新查看或重新选择即可。
           </Text>
           <Text style={[styles.noticeText, { color: colors.text.muted }]}>
             「清理已提交拾言原始录音」只删除已成功提交到 Cloud 的本地原始音频，云端 R2 归档、拾言历史与任务状态不受影响。如需清空未提交草稿，请到「拾言 → 全部记录」逐条删除。

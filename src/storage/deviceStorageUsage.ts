@@ -273,7 +273,7 @@ export async function computeDeviceStorageUsage(
     categories.push({
       id: 'conversation-media',
       label: '会话图片与文件缓存',
-      description: '在会话中看过的图片 / 附件留下的平台缓存；清理后再次查看会重新从 Mira Host 读取',
+      description: '看过的会话图片缓存与本地选图 / 拍照的临时图片；清理后重新查看或重新选择即可',
       keyValueBytes: 0,
       fileBytes: conversationMediaBytes,
     });
