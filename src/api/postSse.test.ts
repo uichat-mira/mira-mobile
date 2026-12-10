@@ -39,4 +39,25 @@ describe('SseFrameDecoder', () => {
 
     expect(() => decoder.feed('data: not-json\n\n')).toThrow(RemoteHostError);
   });
+
+  it('exposes the SSE event and id fields to the parser', () => {
+    const frames: Array<{ value: unknown; event: string | null; id: string | null }> = [];
+    const decoder = new SseFrameDecoder<unknown>((value, meta) => {
+      frames.push({ value, event: meta.event, id: meta.id });
+      return value;
+    });
+
+    expect(
+      decoder.feed(
+        'id: 2\nevent: delta\ndata: {"seq":2,"text":"你"}\n\n: ping\n\n',
+      ),
+    ).toEqual([{ seq: 2, text: '你' }]);
+    expect(frames).toEqual([
+      {
+        value: { seq: 2, text: '你' },
+        event: 'delta',
+        id: '2',
+      },
+    ]);
+  });
 });

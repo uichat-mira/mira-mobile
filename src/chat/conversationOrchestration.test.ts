@@ -165,6 +165,32 @@ describe('ConversationOrchestrator', () => {
     expect(failureEvent(harness.events)).toBeUndefined();
   });
 
+  it('coalesces rapid text deltas and flushes the final text', async () => {
+    const harness = buildHarness({
+      send: async () =>
+        streamOf([
+          { type: 'text-delta', delta: 'a' },
+          { type: 'text-delta', delta: 'b' },
+          { type: 'text-delta', delta: 'c' },
+          { type: 'finish', reason: 'stop' },
+        ]),
+    });
+
+    await harness.orchestrator.dispatchTurn(
+      { content: 'hi', messageId: 'u1', userTimestamp: 1000 },
+      harness.emit,
+      () => 'generated',
+    );
+
+    const textEvents = harness.events.filter(
+      (event): event is Extract<ConversationLifecycleEvent, { type: 'text' }> =>
+        event.type === 'text',
+    );
+    expect(textEvents[0]).toEqual({ type: 'text', text: 'a' });
+    expect(textEvents.at(-1)).toEqual({ type: 'text', text: 'abc' });
+    expect(textEvents.length).toBeLessThan(4);
+  });
+
   it('generates a message id when none is supplied', async () => {
     const harness = buildHarness({});
 

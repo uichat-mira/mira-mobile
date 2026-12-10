@@ -106,6 +106,59 @@ export interface ConversationSendInput {
   attachments?: readonly ChatAttachment[];
 }
 
+/**
+ * The orchestration layer replaces the whole Assistant text on every delta.
+ * Emitting every raw stream frame therefore re-renders the growing string at
+ * network granularity. Coalesce trailing updates into a ~24ms window while
+ * still emitting the first delta immediately and flushing the final text.
+ */
+const TEXT_UPDATE_INTERVAL_MS = 24;
+
+class TextUpdateThrottle {
+  private latest = '';
+  private emitted: string | null = null;
+  private lastEmittedAt = 0;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(private readonly emit: (text: string) => void) {}
+
+  push(text: string): void {
+    this.latest = text;
+    if (text === this.emitted) return;
+
+    const elapsed = Date.now() - this.lastEmittedAt;
+    if (elapsed >= TEXT_UPDATE_INTERVAL_MS) {
+      this.flush();
+      return;
+    }
+    if (this.timer !== null) return;
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.flush();
+    }, TEXT_UPDATE_INTERVAL_MS - elapsed);
+  }
+
+  flush(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    if (this.latest === this.emitted) return;
+    // An empty turn must not create a transient Assistant bubble.
+    if (this.latest.length === 0 && this.emitted === null) return;
+    this.emitted = this.latest;
+    this.lastEmittedAt = Date.now();
+    this.emit(this.latest);
+  }
+
+  dispose(): void {
+    if (this.timer !== null) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+  }
+}
+
 export interface DispatchConversationTurnOptions {
   content: string;
   /** Reuse the same user-message id on retry so an uncertain reconnect cannot duplicate it. */
@@ -156,6 +209,9 @@ export class ConversationOrchestrator {
     const userTimestamp = input.userTimestamp;
 
     let replyText = '';
+    const textUpdates = new TextUpdateThrottle(text =>
+      sink.emit({ type: 'text', text }),
+    );
     let agentPaused = false;
     let sawToolResult = false;
     // Set when the runtime reports it answered without tools because the tool
@@ -269,8 +325,9 @@ export class ConversationOrchestrator {
         } else if (event.type === 'error') {
           throw new Error(event.message);
         }
-        sink.emit({ type: 'text', text: replyText });
+        textUpdates.push(replyText);
       }
+      textUpdates.flush();
       if (useLocalAgent && !agentPaused && !this.abortRequested) {
         sink.emit({
           type: 'phase',
@@ -285,6 +342,7 @@ export class ConversationOrchestrator {
       }
       return { messageId, cancelled: this.abortRequested, failed: false };
     } catch (error) {
+      textUpdates.flush();
       const canonicalMessages = await this.options.loadCanonicalMessages();
       this.options.refreshSessionTitle();
       if (canonicalMessages) {
@@ -308,6 +366,8 @@ export class ConversationOrchestrator {
         return { messageId, cancelled: false, failed: true };
       }
       return { messageId, cancelled: this.abortRequested, failed: false };
+    } finally {
+      textUpdates.dispose();
     }
   }
 
