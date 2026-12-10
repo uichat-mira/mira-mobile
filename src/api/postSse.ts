@@ -70,11 +70,31 @@ const parseSseData = (frame: string): string | null => {
   return dataLines.join('\n');
 };
 
+const parseSseField = (frame: string, name: string): string | null => {
+  const prefix = `${name}:`;
+  for (const line of frame.split(/\r?\n/)) {
+    if (line.startsWith(prefix)) {
+      const value = line.slice(prefix.length).replace(/^ /, '');
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
+};
+
+export interface SseFrameMeta {
+  /** SSE `event:` field. Null for data-only frames. */
+  event: string | null;
+  /** SSE `id:` field. Null for data-only frames. */
+  id: string | null;
+}
+
 export class SseFrameDecoder<T> {
   private buffer = '';
   private done = false;
 
-  constructor(private readonly parse: (value: unknown) => T) {}
+  constructor(
+    private readonly parse: (value: unknown, meta: SseFrameMeta) => T,
+  ) {}
 
   feed(chunk: string): T[] {
     if (this.done || !chunk) return [];
@@ -131,7 +151,10 @@ export class SseFrameDecoder<T> {
         data.slice(0, 512),
       );
     }
-    return this.parse(value);
+    return this.parse(value, {
+      event: parseSseField(frame, 'event'),
+      id: parseSseField(frame, 'id'),
+    });
   }
 }
 
