@@ -3,15 +3,16 @@ import type { ConversationRuntime, RuntimeEvent } from './conversationRuntime';
 import { RuntimeRegistry } from './runtimeRegistry';
 import { RemoteHostError } from '../api/remoteHttp';
 import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
+import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 
-const session = (id: string, source: 'remote-host' | 'local-provider', updatedAt: string): Session => ({
+const session = (id: string, source: Session['source'], updatedAt: string): Session => ({
   id,
   title: id,
   source,
   updatedAt: new Date(updatedAt),
 });
 
-const runtime = (kind: 'remote-host' | 'local-provider', sessions: Session[]): ConversationRuntime => ({
+const runtime = (kind: ConversationRuntime['kind'], sessions: Session[]): ConversationRuntime => ({
   kind,
   listSessions: async () => sessions,
   deleteSession: async () => undefined,
@@ -108,6 +109,39 @@ describe('RuntimeRegistry', () => {
     await registry.listSessions('all');
     expect(cloudList).toHaveBeenCalledTimes(2);
     expect(pairedList).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Pi source separate and routes it without Desktop authority', async () => {
+    const local = runtime('local-provider', []);
+    const paired = runtime('remote-host', []);
+    const pi = runtime('cloud-pi', [session('c-20261212T031501-a1b2c3', 'cloud-pi', '2026-12-12T03:15:01.000Z')]);
+    const piList = jest.spyOn(pi, 'listSessions');
+    const piDelete = jest.spyOn(pi, 'deleteSession');
+    const registry = new RuntimeRegistry(
+      local as never,
+      paired as never,
+      undefined,
+      async (threadId: string) => ({ kind: 'no_remote_work', threadId }),
+      pi as never,
+    );
+
+    useCloudAccountStore.setState({
+      status: 'signed_in',
+      account: { id: 'account-a', username: 'alice' },
+    });
+    useDesktopConnectionStore.setState({ mode: 'none', transitioning: false });
+
+    await expect(registry.listSessions('cloud-pi')).resolves.toMatchObject([
+      { id: 'c-20261212T031501-a1b2c3', source: 'cloud-pi' },
+    ]);
+    await expect(registry.listSessions('all')).resolves.toMatchObject([
+      { id: 'c-20261212T031501-a1b2c3', source: 'cloud-pi' },
+    ]);
+    expect(registry.runtimeForSession('c-20261212T031501-a1b2c3', 'cloud-pi')).toBe(pi);
+    await registry.deleteSession('c-20261212T031501-a1b2c3', 'cloud-pi');
+    expect(piList).toHaveBeenCalledTimes(2);
+    expect(piDelete).toHaveBeenCalledWith('c-20261212T031501-a1b2c3');
+    useCloudAccountStore.setState({ status: 'signed_out', account: null });
   });
 
   it('routes session deletion to the matching runtime only', async () => {

@@ -71,7 +71,9 @@ export async function loadLastOpenedSession(
       sessionId: candidate.sessionId,
       title: typeof candidate.title === 'string' && candidate.title.trim() ? candidate.title : '会话',
       source: candidate.source === 'local-provider' ? 'local-provider'
-        : candidate.source === 'cloud-host' ? 'cloud-host' : 'remote-host',
+        : candidate.source === 'cloud-host' ? 'cloud-host'
+        : candidate.source === 'cloud-pi' ? 'cloud-pi'
+        : 'remote-host',
       providerName: typeof candidate.providerName === 'string' ? candidate.providerName : null,
       providerModel: typeof candidate.providerModel === 'string' ? candidate.providerModel : null,
     };

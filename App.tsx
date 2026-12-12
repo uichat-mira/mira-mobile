@@ -29,6 +29,7 @@ import { LicenseScreen } from './src/screens/LicenseScreen';
 import { SecurityScreen } from './src/screens/SecurityScreen';
 import { CloudAccountScreen } from './src/screens/CloudAccountScreen';
 import { CloudAuthCallbackScreen } from './src/screens/CloudAuthCallbackScreen';
+import { CloudPiScreen } from './src/screens/CloudPiScreen';
 import { PluginsScreen } from './src/screens/PluginsScreen';
 import { ShiyanSceneConfigScreen } from './src/shiyan/ShiyanScreens';
 import { ShiyanHomeScreen } from './src/shiyan/ShiyanHomeScreen';
@@ -121,6 +122,7 @@ function AppInner({
         <Stack.Screen name="LocalProviderEdit" component={LocalProviderEditScreen} />
         <Stack.Screen name="CloudAccount" component={CloudAccountScreen} />
         <Stack.Screen name="CloudAuthCallback" component={CloudAuthCallbackScreen} />
+        <Stack.Screen name="CloudPi" component={CloudPiScreen} />
         <Stack.Screen name="Search" component={SearchScreen} options={{ animation: 'none' }} />
         <Stack.Screen name="Personalization" component={PersonalizationScreen} />
         <Stack.Screen name="General" component={GeneralSettingsScreen} />

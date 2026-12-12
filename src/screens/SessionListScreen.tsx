@@ -36,6 +36,7 @@ const getEmptyDescription = (source: SessionSourceFilter): string => {
   if (source === 'local-provider') return '尚未创建本地连接会话';
   if (source === 'remote-host') return '远程连接当前没有可用会话';
   if (source === 'cloud-host') return 'Mira Cloud 当前没有可用的桌面会话';
+  if (source === 'cloud-pi') return '云 Pi 当前没有会话';
   return '远程连接与本地连接当前都没有会话';
 };
 
@@ -275,7 +276,7 @@ export function SessionListScreen() {
 
   const deleteSession = async (session: Session) => {
     try {
-      if (session.source !== 'local-provider') {
+      if (session.source === 'remote-host' || session.source === 'cloud-host') {
         const authority = useDesktopConnectionStore.getState();
         const expectedMode = session.source === 'cloud-host' ? 'cloud' : 'direct';
         if (authority.generation !== connectionGeneration || authority.mode !== expectedMode || authority.transitioning) {
@@ -283,7 +284,8 @@ export function SessionListScreen() {
         }
       }
       await runtimeRegistry.deleteSession(session.id, session.source);
-      if (session.source !== 'local-provider' && useDesktopConnectionStore.getState().generation !== connectionGeneration) return;
+      if ((session.source === 'remote-host' || session.source === 'cloud-host') &&
+          useDesktopConnectionStore.getState().generation !== connectionGeneration) return;
       void removeLastOpenedSession(session.id).catch(() => undefined);
       removeSession(session.id, session.source);
       const cleanupResults = await Promise.allSettled([
@@ -315,7 +317,9 @@ export function SessionListScreen() {
   const confirmDelete = (session: Session) => {
     const message = session.source === 'local-provider'
       ? `确定删除“${session.title}”吗？会先结束该线程在 Mira Desktop 上的远程任务（若有），已有文件保留；随后仅删除当前设备上的本地对话。`
-      : `确定删除“${session.title}”吗？此操作会同步删除桌面端线程。`;
+      : session.source === 'cloud-pi'
+        ? `确定删除“${session.title}”吗？此操作会删除云端会话，无法恢复。`
+        : `确定删除“${session.title}”吗？此操作会同步删除桌面端线程。`;
     Alert.alert('删除会话', message, [
       { text: '取消', style: 'cancel' },
       {
@@ -475,7 +479,7 @@ export function SessionListScreen() {
                 colors={colors}
                 isPinned={projection.pinned}
                 isUnread={projection.unread}
-                canDelete={item.source === 'local-provider' || canDeleteSessions}
+                canDelete={item.source === 'local-provider' || item.source === 'cloud-pi' || canDeleteSessions}
                 isOpen={openSwipeRowId === item.id}
                 onSwipeStateChange={(open) =>
                   setOpenSwipeRowId(open ? item.id : (current) =>

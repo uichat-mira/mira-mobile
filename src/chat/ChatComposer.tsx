@@ -71,6 +71,8 @@ interface Props {
   onRemoveAttachment?: (attachmentId: string) => void;
   /** Text files only work on the Local Provider runtime. */
   fileAttachmentEnabled?: boolean;
+  /** Pi text conversations have no attachment protocol; hide the picker entirely. */
+  attachmentsEnabled?: boolean;
   attachmentError?: string | null;
 }
 const attachmentEntries: Array<{
@@ -119,6 +121,7 @@ export function ChatComposer(props: Props) {
       (!props.value.trim() && (props.attachments?.length ?? 0) === 0));
   const attachments = props.attachments ?? [];
   const fileAttachmentEnabled = props.fileAttachmentEnabled !== false;
+  const attachmentsEnabled = props.attachmentsEnabled !== false;
   const attachmentError = localError ?? props.attachmentError ?? null;
   const close = () => {
     updatePopup(null);
@@ -435,19 +438,21 @@ export function ChatComposer(props: Props) {
               )}
             </Pressable>
           </View>
-          <View
-            testID="composer-plus"
-            importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
-            style={styles.plus}
-          >
-            {control(
-              '添加附件',
-              <Plus size={23} color={colors.text.ink} />,
-              () => open('attachments'),
-              false,
-              popup === 'attachments',
-            )}
-          </View>
+          {attachmentsEnabled ? (
+            <View
+              testID="composer-plus"
+              importantForAccessibility={popup ? 'no-hide-descendants' : 'auto'}
+              style={styles.plus}
+            >
+              {control(
+                '添加附件',
+                <Plus size={23} color={colors.text.ink} />,
+                () => open('attachments'),
+                false,
+                popup === 'attachments',
+              )}
+            </View>
+          ) : null}
         </View>
       </View>
       {popup ? (

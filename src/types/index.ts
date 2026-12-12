@@ -1,7 +1,11 @@
 import type { RemoteMessagePart } from '../protocol/remoteHostV1';
 import type { AgentExecutionStrengthId } from '../settings/agentExecutionStrength';
 
-export type SessionSource = 'remote-host' | 'local-provider' | 'cloud-host';
+export type SessionSource =
+  | 'remote-host'
+  | 'local-provider'
+  | 'cloud-host'
+  | 'cloud-pi';
 
 export interface MiraHostConfig {
   hostUrl: string;
