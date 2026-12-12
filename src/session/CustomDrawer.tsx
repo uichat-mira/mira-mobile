@@ -14,6 +14,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import {
   Clock,
+  Cloud,
   FolderKanban,
   FolderOpen,
   Grid3x3,
@@ -65,6 +66,7 @@ const categories: CategoryItem[] = [
   { id: 'files', label: '文件库', icon: FolderKanban },
   // Product term “项目” maps to the Desktop Host Chat Workspace domain.
   { id: 'workspaces', label: '项目', icon: FolderOpen },
+  { id: 'cloud-pi', label: '云 Pi', icon: Cloud },
   { id: 'remote', label: '远程连接', icon: Monitor },
   { id: 'local-provider', label: '本地连接', icon: Smartphone },
   { id: 'planned', label: '已计划', icon: Clock },
@@ -114,7 +116,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     (items: Session[]) =>
       syncUnreadSessions(
         items
-          .filter((session) => session.source !== 'local-provider')
+          .filter((session) => session.source !== 'local-provider' && session.source !== 'cloud-pi')
           .slice(0, RECENT_THREAD_LIMIT),
       ),
     [syncUnreadSessions],
@@ -131,6 +133,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     hydrateLocalState,
     filter: 'all',
     connectionGeneration,
+    includeCloudPi: true,
     remoteSource: remoteDemanded ? desktopMode === 'direct' ? 'remote-host' : desktopMode === 'cloud' ? 'cloud-host' : null : null,
   });
 
@@ -146,7 +149,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
   React.useEffect(() => {
     if (pinnedSessions.length === 0) return;
     void syncUnreadSessions(
-      pinnedSessions.filter((session) => session.source !== 'local-provider'),
+      pinnedSessions.filter((session) => session.source !== 'local-provider' && session.source !== 'cloud-pi'),
     ).catch(() => undefined);
   }, [pinnedSessions, syncUnreadSessions]);
 
@@ -197,6 +200,11 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     onClose();
     navigation.navigate('Plugins');
   };
+
+  const handleOpenCloudPi = useCallback(() => {
+    onClose();
+    navigation.navigate('CloudPi');
+  }, [navigation, onClose]);
 
   const handleOpenCloudAccount = useCallback(() => {
     onClose();
@@ -373,7 +381,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
         <View style={styles.categories}>
           {categories.map((cat) => {
             const interactive =
-              cat.id === 'remote' || cat.id === 'local-provider' || cat.id === 'workspaces' || cat.id === 'plugins';
+              cat.id === 'remote' || cat.id === 'local-provider' || cat.id === 'workspaces' || cat.id === 'plugins' || cat.id === 'cloud-pi';
             const onPress =
               cat.id === 'remote'
                 ? handleOpenRemoteConnection
@@ -383,6 +391,8 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
                   ? handleOpenWorkspaces
                   : cat.id === 'plugins'
                     ? handleOpenPlugins
+                    : cat.id === 'cloud-pi'
+                      ? handleOpenCloudPi
                     : undefined;
             const accessibilityLabel =
                 cat.id === 'remote'
@@ -393,6 +403,8 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
                   ? '项目'
                   : cat.id === 'plugins'
                     ? '插件'
+                    : cat.id === 'cloud-pi'
+                      ? '云 Pi'
                     : undefined;
 
             return (

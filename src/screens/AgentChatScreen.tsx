@@ -44,8 +44,12 @@ export function AgentChatScreen() {
     }).catch(() => undefined);
   }, [sessionId, title, source, providerName, providerModel]);
 
-  if (source === 'local-provider' || sessionId.startsWith('local-') ||
-      !cloudAuthorityActive) {
+  if (
+    source === 'local-provider' ||
+    source === 'cloud-pi' ||
+    sessionId.startsWith('local-') ||
+    !cloudAuthorityActive
+  ) {
     // ChatScreen already prevents wrong-account history reads and sends.
     return <ChatScreen />;
   }

@@ -77,6 +77,7 @@ import { lightImpact } from '../haptics/haptics';
 import type { ToolApprovalDecision } from '../tools/toolGatewayClient';
 import {
   getChatHistoryErrorMessage,
+  getCloudPiHistoryErrorMessage,
   readCanonicalSessionTitle,
   readLocalSessionTitle,
 } from '../chat/chatSessionState';
@@ -158,6 +159,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   );
   const isLocalProvider = runtime.kind === 'local-provider';
   const isCloudHost = source === 'cloud-host';
+  const isCloudPi = source === 'cloud-pi';
   const cloudAuthorityActive = !isCloudHost || (
     cloudAccountStatus === 'signed_in' &&
     Boolean(cloudAccountId) && cloudAccountId === activeCloudAccountId
@@ -214,12 +216,12 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     // observation). Feeding the same observer here means a Remote Assistant
     // reply that lands while foregrounded triggers the identical reminder as a
     // Local one, without inventing a second trigger path.
-    if (isLocalProvider || isCloudHost) return undefined;
+    if (isLocalProvider || isCloudHost || isCloudPi) return undefined;
     return miraHostClient.subscribeMessageSnapshots((snapshot) => {
       if (snapshot.sessionId !== sessionId) return;
       assistantHapticsRef.current?.observe(snapshot.messages);
     });
-  }, [isCloudHost, isLocalProvider, sessionId]);
+  }, [isCloudHost, isCloudPi, isLocalProvider, sessionId]);
 
   useEffect(() => {
     setAgentActivities([]);
@@ -262,7 +264,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   );
 
   const refreshSessionTitle = useCallback(async () => {
-    if (isLocalProvider) {
+    if (isLocalProvider || isCloudPi) {
       const localTitle = await readLocalSessionTitle(runtime, sessionId);
       if (localTitle !== null) {
         setSessionTitle(localTitle);
@@ -275,7 +277,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     if (canonicalTitle !== null) {
       setSessionTitle(canonicalTitle);
     }
-  }, [isCloudHost, isLocalProvider, runtime, sessionId]);
+  }, [isCloudHost, isCloudPi, isLocalProvider, runtime, sessionId]);
 
   const refreshDesktopThreadBinding = useCallback(async () => {
     if (!isLocalProvider) {
@@ -319,10 +321,14 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       if (error instanceof RemoteHostError && error.status === 404) {
         void clearThreadRead(sessionId).catch(() => undefined);
       }
-      setHistoryError(getChatHistoryErrorMessage(error));
+      setHistoryError(
+        isCloudPi
+          ? getCloudPiHistoryErrorMessage(error)
+          : getChatHistoryErrorMessage(error),
+      );
       return null;
     }
-  }, [clearThreadRead, cloudAuthorityActive, markThreadRead, runtime, sessionId]);
+  }, [clearThreadRead, cloudAuthorityActive, isCloudPi, markThreadRead, runtime, sessionId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -460,7 +466,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
 
   useEffect(() => {
     let active = true;
-    if (isLocalProvider) {
+    if (isLocalProvider || isCloudPi) {
       setCanDelete(true);
       return () => {
         active = false;
@@ -481,13 +487,15 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     return () => {
       active = false;
     };
-  }, [isCloudHost, isLocalProvider]);
+  }, [isCloudHost, isCloudPi, isLocalProvider]);
 
   const handleDelete = useCallback(() => {
     if (isDeleting || !canDelete) return;
     const message = isLocalProvider
       ? `确定删除“${sessionTitle}”吗？会先结束该线程在 Mira Desktop 上的远程任务（若有），已有文件保留；随后仅删除当前设备上的本地对话。`
-      : `确定删除“${sessionTitle}”吗？此操作会同步删除桌面端线程。`;
+      : isCloudPi
+        ? `确定删除“${sessionTitle}”吗？此操作会删除云端会话及其消息，无法恢复。`
+        : `确定删除“${sessionTitle}”吗？此操作会同步删除桌面端线程。`;
     Alert.alert('删除会话', message, [
       { text: '取消', style: 'cancel' },
       {
@@ -535,6 +543,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   }, [
     canDelete,
     clearThreadRead,
+    isCloudPi,
     isDeleting,
     isLocalProvider,
     navigation,
@@ -985,13 +994,13 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         item={item}
         colors={colors}
         threadId={sessionId}
-        showAttachments={!isCloudHost}
+        showAttachments={!isCloudHost && !isCloudPi}
         failureMessage={item.role === 'user' ? failedMessages.get(item.id) : undefined}
         searchFocused={item.id === searchFocusMessageId}
         onRetry={handleRetry}
       />
     ),
-    [colors, failedMessages, handleRetry, isCloudHost, searchFocusMessageId, sessionId],
+    [colors, failedMessages, handleRetry, isCloudHost, isCloudPi, searchFocusMessageId, sessionId],
   );
 
   const renderFooter = useCallback(() => {
@@ -1213,6 +1222,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
           onModel={providerId => { if (!sendingRef.current) void controls.chooseModel(providerId); }}
           attachments={pendingAttachments}
           fileAttachmentEnabled={isLocalProvider}
+          attachmentsEnabled={!isCloudPi}
           onAddAttachment={attachment => {
             setPendingAttachments(prev => [...prev, attachment]);
           }}

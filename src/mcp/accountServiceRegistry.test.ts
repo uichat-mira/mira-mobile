@@ -311,6 +311,38 @@ describe('Mira ID service registry catalog', () => {
       .toThrow('Mira ID returned an invalid service catalog');
   });
 
+  it('keeps non-MCP conversation declarations visible to the catalog', () => {
+    const base = definition({
+      serviceId: 'conversation',
+      appId: 'cloud-pi-6260381',
+      resource: 'https://pi.6260381.xyz/v1',
+      endpoint: 'https://pi.6260381.xyz/v1/conversations',
+    });
+    const parsed = parseAccountServiceCatalog({
+      services: [
+        {
+          ...base,
+          type: 'http',
+          protocol: { name: 'http', version: '1', endpoint: 'https://pi.6260381.xyz/v1/conversations' },
+          resource: 'https://pi.6260381.xyz/v1',
+          scopes: ['conversation'],
+          targets: ['mobile'],
+          revision: 1,
+          manifestRevision: 2,
+        },
+      ],
+    });
+
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].definition).toMatchObject({
+      serviceId: 'conversation',
+      type: 'http',
+      resource: 'https://pi.6260381.xyz/v1',
+      scopes: ['conversation'],
+      targets: ['mobile'],
+    });
+  });
+
   it('parses approved tool governance and rejects malformed declarations', () => {
     const parsed = parseAccountServiceCatalog(catalogBody([{
       serviceId: 'records',

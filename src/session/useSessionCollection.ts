@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session, SessionSource } from '../types';
 import type { SessionSourceFilter } from '../runtime/runtimeRegistry';
 import type { RemoteConnectionDiagnostic } from '../connectivity/remoteConnectionDiagnostics';
+import { isCloudPiAccessError } from '../cloud/cloudPiCredentials';
 import { classifySessionCollectionFailure } from './sessionCollection';
 
 export interface UseSessionCollectionOptions {
@@ -18,6 +19,8 @@ export interface UseSessionCollectionOptions {
    * null means no remote read has been requested. Undefined preserves the
    * single-source consumer contract (e.g. Search). */
   remoteSource?: 'remote-host' | 'cloud-host' | null;
+  /** Drawer recent groups include the Pi source even when Desktop is unselected. */
+  includeCloudPi?: boolean;
 }
 
 export interface SessionCollectionHandle {
@@ -63,7 +66,8 @@ export const useSessionCollection = (
     const isCurrent = () => requestSequence === requestSequenceRef.current &&
       optionsRef.current.connectionGeneration === current.connectionGeneration &&
       optionsRef.current.filter === current.filter &&
-      optionsRef.current.remoteSource === current.remoteSource;
+      optionsRef.current.remoteSource === current.remoteSource &&
+      optionsRef.current.includeCloudPi === current.includeCloudPi;
     let remoteReadFailed = false;
     const read = async (source: SessionSourceFilter) => {
       try {
@@ -72,7 +76,8 @@ export const useSessionCollection = (
         setSessions(previous => {
           const retained = filter !== 'all' || source === 'all' ? [] : previous.filter(item =>
             source === 'local-provider' ? item.source !== 'local-provider'
-              : item.source === 'local-provider');
+              : source === 'cloud-pi' ? item.source !== 'cloud-pi'
+              : item.source === 'local-provider' || item.source === 'cloud-pi');
           const combined = [...retained, ...list];
           const unique = new Map(combined.map(item => [`${item.source ?? 'remote-host'}:${item.id}`, item]));
           return [...unique.values()].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
@@ -82,6 +87,10 @@ export const useSessionCollection = (
         }
       } catch (error) {
         if (!isCurrent()) return;
+        // Cloud Pi has its own explicit binding screen. Its absent/revoked
+        // access is not a Desktop Remote failure, so it must not replace the
+        // shared list with a misleading diagnostic.
+        if (source === 'cloud-pi' && isCloudPiAccessError(error)) return;
         if (source !== 'local-provider') {
           remoteReadFailed = true;
           setCanDeleteSessions(false);
@@ -91,7 +100,11 @@ export const useSessionCollection = (
       }
     };
     const sources: SessionSourceFilter[] = filter === 'all' && current.remoteSource !== undefined
-      ? ['local-provider', ...(current.remoteSource ? [current.remoteSource] : [])]
+      ? [
+          'local-provider',
+          ...(current.remoteSource ? [current.remoteSource] : []),
+          ...(current.includeCloudPi ? ['cloud-pi' as const] : []),
+        ]
       : [filter];
     const readPermissions = async () => {
       if (!current.canDeleteRemoteSessions || !sources.some(source => source !== 'local-provider')) return;
@@ -135,10 +148,12 @@ export const useSessionCollection = (
   const previousFilterRef = useRef(filter);
   const previousGenerationRef = useRef(connectionGeneration);
   const previousRemoteSourceRef = useRef(options.remoteSource);
+  const previousIncludeCloudPiRef = useRef(options.includeCloudPi);
   useEffect(() => {
-    if (previousFilterRef.current === filter && previousGenerationRef.current === connectionGeneration && previousRemoteSourceRef.current === options.remoteSource) return;
+    if (previousFilterRef.current === filter && previousGenerationRef.current === connectionGeneration && previousRemoteSourceRef.current === options.remoteSource && previousIncludeCloudPiRef.current === options.includeCloudPi) return;
     const filterChanged = previousFilterRef.current !== filter;
     previousRemoteSourceRef.current = options.remoteSource;
+    previousIncludeCloudPiRef.current = options.includeCloudPi;
     previousFilterRef.current = filter;
     previousGenerationRef.current = connectionGeneration;
     // A source transition changes the collection's authority. Do not keep
@@ -149,17 +164,18 @@ export const useSessionCollection = (
     setDiagnostic(null);
     setLoading(true);
     reload().catch(() => undefined);
-  }, [filter, connectionGeneration, options.remoteSource, reload]);
+  }, [filter, connectionGeneration, options.remoteSource, options.includeCloudPi, reload]);
 
   const removeSession = useCallback((sessionId: string, source?: SessionSource) => {
     setSessions((current) => current.filter((item) => item.id !== sessionId || (source !== undefined && item.source !== source)));
   }, []);
 
   const authorityChanged = previousGenerationRef.current !== connectionGeneration ||
-    previousFilterRef.current !== filter || previousRemoteSourceRef.current !== options.remoteSource;
+    previousFilterRef.current !== filter || previousRemoteSourceRef.current !== options.remoteSource ||
+    previousIncludeCloudPiRef.current !== options.includeCloudPi;
   return {
     sessions: authorityChanged ? (filter === 'all' || filter === 'local-provider'
-      ? sessions.filter(item => item.source === 'local-provider') : []) : sessions,
+      ? sessions.filter(item => item.source === 'local-provider' || item.source === 'cloud-pi') : []) : sessions,
     loading: authorityChanged || loading,
     diagnostic: authorityChanged ? null : diagnostic,
     canDeleteSessions: !authorityChanged && canDeleteSessions,

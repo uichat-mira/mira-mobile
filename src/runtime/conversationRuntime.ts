@@ -6,7 +6,7 @@ import type { LocalProviderModelOption } from './localProviderModelSelection';
 import type { ToolRiskLevel, ToolRiskReason } from '../mcp/mcpToolRisk';
 import type { ToolAutoApprovalThreshold } from '../settings/toolAutoApproval';
 
-export type RuntimeKind = 'remote-host' | 'local-provider';
+export type RuntimeKind = 'remote-host' | 'local-provider' | 'cloud-pi';
 
 export type ApprovalDecisionRecord =
   | { source: 'manual' }

@@ -79,6 +79,7 @@ jest.mock('../hooks/useRoleNameMap', () => ({ useRoleNameMap: () => ({}) }));
 jest.mock('lucide-react-native', () => ({
   Check: () => null,
   Clock: () => null,
+  Cloud: () => null,
   FolderKanban: () => null,
   FolderOpen: () => null,
   Grid3x3: () => null,
@@ -330,6 +331,35 @@ describe('CustomDrawer Cloud account entry', () => {
     expect(collectText(tree)).toContain('未登录');
     expect(collectText(tree)).not.toContain('bob');
 
+    await act(async () => tree.unmount());
+  });
+});
+
+describe('CustomDrawer Cloud Pi entry', () => {
+  beforeEach(() => {
+    mockNavigate.mockReset();
+    mockListSessions.mockReset();
+    mockListSessions.mockResolvedValue([]);
+    setCloudAccount('signed_in', { id: 'account-alice', username: 'alice' });
+    useDesktopConnectionStore.setState({ mode: 'none', hydrated: true });
+  });
+
+  it('shows the Pi-specific entry and always remains available for binding guidance', async () => {
+    const onClose = jest.fn();
+    const tree = await renderDrawer(onClose);
+
+    const entry = tree.root.findAll(
+      node =>
+        node.props.accessibilityLabel === '云 Pi' &&
+        typeof node.props.onPress === 'function',
+    )[0];
+    expect(entry).toBeDefined();
+    expect(collectText(tree)).toContain('云 Pi');
+
+    await act(async () => entry.props.onPress());
+
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).toHaveBeenCalledWith('CloudPi');
     await act(async () => tree.unmount());
   });
 });

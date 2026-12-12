@@ -83,6 +83,30 @@ export const getChatHistoryErrorMessage = (error: unknown): string => {
   return '无法加载聊天记录，请稍后重试';
 };
 
+/** Pi-specific copy: a short-ticket rejection is fixed by re-authorization. */
+export const getCloudPiHistoryErrorMessage = (error: unknown): string => {
+  if (error instanceof RemoteHostError) {
+    if (error.status === 401 || error.status === 403) {
+      return '云 Pi 授权已失效，请重新完成授权后查看会话';
+    }
+    if (error.status === 404) {
+      return '这个云 Pi 会话已不存在或无法访问';
+    }
+    if (error.code === 'NETWORK_ERROR') {
+      return '无法连接 Mira Cloud Pi，请检查网络后重试';
+    }
+    if (error.code === 'CLOUD_PI_SIGNED_OUT') {
+      return '请先登录 Mira Cloud 账号后再查看云 Pi 会话';
+    }
+    if (error.code === 'CLOUD_PI_NOT_BOUND') {
+      return '尚未完成云 Pi 授权，请返回云 Pi 入口重新授权';
+    }
+    if (error.message) return error.message;
+  }
+
+  return '无法加载云 Pi 聊天记录，请稍后重试';
+};
+
 export const getChatSendErrorMessage = (
   error: unknown,
   runtimeKind: RuntimeKind,

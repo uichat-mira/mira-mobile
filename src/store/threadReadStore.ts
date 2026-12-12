@@ -182,6 +182,7 @@ export const useThreadReadStore = create<ThreadReadStore>((set, get) => ({
     };
     const candidates = sessions.filter((session) =>
       session.source !== 'local-provider' &&
+      session.source !== 'cloud-pi' &&
       (mode === 'cloud' ? session.source === 'cloud-host' : session.source !== 'cloud-host') &&
       needsThreadObservation(
         get().progressByThreadId[session.id],

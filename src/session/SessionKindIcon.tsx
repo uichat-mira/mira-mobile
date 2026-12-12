@@ -1,14 +1,15 @@
 import React from 'react';
-import { Bot, MessageSquare, UserRound } from 'lucide-react-native';
+import { Bot, Cloud, MessageSquare, UserRound } from 'lucide-react-native';
 import type { Session } from '../types';
 
-export type SessionVisualKind = 'chat' | 'role' | 'agent';
+export type SessionVisualKind = 'chat' | 'role' | 'agent' | 'cloud-pi';
 
-type SessionKindSource = Pick<Session, 'agentEnabled' | 'roleId'>;
+type SessionKindSource = Pick<Session, 'agentEnabled' | 'roleId' | 'source'>;
 
 export const getSessionVisualKind = (
   session: SessionKindSource,
 ): SessionVisualKind => {
+  if (session.source === 'cloud-pi') return 'cloud-pi';
   if (session.agentEnabled === true) return 'agent';
   if (typeof session.roleId === 'string' && session.roleId.trim().length > 0) {
     return 'role';
@@ -20,6 +21,8 @@ export const getSessionVisualKindLabel = (
   session: SessionKindSource,
 ): string => {
   switch (getSessionVisualKind(session)) {
+    case 'cloud-pi':
+      return '云 Pi 对话';
     case 'agent':
       return 'Agent 对话';
     case 'role':
@@ -43,7 +46,14 @@ export function SessionKindIcon({
   strokeWidth = 1.8,
 }: SessionKindIconProps) {
   const kind = getSessionVisualKind(session);
-  const Icon = kind === 'agent' ? Bot : kind === 'role' ? UserRound : MessageSquare;
+  const Icon =
+    kind === 'cloud-pi'
+      ? Cloud
+      : kind === 'agent'
+        ? Bot
+        : kind === 'role'
+          ? UserRound
+          : MessageSquare;
 
   return <Icon size={size} color={color} strokeWidth={strokeWidth} />;
 }

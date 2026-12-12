@@ -68,11 +68,20 @@ export interface AccountServiceToolGovernance {
   confirmationHint?: 'recommended';
 }
 
+/**
+ * `http` and `agent` declarations are metadata-only catalog entries. They are
+ * visible to the account service directory so a caller can request the scoped
+ * instance credential for that declared protocol; they are not MCP bindings.
+ */
+export type AccountServiceType = 'mcp' | 'http' | 'agent';
+
 export interface AccountServiceDefinition {
   appId: string;
   serviceId: string;
   projectId: string;
   displayName: string;
+  /** Declared service protocol family, not the local consumer adapter. */
+  type: AccountServiceType;
   protocol: AccountServiceProtocol;
   resource: string;
   scopes: readonly string[];
@@ -214,6 +223,11 @@ const parseProtocol = (value: unknown): AccountServiceProtocol => {
 
 const TOOL_RISK_HINT_PATTERN = /^[a-z][a-z0-9-]{0,79}$/u;
 const TOOL_GOVERNANCE_KEYS = new Set(['toolRef', 'riskHints', 'confirmationHint']);
+const ACCOUNT_SERVICE_TYPES: ReadonlySet<string> = new Set([
+  'mcp',
+  'http',
+  'agent',
+]);
 
 /**
  * Parses the trusted per-tool declaration from the authenticated Mira ID
@@ -255,7 +269,8 @@ const parseDefinition = (value: unknown): AccountServiceDefinition => {
   if (!isRecord(value) || !nonEmpty(value.appId, 160) || !APP_ID_PATTERN.test(value.appId) ||
       !nonEmpty(value.serviceId, 64) || !SERVICE_ID_PATTERN.test(value.serviceId) ||
       !nonEmpty(value.projectId, 64) || !PROJECT_ID_PATTERN.test(value.projectId) ||
-      !nonEmpty(value.name, 100) || value.type !== 'mcp' ||
+      !nonEmpty(value.name, 100) || typeof value.type !== 'string' ||
+      !ACCOUNT_SERVICE_TYPES.has(value.type) ||
       !validServiceScopes(value.scopes)) throw invalidCatalog('SERVICE_CATALOG_DEFINITION_INVALID');
   const protocol = parseProtocol(value.protocol);
   const resource = parseEndpoint(value.resource);
@@ -274,7 +289,7 @@ const parseDefinition = (value: unknown): AccountServiceDefinition => {
     }) : undefined;
   const toolGovernance = parseToolGovernance(value.toolGovernance);
   return { appId: value.appId, serviceId: value.serviceId, projectId: value.projectId,
-    displayName: value.name, protocol, resource, scopes: [...value.scopes],
+    displayName: value.name, type: value.type as AccountServiceType, protocol, resource, scopes: [...value.scopes],
     ...(Array.isArray(targets) ? { targets } : {}), ...(capabilities ? { capabilities } : {}),
     ...(toolGovernance ? { toolGovernance } : {}) };
 };
@@ -829,6 +844,7 @@ export const requestAccountServiceCredential = async (
 };
 
 const isCompatibleCatalogEntry = (entry: AccountServiceEntry): boolean =>
+  entry.definition.type === 'mcp' &&
   entry.definition.protocol.name === SERVICE_REGISTRY_PROTOCOL_NAME &&
   entry.definition.protocol.version === MCP_PROTOCOL_VERSION &&
   (entry.definition.targets === undefined || entry.definition.targets.includes('mobile'));

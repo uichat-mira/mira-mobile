@@ -22,6 +22,11 @@ describe('session visual kind', () => {
     expect(getSessionVisualKindLabel(session)).toBe('普通对话');
   });
 
+  it('labels cloud Pi sessions separately from Remote chats', () => {
+    expect(getSessionVisualKind({ source: 'cloud-pi' })).toBe('cloud-pi');
+    expect(getSessionVisualKindLabel({ source: 'cloud-pi' })).toBe('云 Pi 对话');
+  });
+
   it('defaults missing metadata to a normal chat', () => {
     expect(getSessionVisualKind({})).toBe('chat');
   });

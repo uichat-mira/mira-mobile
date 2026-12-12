@@ -1,7 +1,8 @@
 export type RootStackParamList = {
   Bootstrap: undefined;
   SessionList: undefined;
-  Chat: { sessionId: string; title: string; source?: 'remote-host' | 'local-provider' | 'cloud-host'; cloudAccountId?: string; providerName?: string | null; providerModel?: string | null };
+  Chat: { sessionId: string; title: string; source?: 'remote-host' | 'local-provider' | 'cloud-host' | 'cloud-pi'; cloudAccountId?: string; providerName?: string | null; providerModel?: string | null };
+  CloudPi: undefined;
   WorkspaceList: undefined;
   WorkspaceDetail: { workspaceId: string; workspaceName: string };
   HostConfig:
