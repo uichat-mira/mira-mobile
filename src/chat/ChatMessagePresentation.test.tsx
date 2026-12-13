@@ -13,6 +13,7 @@ jest.mock('./AssistantMarkdown', () => ({
 }));
 jest.mock('./MessageAttachments', () => ({
   MessageAttachments: () => null,
+  TransientMessageAttachments: () => null,
 }));
 jest.mock('../theme/ThemeContext', () => ({
   useTheme: () => ({

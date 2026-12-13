@@ -27,6 +27,13 @@ export interface ChatAttachment {
    * accepted; binary formats have no provider-agnostic representation here.
    */
   text?: string;
+  /**
+   * Runtime upload reference for runtimes that upload before sending (cloud
+   * Pi). Local Provider and Remote Host leave this unset.
+   */
+  remoteId?: string;
+  /** True when the server truncated the attachment text before the run. */
+  truncated?: boolean;
 }
 
 /** Images larger than this are rejected before reading them into memory. */

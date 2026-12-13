@@ -1,5 +1,6 @@
 import type { RemoteMessagePart } from '../protocol/remoteHostV1';
 import type { AgentExecutionStrengthId } from '../settings/agentExecutionStrength';
+import type { ChatAttachment } from '../chat/chatAttachment';
 
 export type SessionSource =
   | 'remote-host'
@@ -40,6 +41,12 @@ export interface ChatMessage {
   parts?: RemoteMessagePart[];
   /** Canonical Host metadata. Mobile must not invent or rewrite these fields. */
   metadata?: Record<string, unknown>;
+  /**
+   * In-memory composer attachments attached to this turn. Runtimes that upload
+   * before sending may expose them for the current process only; they are never
+   * written to local storage or submitted as history.
+   */
+  transientAttachments?: readonly ChatAttachment[];
 }
 
 export type ConnectionStatus =

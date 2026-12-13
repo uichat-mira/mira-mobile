@@ -567,6 +567,334 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     expect(credentialSource.invalidate).toHaveBeenCalled();
   });
 
+  it('lists models with the conversation selection and switches it through PATCH', async () => {
+    const fetchMock = jest.fn(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        const target = String(url);
+        if (target === `${BASE}/models`) {
+          return jsonResponse(200, {
+            models: [
+              {
+                modelId: 'vision-model',
+                name: 'Vision',
+                provider: 'primary',
+                supportsVision: true,
+                contextWindow: 131072,
+                maxOutputTokens: 8192,
+                enabled: true,
+                default: true,
+              },
+              {
+                modelId: 'text-model',
+                name: 'Text',
+                provider: 'primary',
+                supportsVision: false,
+                contextWindow: 32768,
+                maxOutputTokens: 4096,
+                enabled: true,
+              },
+            ],
+            defaultModelId: 'vision-model',
+          });
+        }
+        if (
+          target === `${BASE}/conversations/${CONVERSATION_ID}` &&
+          (init?.method === undefined || init.method === 'GET')
+        ) {
+          return jsonResponse(200, conversation({ modelId: 'text-model' }));
+        }
+        if (
+          target === `${BASE}/conversations/${CONVERSATION_ID}` &&
+          init?.method === 'PATCH'
+        ) {
+          const body = JSON.parse(String(init.body)) as { modelId: string };
+          return jsonResponse(200, conversation({ modelId: body.modelId }));
+        }
+        throw new Error(`unexpected fetch ${target}`);
+      },
+    );
+    const runtime = createRuntime({
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(
+      runtime.listConversationModels(CONVERSATION_ID),
+    ).resolves.toEqual([
+      {
+        id: 'vision-model',
+        label: 'Vision',
+        detail: 'primary · 支持图片',
+        selected: false,
+        supportsVision: true,
+      },
+      {
+        id: 'text-model',
+        label: 'Text',
+        detail: 'primary · 仅文本',
+        selected: true,
+        supportsVision: false,
+      },
+    ]);
+
+    await runtime.selectConversationModel(CONVERSATION_ID, 'vision-model');
+    const patch = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url) === `${BASE}/conversations/${CONVERSATION_ID}` &&
+        (init as RequestInit | undefined)?.method === 'PATCH',
+    );
+    expect(patch).toBeDefined();
+    expect(JSON.parse(String((patch?.[1] as RequestInit).body))).toEqual({
+      modelId: 'vision-model',
+    });
+  });
+
+  it('rejects a disabled model with actionable model-selection copy', async () => {
+    const fetchMock = jest.fn(async () =>
+      jsonResponse(403, {
+        error: { code: 'FORBIDDEN', message: 'model disabled' },
+      }),
+    );
+    const runtime = createRuntime({
+      fetch: fetchMock as unknown as typeof fetch,
+    });
+
+    await expect(
+      runtime.selectConversationModel(CONVERSATION_ID, 'retired-model'),
+    ).rejects.toMatchObject({
+      code: 'CLOUD_PI_MODEL_SELECTION_FAILED',
+      message: '所选模型已被停用，请选择其他可用模型。',
+      status: 403,
+    });
+  });
+
+  it('uploads an attachment with progress and never sends it through history', async () => {
+    const attachmentId = 'att-20261213T060000-a1b2c3';
+    const upload = jest.fn(async (request: {
+      url: string;
+      token: string;
+      part: { filename: string; mimeType: string; text?: string };
+      onProgress?: (fraction: number) => void;
+    }) => {
+      request.onProgress?.(0.5);
+      return {
+        status: 201,
+        body: JSON.stringify({
+          attachmentId,
+          mimeType: 'text/plain',
+          kind: 'text',
+          size: 12,
+          sha256: 'a'.repeat(64),
+          filename: 'notes.txt',
+          createdAt: '2026-12-13T06:00:00Z',
+        }),
+      };
+    });
+    const progress: number[] = [];
+    const runtime = createRuntime({ upload });
+    const uploaded = await runtime.uploadAttachment(
+      CONVERSATION_ID,
+      {
+        id: 'local-1',
+        kind: 'file',
+        name: 'notes.txt',
+        mimeType: 'text/plain',
+        size: 12,
+        text: 'hello world',
+      },
+      { onProgress: fraction => progress.push(fraction) },
+    );
+
+    expect(uploaded).toMatchObject({ attachmentId, kind: 'text', size: 12 });
+    expect(progress).toEqual([0, 0.5, 1]);
+    expect(upload).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url: `${BASE}/conversations/${CONVERSATION_ID}/attachments`,
+        token: TOKEN,
+        part: {
+          filename: 'notes.txt',
+          mimeType: 'text/plain',
+          text: 'hello world',
+        },
+      }),
+    );
+  });
+
+  it('maps upload size and type failures to user-actionable errors', async () => {
+    const tooLarge = createRuntime({
+      upload: jest.fn(async () => ({
+        status: 413,
+        body: JSON.stringify({
+          error: { code: 'PAYLOAD_TOO_LARGE', message: 'too large' },
+        }),
+      })),
+    });
+    const unsupported = createRuntime({
+      upload: jest.fn(async () => ({
+        status: 415,
+        body: JSON.stringify({
+          error: { code: 'UNSUPPORTED_MEDIA_TYPE', message: 'unsupported' },
+        }),
+      })),
+    });
+    const attachment = {
+      id: 'local-1',
+      kind: 'image' as const,
+      name: 'photo.png',
+      mimeType: 'image/png',
+      size: 3,
+      dataUrl: 'data:image/png;base64,QUJD',
+    };
+
+    await expect(
+      tooLarge.uploadAttachment(CONVERSATION_ID, attachment),
+    ).rejects.toMatchObject({
+      status: 413,
+      message:
+        '附件超过云 Pi 大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。',
+    });
+    await expect(
+      unsupported.uploadAttachment(CONVERSATION_ID, attachment),
+    ).rejects.toMatchObject({
+      status: 415,
+      message:
+        '云 Pi 不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。',
+    });
+  });
+
+  it('sends uploaded attachment ids and keeps truncated text only in memory', async () => {
+    const attachmentId = 'att-20261213T060000-a1b2c3';
+    const fetchMock = jest.fn(
+      async (url: string | URL | Request, _init?: RequestInit) => {
+        const target = String(url);
+        if (target === `${BASE}/conversations/${CONVERSATION_ID}/messages`) {
+          return appendResponse({
+            attachmentIds: [attachmentId],
+            truncatedAttachmentIds: [attachmentId],
+          });
+        }
+        if (
+          target ===
+          `${BASE}/conversations/${CONVERSATION_ID}/messages?limit=100`
+        ) {
+          return jsonResponse(200, {
+            messages: [
+              {
+                messageId: 'msg-user',
+                role: 'user',
+                content: '请总结',
+                createdAt: '2026-12-13T06:00:01Z',
+                runId: RUN_ID,
+                status: 'done',
+              },
+            ],
+            nextCursor: null,
+          });
+        }
+        throw new Error(`unexpected fetch ${target}`);
+      },
+    );
+    const { openSse } = createOpenSse([
+      sseFrom([
+        { type: 'meta', seq: 1 },
+        { type: 'done', seq: 2, finishReason: 'stop' },
+      ]),
+    ]);
+    const runtime = createRuntime({
+      fetch: fetchMock as unknown as typeof fetch,
+      openSse,
+      upload: jest.fn(async () => ({
+        status: 201,
+        body: JSON.stringify({
+          attachmentId,
+          mimeType: 'text/plain',
+          kind: 'text',
+          size: 12,
+          sha256: 'b'.repeat(64),
+          filename: 'notes.txt',
+          createdAt: '2026-12-13T06:00:00Z',
+        }),
+      })),
+    });
+
+    await collect(
+      await runtime.sendMessage(CONVERSATION_ID, '请总结', {
+        attachments: [
+          {
+            id: 'local-1',
+            kind: 'file',
+            name: 'notes.txt',
+            mimeType: 'text/plain',
+            size: 12,
+            text: 'hello world',
+          },
+        ],
+      }),
+    );
+
+    const append = fetchMock.mock.calls.find(
+      ([url]) => String(url) === `${BASE}/conversations/${CONVERSATION_ID}/messages`,
+    );
+    expect(JSON.parse(String((append?.[1] as RequestInit).body))).toEqual({
+      content: '请总结',
+      attachmentIds: [attachmentId],
+    });
+
+    const history = await runtime.getMessages(CONVERSATION_ID);
+    expect(history[0].transientAttachments).toEqual([
+      expect.objectContaining({
+        id: 'local-1',
+        text: 'hello world',
+        remoteId: attachmentId,
+        truncated: true,
+      }),
+    ]);
+  });
+
+  it('reuses an attachment reference that was already uploaded', async () => {
+    const attachmentId = 'att-20261213T060000-a1b2c3';
+    const upload = jest.fn();
+    const fetchMock = jest.fn(
+      async (_url: string | URL | Request, _init?: RequestInit) =>
+        appendResponse(),
+    );
+    const { openSse } = createOpenSse([
+      sseFrom([
+        { type: 'meta', seq: 1 },
+        { type: 'done', seq: 2, finishReason: 'stop' },
+      ]),
+    ]);
+    const runtime = createRuntime({
+      fetch: fetchMock as unknown as typeof fetch,
+      openSse,
+      upload,
+    });
+
+    await collect(
+      await runtime.sendMessage(CONVERSATION_ID, '继续', {
+        attachments: [
+          {
+            id: 'local-1',
+            kind: 'image',
+            name: 'photo.png',
+            mimeType: 'image/png',
+            size: 3,
+            dataUrl: 'data:image/png;base64,QUJD',
+            remoteId: attachmentId,
+          },
+        ],
+      }),
+    );
+
+    expect(upload).not.toHaveBeenCalled();
+    const append = fetchMock.mock.calls.find(
+      ([url]) => String(url) === `${BASE}/conversations/${CONVERSATION_ID}/messages`,
+    );
+    expect(JSON.parse(String((append?.[1] as RequestInit).body))).toEqual({
+      content: '继续',
+      attachmentIds: [attachmentId],
+    });
+  });
+
   it('never silently completes a stream that ends without done or error', async () => {
     const fetchMock = jest.fn(async () => appendResponse());
     const { openSse } = createOpenSse([

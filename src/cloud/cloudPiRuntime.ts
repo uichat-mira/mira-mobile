@@ -4,8 +4,11 @@ import { openPostSse } from '../api/postSse';
 import { RemoteHostError } from '../api/remoteHttp';
 import type {
   ConversationRuntime,
+  RuntimeAttachmentUploadOptions,
   RuntimeEvent,
+  RuntimeUploadedAttachment,
 } from '../runtime/conversationRuntime';
+import type { ConversationModelOption } from '../runtime/conversationModelSelection';
 import type { ChatMessage, Session } from '../types';
 import {
   CLOUD_PI_BASE_URL,
@@ -23,9 +26,24 @@ import {
 const RUN_ID_PATTERN = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const CONVERSATION_ID_PATTERN = /^c-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const MEMORY_ID_PATTERN = /^m-\d{8}T\d{6}-[a-z0-9]{6}$/u;
+const ATTACHMENT_ID_PATTERN = /^att-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const DEFAULT_RECONNECT_ATTEMPTS = 8;
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 500;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 8_000;
+// Server contract v1: single upload cap and text extraction budget.
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_TEXT_ATTACHMENT_BYTES = 2 * 1024 * 1024;
+const SUPPORTED_UPLOAD_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+const SUPPORTED_UPLOAD_TEXT_TYPES = new Set([
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'application/json',
+]);
 
 export type CloudPiSseEvent =
   | {
@@ -60,10 +78,26 @@ export interface CloudPiAskRun {
 export interface CloudPiConversation {
   conversationId: string;
   title: string;
+  modelId: string | null;
   createdAt: Date;
   updatedAt: Date;
   turnCount: number;
   lastRunId: string | null;
+}
+
+export interface CloudPiModel {
+  modelId: string;
+  name: string;
+  provider: string;
+  supportsVision: boolean;
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  default: boolean;
+}
+
+export interface CloudPiModelList {
+  models: CloudPiModel[];
+  defaultModelId: string | null;
 }
 
 export interface CloudPiMemoryEntry {
@@ -81,7 +115,38 @@ export interface CloudPiAppendMessageResult {
   userMessageId: string;
   assistantMessageId: string;
   runId: string;
+  attachmentIds: readonly string[];
+  truncatedAttachmentIds: readonly string[];
 }
+
+export interface CloudPiUploadedAttachment extends RuntimeUploadedAttachment {
+  sha256: string;
+}
+
+export interface CloudPiUploadPart {
+  filename: string;
+  mimeType: string;
+  /** Exactly one of the payloads is set. */
+  base64?: string;
+  text?: string;
+}
+
+export interface CloudPiUploadRequest {
+  url: string;
+  token: string;
+  part: CloudPiUploadPart;
+  onProgress?: (fraction: number) => void;
+  signal?: AbortSignal;
+}
+
+export interface CloudPiUploadResponse {
+  status: number;
+  body: string;
+}
+
+export type CloudPiUploadTransport = (
+  request: CloudPiUploadRequest,
+) => Promise<CloudPiUploadResponse>;
 
 export interface CloudPiRunCredential {
   token: string;
@@ -108,6 +173,8 @@ export interface CloudPiRuntimeOptions {
   openSse?: CloudPiSseTransport;
   /** Injected for tests; production uses the platform fetch. */
   fetch?: typeof fetch;
+  /** Injected for tests; production uses react-native-blob-util multipart. */
+  upload?: CloudPiUploadTransport;
   now?: () => number;
   delay?: (ms: number, signal?: AbortSignal) => Promise<void>;
   maxReconnectAttempts?: number;
@@ -286,6 +353,10 @@ const parseConversation = (value: unknown): CloudPiConversation => {
       typeof value.title === 'string' && value.title.trim().length > 0
         ? value.title
         : '云 Pi 对话',
+    modelId:
+      typeof value.modelId === 'string' && value.modelId.trim().length > 0
+        ? value.modelId
+        : null,
     createdAt: parseDate(value.createdAt, 'conversation'),
     updatedAt: parseDate(value.updatedAt, 'conversation'),
     turnCount:
@@ -364,11 +435,122 @@ const parseAppendMessage = (value: unknown): CloudPiAppendMessageResult => {
       'Mira Cloud Pi returned an invalid message id',
     );
   }
+  const attachmentIds = optionalAttachmentIds(value.attachmentIds, 'attachmentIds');
+  const truncatedAttachmentIds = optionalAttachmentIds(
+    value.truncatedAttachmentIds,
+    'truncatedAttachmentIds',
+  );
   return {
     conversationId,
     userMessageId: value.userMessageId,
     assistantMessageId: value.assistantMessageId,
     runId: parseRunId(value.runId, 'create'),
+    attachmentIds,
+    truncatedAttachmentIds,
+  };
+};
+
+const optionalAttachmentIds = (
+  value: unknown,
+  source: string,
+): readonly string[] => {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    !value.every(
+      (item) => typeof item === 'string' && ATTACHMENT_ID_PATTERN.test(item),
+    )
+  ) {
+    throw new RemoteHostError(
+      'INVALID_RESPONSE',
+      `Mira Cloud Pi returned invalid ${source}`,
+    );
+  }
+  return [...value];
+};
+
+const parseModels = (value: unknown): CloudPiModelList => {
+  if (!isRecord(value) || !Array.isArray(value.models)) {
+    throw new RemoteHostError(
+      'INVALID_RESPONSE',
+      'Mira Cloud Pi returned an invalid model list',
+    );
+  }
+  const models = value.models.map((raw): CloudPiModel => {
+    if (!isRecord(raw) || typeof raw.modelId !== 'string' || !raw.modelId.trim()) {
+      throw new RemoteHostError(
+        'INVALID_RESPONSE',
+        'Mira Cloud Pi returned an invalid model entry',
+      );
+    }
+    return {
+      modelId: raw.modelId.trim(),
+      name:
+        typeof raw.name === 'string' && raw.name.trim().length > 0
+          ? raw.name
+          : raw.modelId.trim(),
+      provider: typeof raw.provider === 'string' ? raw.provider : '',
+      supportsVision: raw.supportsVision === true,
+      contextWindow:
+        typeof raw.contextWindow === 'number' &&
+        Number.isSafeInteger(raw.contextWindow) &&
+        raw.contextWindow > 0
+          ? raw.contextWindow
+          : null,
+      maxOutputTokens:
+        typeof raw.maxOutputTokens === 'number' &&
+        Number.isSafeInteger(raw.maxOutputTokens) &&
+        raw.maxOutputTokens > 0
+          ? raw.maxOutputTokens
+          : null,
+      default: raw.default === true,
+    };
+  });
+  return {
+    models,
+    defaultModelId:
+      typeof value.defaultModelId === 'string' &&
+      value.defaultModelId.trim().length > 0
+        ? value.defaultModelId
+        : null,
+  };
+};
+
+const parseUploadedAttachment = (value: unknown): CloudPiUploadedAttachment => {
+  const data = unwrapEnvelope(value);
+  if (!isRecord(data)) {
+    throw new RemoteHostError(
+      'INVALID_RESPONSE',
+      'Mira Cloud Pi returned an invalid attachment',
+    );
+  }
+  if (
+    typeof data.attachmentId !== 'string' ||
+    !ATTACHMENT_ID_PATTERN.test(data.attachmentId) ||
+    typeof data.mimeType !== 'string' ||
+    data.mimeType.length === 0 ||
+    (data.kind !== 'image' && data.kind !== 'text') ||
+    typeof data.size !== 'number' ||
+    !Number.isSafeInteger(data.size) ||
+    data.size < 0 ||
+    typeof data.sha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/u.test(data.sha256) ||
+    (data.filename !== null && typeof data.filename !== 'string') ||
+    typeof data.createdAt !== 'string'
+  ) {
+    throw new RemoteHostError(
+      'INVALID_RESPONSE',
+      'Mira Cloud Pi returned an invalid attachment',
+    );
+  }
+  return {
+    attachmentId: data.attachmentId,
+    mimeType: data.mimeType,
+    kind: data.kind,
+    size: data.size,
+    filename: data.filename,
+    sha256: data.sha256,
+    createdAt: data.createdAt,
   };
 };
 
@@ -617,13 +799,181 @@ const missingSuffix = (answer: string, seen: string): string => {
   return seen.length === 0 ? answer : '';
 };
 
+const normalizeUploadMimeType = (value: string): string =>
+  (value.split(';', 1)[0] ?? '').trim().toLowerCase();
+
+const validateUploadMimeType = (attachment: ChatAttachment): string => {
+  const mimeType = normalizeUploadMimeType(attachment.mimeType);
+  if (attachment.kind === 'image') {
+    if (!SUPPORTED_UPLOAD_IMAGE_TYPES.has(mimeType)) {
+      throw new RemoteHostError(
+        'CLOUD_PI_ATTACHMENT_UNSUPPORTED',
+        '云 Pi 不支持这种图片格式，请选择 PNG、JPEG 或 WebP 图片。',
+      );
+    }
+    return mimeType;
+  }
+  if (!SUPPORTED_UPLOAD_TEXT_TYPES.has(mimeType)) {
+    throw new RemoteHostError(
+      'CLOUD_PI_ATTACHMENT_UNSUPPORTED',
+      '云 Pi 目前只支持 TXT、Markdown、CSV 或 JSON 文本文件。',
+    );
+  }
+  return mimeType;
+};
+
+const imageBase64Payload = (attachment: ChatAttachment): string => {
+  const match =
+    typeof attachment.dataUrl === 'string'
+      ? /^data:[^;,]+;base64,(.+)$/su.exec(attachment.dataUrl)
+      : null;
+  if (!match || match[1].length === 0) {
+    throw new RemoteHostError(
+      'CLOUD_PI_ATTACHMENT_INVALID',
+      '无法读取这张图片，请重新选择后重试。',
+    );
+  }
+  return match[1];
+};
+
+const uploadPartFor = (attachment: ChatAttachment): CloudPiUploadPart => {
+  const mimeType = validateUploadMimeType(attachment);
+  if (attachment.kind === 'image') {
+    return {
+      filename: attachment.name,
+      mimeType,
+      base64: imageBase64Payload(attachment),
+    };
+  }
+  if (typeof attachment.text !== 'string' || attachment.text.length === 0) {
+    throw new RemoteHostError(
+      'CLOUD_PI_ATTACHMENT_INVALID',
+      '这个文件没有可读取的文本内容，请重新选择。',
+    );
+  }
+  return {
+    filename: attachment.name,
+    mimeType,
+    text: attachment.text,
+  };
+};
+
+const validateAttachmentForUpload = (attachment: ChatAttachment): void => {
+  validateUploadMimeType(attachment);
+  if (attachment.size > MAX_ATTACHMENT_BYTES) {
+    throw new RemoteHostError(
+      'CLOUD_PI_ATTACHMENT_TOO_LARGE',
+      '附件超过 8 MB，请选择更小的文件。',
+    );
+  }
+  if (
+    attachment.kind === 'file' &&
+    attachment.size > MAX_TEXT_ATTACHMENT_BYTES
+  ) {
+    throw new RemoteHostError(
+      'CLOUD_PI_ATTACHMENT_TOO_LARGE',
+      '文本文件超过 2 MB，请选择更小的文件。',
+    );
+  }
+};
+
+const messageForUploadFailure = (status: number, code: string): string => {
+  if (code === 'UNAUTHENTICATED' || status === 401) {
+    return '云 Pi 授权已失效，请重新完成授权后重试上传。';
+  }
+  if (status === 413 || code === 'PAYLOAD_TOO_LARGE') {
+    return '附件超过云 Pi 大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。';
+  }
+  if (status === 415 || code === 'UNSUPPORTED_MEDIA_TYPE') {
+    return '云 Pi 不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。';
+  }
+  if (status === 404 || code === 'NOT_FOUND') {
+    return '这个云 Pi 会话已不存在，请返回会话列表重新选择。';
+  }
+  if (status === 403 || code === 'FORBIDDEN') {
+    return '当前账号没有上传附件的权限，请重新完成云 Pi 授权。';
+  }
+  if (status === 429 || code === 'RATE_LIMITED') {
+    return '上传过于频繁，请稍后重试。';
+  }
+  if (status >= 500) return '云 Pi 暂时无法接收附件，请稍后重试。';
+  return '附件上传请求无效，请重新选择文件后重试。';
+};
+
+const messageForModelSelectionFailure = (
+  status: number,
+  code: string,
+): string => {
+  if (code === 'UNAUTHENTICATED' || status === 401) {
+    return '云 Pi 授权已失效，请重新完成授权。';
+  }
+  if (status === 400 || code === 'INVALID_REQUEST') {
+    return '所选模型不可用，请重新选择模型。';
+  }
+  if (status === 403 || code === 'FORBIDDEN') {
+    return '所选模型已被停用，请选择其他可用模型。';
+  }
+  if (status === 404 || code === 'NOT_FOUND') {
+    return '这个云 Pi 会话已不存在，请返回会话列表重新选择。';
+  }
+  if (status >= 500) return '云 Pi 暂时无法切换模型，请稍后重试。';
+  return '暂时无法切换模型，请稍后重试。';
+};
+
+const defaultUploadTransport: CloudPiUploadTransport = async (request) => {
+  // Loaded lazily so Jest and non-native hosts do not parse the native module
+  // while importing the cloud runtime.
+  const module = require('react-native-blob-util') as typeof import('react-native-blob-util');
+  if (request.signal?.aborted) {
+    throw new RemoteHostError('REQUEST_ABORTED', '附件上传已取消');
+  }
+  const task = module.fetch(
+    'POST',
+    request.url,
+    {
+      Accept: 'application/json',
+      Authorization: `Bearer ${request.token}`,
+    },
+    [
+      {
+        name: 'file',
+        filename: request.part.filename,
+        type: request.part.mimeType,
+        data:
+          request.part.base64 !== undefined
+            ? { base64: request.part.base64 }
+            : { text: request.part.text ?? '' },
+      },
+    ],
+  );
+  task.uploadProgress((sent, total) => {
+    if (total <= 0) return;
+    request.onProgress?.(Math.max(0, Math.min(1, sent / total)));
+  });
+  const abort = () => {
+    void task.cancel();
+  };
+  request.signal?.addEventListener('abort', abort, { once: true });
+  try {
+    const response = await task;
+    return { status: response.info().status, body: await response.text() };
+  } catch (error) {
+    if (request.signal?.aborted) {
+      throw new RemoteHostError('REQUEST_ABORTED', '附件上传已取消');
+    }
+    throw error;
+  } finally {
+    request.signal?.removeEventListener('abort', abort);
+  }
+};
+
 const toSession = (conversation: CloudPiConversation): Session => ({
   id: conversation.conversationId,
   title: conversation.title,
   updatedAt: conversation.updatedAt,
   source: 'cloud-pi',
   providerName: null,
-  providerModel: null,
+  providerModel: conversation.modelId,
   agentEnabled: false,
   messageCount: conversation.turnCount * 2,
 });
@@ -643,18 +993,27 @@ export class CloudPiRuntime implements ConversationRuntime {
   private readonly credentials: CloudPiCredentialSource;
   private readonly openSse: CloudPiSseTransport;
   private readonly fetchImpl: typeof fetch;
+  private readonly uploadTransport: CloudPiUploadTransport;
   private readonly now: () => number;
   private readonly delay: (ms: number, signal?: AbortSignal) => Promise<void>;
   private readonly maxReconnectAttempts: number;
   private readonly reconnectBaseDelayMs: number;
   private readonly reconnectMaxDelayMs: number;
   private active: ActiveRun | null = null;
+  private readonly uploadControllers = new Set<AbortController>();
+  /**
+   * Composer attachments for the current process, keyed by the server user
+   * message id. Text and image payloads stay in memory; they are never written
+   * to storage or sent back as history.
+   */
+  private readonly transientAttachments = new Map<string, ChatAttachment[]>();
 
   constructor(options: CloudPiRuntimeOptions = {}) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? CLOUD_PI_BASE_URL);
     this.credentials = options.credentials ?? cloudPiCredentialBroker;
     this.openSse = options.openSse ?? openPostSse;
     this.fetchImpl = options.fetch ?? fetch;
+    this.uploadTransport = options.upload ?? defaultUploadTransport;
     this.now = options.now ?? (() => Date.now());
     this.delay = options.delay ?? waitFor;
     this.maxReconnectAttempts =
@@ -714,11 +1073,183 @@ export class CloudPiRuntime implements ConversationRuntime {
   async getMessages(sessionId: string): Promise<ChatMessage[]> {
     this.assertConversationId(sessionId);
     const credential = await this.acquireCredential();
-    return this.requestJson(
+    const messages = await this.requestJson(
       `/conversations/${encodeURIComponent(sessionId)}/messages?limit=100`,
       { method: 'GET', token: credential.token },
       parseMessages,
     );
+    return messages.map((message) => {
+      const transient = this.transientAttachments.get(
+        this.transientKey(sessionId, message.id),
+      );
+      return transient && transient.length > 0
+        ? { ...message, transientAttachments: transient }
+        : message;
+    });
+  }
+
+  async listModels(): Promise<CloudPiModelList> {
+    const credential = await this.acquireCredential();
+    return this.requestJson(
+      '/models',
+      { method: 'GET', token: credential.token },
+      parseModels,
+    );
+  }
+
+  async listConversationModels(
+    sessionId: string,
+  ): Promise<ConversationModelOption[]> {
+    this.assertConversationId(sessionId);
+    const credential = await this.acquireCredential();
+    const [models, conversation] = await Promise.all([
+      this.requestJson(
+        '/models',
+        { method: 'GET', token: credential.token },
+        parseModels,
+      ),
+      this.requestJson(
+        `/conversations/${encodeURIComponent(sessionId)}`,
+        { method: 'GET', token: credential.token },
+        parseConversation,
+      ),
+    ]);
+    const selectedModelId = conversation.modelId ?? models.defaultModelId;
+    return models.models.map((model) => ({
+      id: model.modelId,
+      label: model.name,
+      detail: [model.provider, model.supportsVision ? '支持图片' : '仅文本']
+        .filter(Boolean)
+        .join(' · '),
+      selected: model.modelId === selectedModelId,
+      supportsVision: model.supportsVision,
+    }));
+  }
+
+  async selectConversationModel(
+    sessionId: string,
+    modelId: string,
+  ): Promise<void> {
+    this.assertConversationId(sessionId);
+    const normalized = modelId.trim();
+    if (normalized.length === 0 || normalized.length > 200) {
+      throw new RemoteHostError(
+        'CLOUD_PI_MODEL_SELECTION_FAILED',
+        '所选模型不可用，请重新选择模型。',
+      );
+    }
+    const credential = await this.acquireCredential();
+    let conversation: CloudPiConversation;
+    try {
+      conversation = await this.requestJson(
+        `/conversations/${encodeURIComponent(sessionId)}`,
+        {
+          method: 'PATCH',
+          token: credential.token,
+          body: { modelId: normalized },
+        },
+        parseConversation,
+      );
+    } catch (error) {
+      if (error instanceof RemoteHostError && error.status !== undefined) {
+        throw new RemoteHostError(
+          'CLOUD_PI_MODEL_SELECTION_FAILED',
+          messageForModelSelectionFailure(error.status, error.code),
+          error.status,
+          error,
+        );
+      }
+      throw error;
+    }
+    if (conversation.modelId !== null && conversation.modelId !== normalized) {
+      throw new RemoteHostError(
+        'INVALID_RESPONSE',
+        '云 Pi 返回了与所选不一致的模型，请重新打开会话确认。',
+      );
+    }
+  }
+
+  async uploadAttachment(
+    sessionId: string,
+    attachment: ChatAttachment,
+    options: RuntimeAttachmentUploadOptions = {},
+  ): Promise<CloudPiUploadedAttachment> {
+    this.assertConversationId(sessionId);
+    validateAttachmentForUpload(attachment);
+    const part = uploadPartFor(attachment);
+    const controller = options.signal ? null : new AbortController();
+    const signal = options.signal ?? controller?.signal;
+    if (controller) this.uploadControllers.add(controller);
+    try {
+      if (signal?.aborted) {
+        throw new RemoteHostError('REQUEST_ABORTED', '附件上传已取消');
+      }
+      const credential = await this.acquireCredential(signal);
+      options.onProgress?.(0);
+      let response: CloudPiUploadResponse;
+      try {
+        response = await this.uploadTransport({
+          url: `${this.baseUrl}/conversations/${encodeURIComponent(
+            sessionId,
+          )}/attachments`,
+          token: credential.token,
+          part,
+          ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+          ...(signal ? { signal } : {}),
+        });
+      } catch (error) {
+        if (
+          signal?.aborted ||
+          (error instanceof RemoteHostError &&
+            error.code === 'REQUEST_ABORTED') ||
+          (isRecord(error) && error.code === 'ECANCELED')
+        ) {
+          throw new RemoteHostError('REQUEST_ABORTED', '附件上传已取消');
+        }
+        if (error instanceof RemoteHostError) throw error;
+        throw new RemoteHostError(
+          'NETWORK_ERROR',
+          '附件上传失败，请检查网络后重试。',
+          undefined,
+          error,
+        );
+      }
+      if (response.status < 200 || response.status >= 300) {
+        let payload: unknown = null;
+        try {
+          payload = response.body.trim() ? JSON.parse(response.body) : null;
+        } catch {
+          payload = null;
+        }
+        const error = readErrorRecord(payload);
+        if (response.status === 401 || response.status === 403) {
+          this.credentials.invalidate?.();
+        }
+        throw new RemoteHostError(
+          error.code,
+          messageForUploadFailure(response.status, error.code),
+          response.status,
+          payload,
+        );
+      }
+      let payload: unknown = null;
+      if (response.body.trim().length > 0) {
+        try {
+          payload = JSON.parse(response.body) as unknown;
+        } catch {
+          throw new RemoteHostError(
+            'INVALID_RESPONSE',
+            '云 Pi 返回了无法解析的附件响应。',
+            response.status,
+          );
+        }
+      }
+      const uploaded = parseUploadedAttachment(payload);
+      options.onProgress?.(1);
+      return uploaded;
+    } finally {
+      if (controller) this.uploadControllers.delete(controller);
+    }
   }
 
   async deleteSession(sessionId: string): Promise<void> {
@@ -733,9 +1264,13 @@ export class CloudPiRuntime implements ConversationRuntime {
     } catch (error) {
       // A missing conversation is already in the requested state. Every other
       // failure remains visible so local UI cannot pretend a deletion worked.
-      if (error instanceof RemoteHostError && error.code === 'NOT_FOUND') return;
+      if (error instanceof RemoteHostError && error.code === 'NOT_FOUND') {
+        this.clearTransientAttachments(sessionId);
+        return;
+      }
       throw error;
     }
+    this.clearTransientAttachments(sessionId);
   }
 
   async listMemory(limit = 200): Promise<CloudPiMemoryEntry[]> {
@@ -795,6 +1330,26 @@ export class CloudPiRuntime implements ConversationRuntime {
 
     let runId: string;
     try {
+      const attachments = options?.attachments ?? [];
+      const uploadedAttachments: ChatAttachment[] = [];
+      for (const attachment of attachments) {
+        const existingId =
+          attachment.remoteId && ATTACHMENT_ID_PATTERN.test(attachment.remoteId)
+            ? attachment.remoteId
+            : null;
+        if (existingId) {
+          uploadedAttachments.push({ ...attachment, remoteId: existingId });
+          continue;
+        }
+        const uploaded = await this.uploadAttachment(sessionId, attachment, {
+          signal: controller.signal,
+        });
+        uploadedAttachments.push({
+          ...attachment,
+          remoteId: uploaded.attachmentId,
+        });
+      }
+
       const created = await this.requestJson(
         `/conversations/${encodeURIComponent(sessionId)}/messages`,
         {
@@ -808,12 +1363,24 @@ export class CloudPiRuntime implements ConversationRuntime {
             options.messageId.length <= 128
               ? { clientRequestId: options.messageId }
               : {}),
+            ...(uploadedAttachments.length > 0
+              ? {
+                  attachmentIds: uploadedAttachments.map(
+                    (attachment) => attachment.remoteId,
+                  ),
+                }
+              : {}),
           },
         },
         parseAppendMessage,
       );
       runId = created.runId;
       active.runId = runId;
+      this.rememberTransientAttachments(
+        sessionId,
+        created,
+        uploadedAttachments,
+      );
     } catch (error) {
       if (this.active === active) this.active = null;
       if (controller.signal.aborted || isAbortError(error)) {
@@ -972,6 +1539,10 @@ export class CloudPiRuntime implements ConversationRuntime {
   }
 
   cancelActiveRun(): void {
+    for (const controller of this.uploadControllers) {
+      controller.abort();
+    }
+    this.uploadControllers.clear();
     const active = this.active;
     if (!active) return;
     active.cancelled = true;
@@ -1064,6 +1635,56 @@ export class CloudPiRuntime implements ConversationRuntime {
       'CLOUD_PI_RUN_INCOMPLETE',
       '云端回答流已过期，但原任务仍未结束',
     );
+  }
+
+  private transientKey(sessionId: string, messageId: string): string {
+    return `${sessionId}\u0000${messageId}`;
+  }
+
+  private rememberTransientAttachments(
+    sessionId: string,
+    created: CloudPiAppendMessageResult,
+    uploaded: readonly ChatAttachment[],
+  ): void {
+    if (uploaded.length === 0) return;
+    const truncated = new Set(created.truncatedAttachmentIds);
+    const byId = new Map(
+      uploaded
+        .filter(
+          (attachment): attachment is ChatAttachment & { remoteId: string } =>
+            typeof attachment.remoteId === 'string',
+        )
+        .map((attachment) => [attachment.remoteId, attachment]),
+    );
+    const ordered =
+      created.attachmentIds.length > 0
+        ? created.attachmentIds.flatMap((attachmentId) => {
+            const attachment = byId.get(attachmentId);
+            return attachment ? [attachment] : [];
+          })
+        : uploaded;
+    this.transientAttachments.set(
+      this.transientKey(sessionId, created.userMessageId),
+      ordered.map((attachment) =>
+        attachment.remoteId && truncated.has(attachment.remoteId)
+          ? { ...attachment, truncated: true }
+          : attachment,
+      ),
+    );
+    // Keep only the most recent turns' attachment payloads. Older history can
+    // still render its text; it must not pin unbounded file contents.
+    while (this.transientAttachments.size > 50) {
+      const oldest = this.transientAttachments.keys().next().value;
+      if (typeof oldest !== 'string') break;
+      this.transientAttachments.delete(oldest);
+    }
+  }
+
+  private clearTransientAttachments(sessionId: string): void {
+    const prefix = `${sessionId}\u0000`;
+    for (const key of this.transientAttachments.keys()) {
+      if (key.startsWith(prefix)) this.transientAttachments.delete(key);
+    }
   }
 
   private assertConversationId(sessionId: string): void {

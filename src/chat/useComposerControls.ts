@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConversationRuntime } from '../runtime/conversationRuntime';
-import type { LocalProviderModelOption } from '../runtime/localProviderModelSelection';
 import type { AgentExecutionStrengthId } from '../settings/agentExecutionStrength';
+import {
+  composerModelId,
+  type ComposerModelCandidate,
+} from '../chat/composerModel';
 
 export function useComposerControls(
   runtime: ConversationRuntime,
   sessionId: string,
 ) {
   const local = runtime.kind === 'local-provider';
+  const cloudPi = runtime.kind === 'cloud-pi';
   const supportsStrength =
     local &&
     runtime.supportsAgent === true &&
@@ -16,14 +20,17 @@ export function useComposerControls(
     !!runtime.setAgentStrength &&
     !!runtime.resetAgentStrength;
   const supportsModels =
-    local &&
-    !!runtime.listLocalProviderModels &&
-    !!runtime.selectLocalProviderModel;
+    (local &&
+      !!runtime.listLocalProviderModels &&
+      !!runtime.selectLocalProviderModel) ||
+    (cloudPi &&
+      !!runtime.listConversationModels &&
+      !!runtime.selectConversationModel);
   const [strength, setStrength] = useState<AgentExecutionStrengthId>('plain');
   const [override, setOverride] = useState<AgentExecutionStrengthId | null>(
     null,
   );
-  const [models, setModels] = useState<LocalProviderModelOption[]>([]);
+  const [models, setModels] = useState<ComposerModelCandidate[]>([]);
   const [strengthReady, setStrengthReady] = useState(false);
   const [modelsReady, setModelsReady] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -48,7 +55,9 @@ export function useComposerControls(
         : Promise.resolve(null),
       supportsModels && runtime.listLocalProviderModels
         ? runtime.listLocalProviderModels(sessionId)
-        : Promise.resolve([]),
+        : supportsModels && runtime.listConversationModels
+          ? runtime.listConversationModels(sessionId)
+          : Promise.resolve([]),
     ] as const);
     if (generation.current !== version) return;
     const [s, m] = results;
@@ -77,8 +86,8 @@ export function useComposerControls(
     };
   }, [refresh]);
 
-  const change = useCallback(async (operation: () => Promise<void>) => {
-    if (mutation.current) return;
+  const change = useCallback(async (operation: () => Promise<void>): Promise<boolean> => {
+    if (mutation.current) return false;
     mutation.current = true;
     const version = ++generation.current;
     setLoading(false);
@@ -86,9 +95,11 @@ export function useComposerControls(
     setError(null);
     try {
       await operation();
+      return true;
     } catch (cause) {
       if (generation.current === version)
         setError(cause instanceof Error ? cause.message : '无法保存对话设置');
+      return false;
     } finally {
       if (generation.current === version) {
         mutation.current = false;
@@ -121,26 +132,37 @@ export function useComposerControls(
   );
 
   const chooseModel = useCallback(
-    async (providerId: string) => {
-      if (!supportsModels) return;
-      await change(async () => {
+    async (modelId: string): Promise<boolean> => {
+      if (!supportsModels) return false;
+      return change(async () => {
         const version = generation.current;
-        if (!runtime.selectLocalProviderModel) return;
-        const selected = await runtime.selectLocalProviderModel(
-          sessionId,
-          providerId,
-        );
+        if (local && runtime.selectLocalProviderModel) {
+          const selected = await runtime.selectLocalProviderModel(
+            sessionId,
+            modelId,
+          );
+          if (generation.current !== version) return;
+          setModels(previous =>
+            previous.map(option =>
+              !('id' in option) && option.providerId === selected.providerId
+                ? selected
+                : { ...option, selected: false },
+            ),
+          );
+          return;
+        }
+        if (!runtime.selectConversationModel) return;
+        await runtime.selectConversationModel(sessionId, modelId);
         if (generation.current !== version) return;
         setModels(previous =>
-          previous.map(option =>
-            option.providerId === selected.providerId
-              ? selected
-              : { ...option, selected: false },
-          ),
+          previous.map(option => ({
+            ...option,
+            selected: composerModelId(option) === modelId,
+          })),
         );
       });
     },
-    [change, runtime, sessionId, supportsModels],
+    [change, local, runtime, sessionId, supportsModels],
   );
 
   return {
