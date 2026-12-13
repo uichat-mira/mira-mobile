@@ -2,6 +2,7 @@ import type { ChatMessage, Session } from '../types';
 import type { ToolApprovalDecision, ToolSensitiveResultPolicy } from '../tools/toolGatewayClient';
 import type { ChatAttachment } from '../chat/chatAttachment';
 import type { LocalProviderModelOption } from './localProviderModelSelection';
+import type { ConversationModelOption } from './conversationModelSelection';
 
 import type { ToolRiskLevel, ToolRiskReason } from '../mcp/mcpToolRisk';
 import type { ToolAutoApprovalThreshold } from '../settings/toolAutoApproval';
@@ -81,6 +82,21 @@ export type RuntimeEvent =
     }
   | { type: 'error'; message: string };
 
+export interface RuntimeAttachmentUploadOptions {
+  signal?: AbortSignal;
+  /** Uploaded fraction in the range 0..1. */
+  onProgress?: (fraction: number) => void;
+}
+
+export interface RuntimeUploadedAttachment {
+  attachmentId: string;
+  mimeType: string;
+  kind: 'image' | 'text';
+  size: number;
+  filename: string | null;
+  createdAt: string;
+}
+
 export interface ConversationRuntime {
   readonly kind: RuntimeKind;
   /** True only when the runtime has a confirmed tool gateway implementation. */
@@ -126,6 +142,25 @@ export interface ConversationRuntime {
     sessionId: string,
     providerId: string,
   ): Promise<LocalProviderModelOption>;
+  /**
+   * Conversation-level model selection for runtimes that own a server-side
+   * model registry (cloud Pi). Selection persists for later runs; it does not
+   * rewrite history.
+   */
+  listConversationModels?(
+    sessionId: string,
+  ): Promise<ConversationModelOption[]>;
+  selectConversationModel?(sessionId: string, modelId: string): Promise<void>;
+  /**
+   * Pre-upload one composer attachment and return its runtime reference.
+   * Cloud Pi uploads before sending so uploads can show progress, be cancelled
+   * and be retried without creating an empty message bubble.
+   */
+  uploadAttachment?(
+    sessionId: string,
+    attachment: ChatAttachment,
+    options?: RuntimeAttachmentUploadOptions,
+  ): Promise<RuntimeUploadedAttachment>;
   resolveToolApproval?(
     invocationId: string,
     decision: ToolApprovalDecision,

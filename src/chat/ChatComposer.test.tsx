@@ -286,7 +286,7 @@ describe('MOB-104 ChatComposer', () => {
         tree.root.findAllByProps({ testID: 'composer-expanded' }).length,
       ).toBeGreaterThan(0);
       expect(
-        tree.root.findAll(node => node.props.children === '暂无已配置模型')
+        tree.root.findAll(node => node.props.children === '暂无可用模型')
           .length,
       ).toBeGreaterThan(0);
       await press(tree, '关闭输入框菜单');
@@ -690,6 +690,119 @@ describe('MOB-104 ChatComposer', () => {
         node.props.accessibilityRole === 'alert' &&
         node.props.children === '每条消息最多 5 个附件',
       ).length,
+    ).toBeGreaterThan(0);
+    await act(async () => tree.unmount());
+  });
+
+
+  it('disables image entries for a text-only model and exposes upload progress with retry', async () => {
+    const retry = jest.fn();
+    const attachment: ChatAttachment = {
+      id: 'uploading-1',
+      kind: 'image',
+      name: 'photo.png',
+      mimeType: 'image/png',
+      size: 4,
+      dataUrl: 'data:image/png;base64,AAAA',
+    };
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <ChatComposer
+          value=""
+          onChangeText={jest.fn()}
+          placeholder="给 Mira 发消息"
+          editable
+          running={false}
+          onSend={jest.fn()}
+          onStop={jest.fn()}
+          followsGlobal
+          strengthReady={false}
+          modelsReady={false}
+          busy={false}
+          error={null}
+          onRefresh={jest.fn()}
+          onStrength={jest.fn()}
+          onModel={jest.fn()}
+          attachments={[attachment]}
+          attachmentUploads={[
+            {
+              attachmentId: attachment.id,
+              status: 'failed',
+              progress: 0,
+              error: '上传失败，请检查网络后重试',
+            },
+          ]}
+          onRetryAttachment={retry}
+          imageAttachmentEnabled={false}
+          imageAttachmentDisabledReason="当前模型不支持图片，请切换到支持视觉的模型"
+          fileAttachmentEnabled
+        />,
+      );
+    });
+
+    expect(button(tree, '发送消息').props.disabled).toBe(true);
+    expect(
+      tree.root.findAll(
+        node => node.props.children === '上传失败，请检查网络后重试',
+      ).length,
+    ).toBeGreaterThan(0);
+    await press(tree, '重试上传附件 photo.png');
+    expect(retry).toHaveBeenCalledWith(attachment.id);
+
+    await press(tree, '添加附件');
+    expect(button(tree, '图片').props.disabled).toBe(true);
+    expect(button(tree, '拍照').props.disabled).toBe(true);
+    expect(button(tree, '文件').props.disabled).not.toBe(true);
+    expect(button(tree, '图片').props.accessibilityHint).toBe(
+      '当前模型不支持图片，请切换到支持视觉的模型',
+    );
+    await act(async () => tree.unmount());
+  });
+
+  it('shows numeric upload progress and blocks sending until it completes', async () => {
+    const attachment: ChatAttachment = {
+      id: 'uploading-2',
+      kind: 'file',
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      size: 5,
+      text: 'hello',
+    };
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(
+        <ChatComposer
+          value="总结"
+          onChangeText={jest.fn()}
+          placeholder="给 Mira 发消息"
+          editable
+          running={false}
+          onSend={jest.fn()}
+          onStop={jest.fn()}
+          followsGlobal
+          strengthReady={false}
+          modelsReady={false}
+          busy={false}
+          error={null}
+          onRefresh={jest.fn()}
+          onStrength={jest.fn()}
+          onModel={jest.fn()}
+          attachments={[attachment]}
+          attachmentUploads={[
+            {
+              attachmentId: attachment.id,
+              status: 'uploading',
+              progress: 0.42,
+            },
+          ]}
+        />,
+      );
+    });
+
+    expect(button(tree, '发送消息').props.disabled).toBe(true);
+    expect(
+      tree.root.findAll(node => node.props.children === '上传中 42%').length,
     ).toBeGreaterThan(0);
     await act(async () => tree.unmount());
   });

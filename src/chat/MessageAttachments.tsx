@@ -14,6 +14,10 @@ import { miraHostClient } from '../api/miraHostClient';
 import { RemoteHostError } from '../api/remoteHttp';
 import { getFilePreviewKind } from '../media/messageAttachmentPolicy';
 import type { RemoteMessagePart } from '../protocol/remoteHostV1';
+import {
+  formatAttachmentSize,
+  type ChatAttachment,
+} from './chatAttachment';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 
@@ -364,8 +368,128 @@ export function MessageAttachments({
   );
 }
 
+/**
+ * Renders the current process's in-memory composer attachments. Cloud Pi does
+ * not return attachment metadata in message history and has no download route,
+ * so this is deliberately transient: after an app restart only the message text
+ * remains. File text is never rendered or persisted here.
+ */
+export function TransientMessageAttachments({
+  attachments,
+}: {
+  attachments?: readonly ChatAttachment[];
+}) {
+  const { colors } = useTheme();
+  const [preview, setPreview] = useState<ChatAttachment | null>(null);
+  if (!attachments || attachments.length === 0) return null;
+
+  return (
+    <>
+      <View style={styles.container}>
+        {attachments.map((attachment, index) =>
+          attachment.kind === 'image' && attachment.dataUrl ? (
+            <Pressable
+              key={`${attachment.id}-${index}`}
+              accessibilityRole="button"
+              accessibilityLabel={`查看图片 ${attachment.name}`}
+              onPress={() => setPreview(attachment)}
+              style={styles.transientImageBlock}
+            >
+              <Image
+                source={{ uri: attachment.dataUrl }}
+                resizeMode="cover"
+                style={[styles.image, { backgroundColor: colors.bg.soft }]}
+              />
+              <Text
+                style={[styles.caption, { color: colors.text.muted }]}
+                numberOfLines={1}
+              >
+                {attachment.name} · {formatAttachmentSize(attachment.size)}
+                {attachment.truncated ? ' · 内容已截断' : ''}
+              </Text>
+            </Pressable>
+          ) : (
+            <View
+              key={`${attachment.id}-${index}`}
+              style={[
+                styles.fileCard,
+                {
+                  backgroundColor: colors.bg.card,
+                  borderColor: colors.border.default,
+                },
+              ]}
+            >
+              <FileText size={22} color={colors.text.muted} />
+              <View style={styles.fileInfo}>
+                <Text
+                  style={[styles.fileName, { color: colors.text.ink }]}
+                  numberOfLines={1}
+                >
+                  {attachment.name}
+                </Text>
+                <Text
+                  style={[styles.fileMeta, { color: colors.text.muted }]}
+                  numberOfLines={1}
+                >
+                  {formatAttachmentSize(attachment.size)} · 文本文件
+                </Text>
+                {attachment.truncated ? (
+                  <Text
+                    style={[styles.errorText, { color: colors.text.muted }]}
+                  >
+                    内容超长，服务端已截断后发送
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+          ),
+        )}
+      </View>
+      <Modal
+        visible={preview !== null}
+        animationType="slide"
+        onRequestClose={() => setPreview(null)}
+      >
+        <View style={[styles.viewer, { backgroundColor: colors.bg.canvas }]}>
+          <View
+            style={[
+              styles.viewerHeader,
+              { borderBottomColor: colors.border.soft },
+            ]}
+          >
+            <Text
+              style={[styles.viewerTitle, { color: colors.text.ink }]}
+              numberOfLines={1}
+            >
+              {preview?.name ?? '图片'}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭图片预览"
+              onPress={() => setPreview(null)}
+              style={styles.closeButton}
+            >
+              <X size={22} color={colors.text.ink} />
+            </Pressable>
+          </View>
+          {preview?.dataUrl ? (
+            <View style={styles.viewerImageContainer}>
+              <Image
+                source={{ uri: preview.dataUrl }}
+                resizeMode="contain"
+                style={styles.viewerImage}
+              />
+            </View>
+          ) : null}
+        </View>
+      </Modal>
+    </>
+  );
+}
+
 const styles = StyleSheet.create({
   container: { marginTop: spacing.sm, gap: spacing.sm, minWidth: 220 },
+  transientImageBlock: { gap: spacing.xs },
   imageBlock: { gap: spacing.xs },
   caption: { fontSize: fontSize.sm },
   image: { width: 260, maxWidth: '100%', height: 190, borderRadius: radius.md },

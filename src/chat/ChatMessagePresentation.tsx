@@ -5,7 +5,7 @@ import { describeRemoteDurableActivity, isRemoteDurableMessage } from '../protoc
 import type { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, spacing } from '../theme/tokens';
 import { AssistantMarkdown } from './AssistantMarkdown';
-import { MessageAttachments } from './MessageAttachments';
+import { MessageAttachments, TransientMessageAttachments } from './MessageAttachments';
 import { ThinkingIndicator } from './ChatLoadingIndicators';
 
 interface ChatMessageRowProps {
@@ -71,6 +71,11 @@ export function ChatMessageRow({
             ) : <AssistantMarkdown content={item.content} />
           )}
           {showAttachments ? <MessageAttachments threadId={threadId} parts={item.parts} /> : null}
+          {isUser ? (
+            <TransientMessageAttachments
+              attachments={item.transientAttachments}
+            />
+          ) : null}
         </View>
         {isFailed ? (
           <>

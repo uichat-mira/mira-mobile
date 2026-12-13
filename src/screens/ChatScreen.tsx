@@ -52,6 +52,12 @@ import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
 import { ChatComposer } from '../chat/ChatComposer';
 import type { ChatAttachment } from '../chat/chatAttachment';
+import type { ComposerAttachmentUpload } from '../chat/attachmentUpload';
+import {
+  composerModelId,
+  composerModelLabel,
+  composerModelSupportsVision,
+} from '../chat/composerModel';
 import {
   toPendingImageAttachment,
   type LocalMessageAttachment,
@@ -104,6 +110,13 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   const [pendingAttachments, setPendingAttachments] = useState<
     ChatAttachment[]
   >([]);
+  const [attachmentUploads, setAttachmentUploads] = useState<
+    Record<string, ComposerAttachmentUpload>
+  >({});
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [modelNotice, setModelNotice] = useState<string | null>(null);
+  const uploadControllers = useRef(new Map<string, AbortController>());
+  const lastOptimisticMessage = useRef<ChatMessage | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [preparingSend, setPreparingSend] = useState(false);
   const sendingRef = useRef(false);
@@ -169,7 +182,140 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   const { strength: agentStrength, setStrength: setAgentStrength, refresh: refreshComposer, mutationPending: composerMutationPending } = controls;
   const agentModeLoading = controls.loading || controls.saving;
   const selectedModel = controls.models.find(option => option.selected);
+  const selectedLocalModel =
+    selectedModel && !('id' in selectedModel) ? selectedModel : null;
+  const cloudPiSelectedSupportsVision =
+    composerModelSupportsVision(selectedModel);
+  const cloudPiImageAttachmentEnabled =
+    !isCloudPi ||
+    (controls.modelsReady && cloudPiSelectedSupportsVision === true);
+  const cloudPiImageAttachmentDisabledReason = !isCloudPi
+    ? null
+    : !controls.modelsReady
+      ? '暂时无法确认当前模型是否支持图片，请先刷新模型'
+      : !selectedModel
+        ? '当前会话模型不在可用列表中，请重新选择模型'
+        : '当前模型不支持图片，请切换到支持视觉的模型';
   useFocusEffect(useCallback(() => { void refreshComposer(); }, [refreshComposer]));
+
+  const clearUpload = useCallback((attachmentId: string) => {
+    uploadControllers.current.get(attachmentId)?.abort();
+    uploadControllers.current.delete(attachmentId);
+    setAttachmentUploads(previous => {
+      if (!previous[attachmentId]) return previous;
+      const next = { ...previous };
+      delete next[attachmentId];
+      return next;
+    });
+  }, []);
+
+  const startAttachmentUpload = useCallback(
+    (attachment: ChatAttachment) => {
+      if (!isCloudPi || !runtime.uploadAttachment) return;
+      uploadControllers.current.get(attachment.id)?.abort();
+      const controller = new AbortController();
+      uploadControllers.current.set(attachment.id, controller);
+      setAttachmentUploads(previous => ({
+        ...previous,
+        [attachment.id]: {
+          attachmentId: attachment.id,
+          status: 'uploading',
+          progress: 0,
+        },
+      }));
+      void runtime
+        .uploadAttachment(sessionId, attachment, {
+          signal: controller.signal,
+          onProgress: fraction => {
+            if (controller.signal.aborted) return;
+            setAttachmentUploads(previous =>
+              previous[attachment.id]?.status === 'uploading'
+                ? {
+                    ...previous,
+                    [attachment.id]: {
+                      ...previous[attachment.id],
+                      progress: Math.max(0, Math.min(1, fraction)),
+                    },
+                  }
+                : previous,
+            );
+          },
+        })
+        .then(uploaded => {
+          if (controller.signal.aborted) return;
+          setPendingAttachments(previous =>
+            previous.map(item =>
+              item.id === attachment.id
+                ? { ...item, remoteId: uploaded.attachmentId }
+                : item,
+            ),
+          );
+          setAttachmentUploads(previous =>
+            previous[attachment.id]
+              ? {
+                  ...previous,
+                  [attachment.id]: {
+                    attachmentId: attachment.id,
+                    status: 'uploaded',
+                    progress: 1,
+                  },
+                }
+              : previous,
+          );
+          setComposerError(null);
+        })
+        .catch(error => {
+          if (controller.signal.aborted) return;
+          setAttachmentUploads(previous =>
+            previous[attachment.id]
+              ? {
+                  ...previous,
+                  [attachment.id]: {
+                    attachmentId: attachment.id,
+                    status: 'failed',
+                    progress: 0,
+                    error:
+                      error instanceof Error && error.message
+                        ? error.message
+                        : '附件上传失败，请检查网络后重试',
+                  },
+                }
+              : previous,
+          );
+        })
+        .finally(() => {
+          if (uploadControllers.current.get(attachment.id) === controller) {
+            uploadControllers.current.delete(attachment.id);
+          }
+        });
+    },
+    [isCloudPi, runtime, sessionId],
+  );
+
+  const removeAttachment = useCallback(
+    (attachmentId: string) => {
+      clearUpload(attachmentId);
+      setPendingAttachments(previous =>
+        previous.filter(item => item.id !== attachmentId),
+      );
+    },
+    [clearUpload],
+  );
+
+  useEffect(() => {
+    setModelNotice(null);
+    setComposerError(null);
+    lastOptimisticMessage.current = null;
+    setPendingAttachments([]);
+    setAttachmentUploads({});
+    const controllers = uploadControllers.current;
+    return () => {
+      for (const controller of controllers.values()) {
+        controller.abort();
+      }
+      controllers.clear();
+    };
+  }, [sessionId]);
   const shareDisabled =
     isSharing || isLoading || isLoadingHistory || historyError !== null;
   const shareAccessibilityLabel = isSharing
@@ -681,6 +827,22 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
             setFailedMessages((prev) =>
               new Map(prev).set(event.messageId, event.message),
             );
+            const optimistic = lastOptimisticMessage.current;
+            if (optimistic && optimistic.id === event.messageId) {
+              // The server rejected the turn before writing the user message.
+              // Keep the local bubble so the actionable failure and retry stay
+              // attached to what the user actually sent.
+              setMessages(prev =>
+                prev.some(
+                  message =>
+                    message.id === optimistic.id ||
+                    (message.role === 'user' &&
+                      message.content === optimistic.content),
+                )
+                  ? prev
+                  : [...prev, optimistic],
+              );
+            }
             if (supportsLocalAgent && agentEnabled) {
               setAgentError(event.message);
             }
@@ -751,8 +913,13 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   const sendMessage = useCallback(
     async (text?: string, existingMessage?: ChatMessage) => {
       // A retry resends the already-persisted turn and must not attach the new
-      // composer selection again, so attachments only ride the original send.
-      const attachments = existingMessage ? [] : pendingAttachments;
+      // composer selection again. Cloud Pi reuses the attachment references
+      // already uploaded for the original turn.
+      const attachments = existingMessage
+        ? isCloudPi
+          ? existingMessage.transientAttachments ?? []
+          : []
+        : pendingAttachments;
       const content = (text ?? existingMessage?.content ?? inputText).trim();
       if (
         (!content && attachments.length === 0) ||
@@ -763,14 +930,38 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       ) {
         return;
       }
+      if (isCloudPi && !content) {
+        setComposerError('请先输入消息文字，云 Pi 附件需要随文字一起发送');
+        return;
+      }
+      // Cloud Pi uploads before sending. Never create a message bubble while an
+      // attachment is still missing its server reference.
+      if (isCloudPi && attachments.some(item => !item.remoteId)) {
+        return;
+      }
+      if (
+        isCloudPi &&
+        !cloudPiImageAttachmentEnabled &&
+        attachments.some(item => item.kind === 'image')
+      ) {
+        setComposerError(
+          '当前模型不支持图片，请移除图片或切换到支持视觉的模型',
+        );
+        return;
+      }
       // Text files have no Host-side representation in Remote V1; refuse rather
       // than silently dropping the user's attachment.
-      if (!isLocalProvider && attachments.some(item => item.kind === 'file')) {
+      if (
+        !isLocalProvider &&
+        !isCloudPi &&
+        attachments.some(item => item.kind === 'file')
+      ) {
         return;
       }
 
       sendingRef.current = true;
       setPreparingSend(true);
+      setModelNotice(null);
       try {
         let effectiveStrength: AgentExecutionStrengthId = 'plain';
         if (supportsLocalAgent && runtime.getEffectiveAgentStrength) {
@@ -806,10 +997,17 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
                   })),
               }
             : {}),
+          ...(isCloudPi && attachments.length > 0
+            ? { transientAttachments: attachments }
+            : {}),
         };
+        lastOptimisticMessage.current = existingMessage ? null : userMsg;
         if (!existingMessage) {
           setMessages((prev) => [...prev, userMsg]);
           setPendingAttachments([]);
+          for (const attachment of attachments) {
+            clearUpload(attachment.id);
+          }
         }
 
         // Haptic feedback fires for every user-initiated send (including retries)
@@ -833,10 +1031,13 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     [
       agentModeLoading,
       agentStrength,
+      clearUpload,
       composerMutationPending,
       cloudAuthorityActive,
       cloudCanSend,
+      cloudPiImageAttachmentEnabled,
       isCloudHost,
+      isCloudPi,
       isLocalProvider,
       inputText,
       isLoading,
@@ -1086,8 +1287,10 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
           </Text>
           <Text style={[styles.headerSource, { color: colors.text.soft }]} numberOfLines={1}>
             {isLocalProvider
-              ? (selectedModel ? `${selectedModel.providerName} · ${selectedModel.model}` : controls.supportsModels ? 'Local Provider' : `${providerName || 'Local Provider'}${providerModel ? ` · ${providerModel}` : ''}`)
-              : 'Remote Host'}
+              ? (selectedLocalModel ? `${selectedLocalModel.providerName} · ${selectedLocalModel.model}` : controls.supportsModels ? 'Local Provider' : `${providerName || 'Local Provider'}${providerModel ? ` · ${providerModel}` : ''}`)
+              : isCloudPi
+                ? (selectedModel ? `云 Pi · ${composerModelLabel(selectedModel)}` : '云 Pi')
+                : 'Remote Host'}
           </Text>
         </View>
         <View
@@ -1203,7 +1406,10 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         <ChatComposer
           key={sessionId}
           value={inputText}
-          onChangeText={setInputText}
+          onChangeText={text => {
+            setInputText(text);
+            if (composerError) setComposerError(null);
+          }}
           placeholder={isCloudHost && !cloudCanSend ? '当前 Cloud Host 尚未授予消息发送权限' : '给 Mira 发消息...'}
           editable={cloudAuthorityActive && (!isCloudHost || cloudCanSend) && !isLoading}
           running={isLoading}
@@ -1219,18 +1425,55 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
           error={controls.error}
           onRefresh={() => void refreshComposer()}
           onStrength={value => { if (!sendingRef.current) void controls.chooseStrength(value); }}
-          onModel={providerId => { if (!sendingRef.current) void controls.chooseModel(providerId); }}
-          attachments={pendingAttachments}
-          fileAttachmentEnabled={isLocalProvider}
-          attachmentsEnabled={!isCloudPi}
-          onAddAttachment={attachment => {
-            setPendingAttachments(prev => [...prev, attachment]);
-          }}
-          onRemoveAttachment={attachmentId => {
-            setPendingAttachments(prev =>
-              prev.filter(item => item.id !== attachmentId),
+          onModel={modelId => {
+            if (sendingRef.current) return;
+            const option = controls.models.find(
+              item => composerModelId(item) === modelId,
             );
+            void controls.chooseModel(modelId).then(selected => {
+              if (selected && option) {
+                setModelNotice(
+                  `已切换到 ${composerModelLabel(option)}，下一条消息生效`,
+                );
+              }
+            });
           }}
+          modelNotice={modelNotice}
+          attachments={pendingAttachments}
+          attachmentUploads={Object.values(attachmentUploads)}
+          onRetryAttachment={attachmentId => {
+            const attachment = pendingAttachments.find(
+              item => item.id === attachmentId,
+            );
+            if (attachment) startAttachmentUpload(attachment);
+          }}
+          fileAttachmentEnabled={isLocalProvider || isCloudPi}
+          imageAttachmentEnabled={cloudPiImageAttachmentEnabled}
+          imageAttachmentDisabledReason={cloudPiImageAttachmentDisabledReason}
+          attachmentsEnabled={!isCloudHost}
+          attachmentError={composerError}
+          onAddAttachment={attachment => {
+            if (isCloudPi && attachment.kind === 'image') {
+              const images = pendingAttachments.filter(
+                item => item.kind === 'image',
+              );
+              if (images.length >= 4) {
+                setComposerError('每条云 Pi 消息最多发送 4 张图片');
+                return;
+              }
+              const totalBytes =
+                images.reduce((total, item) => total + item.size, 0) +
+                attachment.size;
+              if (totalBytes > 16 * 1024 * 1024) {
+                setComposerError('图片总大小超过 16 MB，请减少图片后重试');
+                return;
+              }
+            }
+            setComposerError(null);
+            setPendingAttachments(prev => [...prev, attachment]);
+            startAttachmentUpload(attachment);
+          }}
+          onRemoveAttachment={removeAttachment}
         >
         <FlatList
           ref={flatListRef}

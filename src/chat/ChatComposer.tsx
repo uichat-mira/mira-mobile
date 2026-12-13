@@ -31,12 +31,18 @@ import {
   AGENT_EXECUTION_STRENGTHS,
   type AgentExecutionStrengthId,
 } from '../settings/agentExecutionStrength';
-import type { LocalProviderModelOption } from '../runtime/localProviderModelSelection';
 import {
   attachmentRejectionReason,
   formatAttachmentSize,
   type ChatAttachment,
 } from './chatAttachment';
+import type { ComposerAttachmentUpload } from './attachmentUpload';
+import {
+  composerModelDetail,
+  composerModelId,
+  composerModelLabel,
+  type ComposerModelCandidate,
+} from './composerModel';
 import {
   AttachmentSelectionError,
   captureImageAttachment,
@@ -59,18 +65,26 @@ interface Props {
   strength?: AgentExecutionStrengthId;
   followsGlobal: boolean;
   strengthReady: boolean;
-  models?: readonly LocalProviderModelOption[];
+  models?: readonly ComposerModelCandidate[];
   modelsReady: boolean;
   busy: boolean;
   error: string | null;
   onRefresh: () => void;
   onStrength: (strength: AgentExecutionStrengthId | null) => void;
-  onModel: (providerId: string) => void;
+  onModel: (modelId: string) => void;
+  /** Post-switch confirmation, shown outside the model menu. */
+  modelNotice?: string | null;
   attachments?: readonly ChatAttachment[];
   onAddAttachment?: (attachment: ChatAttachment) => void;
   onRemoveAttachment?: (attachmentId: string) => void;
-  /** Text files only work on the Local Provider runtime. */
+  /** Upload state for runtimes that pre-upload before sending. */
+  attachmentUploads?: readonly ComposerAttachmentUpload[];
+  onRetryAttachment?: (attachmentId: string) => void;
+  /** Text files only work on runtimes with a text attachment protocol. */
   fileAttachmentEnabled?: boolean;
+  /** Cloud Pi disables images for a model that does not declare vision. */
+  imageAttachmentEnabled?: boolean;
+  imageAttachmentDisabledReason?: string | null;
   /** Pi text conversations have no attachment protocol; hide the picker entirely. */
   attachmentsEnabled?: boolean;
   attachmentError?: string | null;
@@ -109,18 +123,30 @@ export function ChatComposer(props: Props) {
   const [preview, setPreview] = useState<number | null>(null);
   const input = useRef<TextInput>(null);
   const selected = props.models?.find(option => option.selected);
+  const selectedLabel = selected ? composerModelLabel(selected) : '未选择';
   const strengthIndex = Math.max(
     0,
     AGENT_EXECUTION_STRENGTHS.findIndex(item => item.id === props.strength),
   );
   const currentStrength = AGENT_EXECUTION_STRENGTHS[preview ?? strengthIndex];
   const disabled = props.running || props.busy;
+  const attachments = props.attachments ?? [];
+  const uploads = props.attachmentUploads ?? [];
+  const uploadFor = (attachmentId: string) =>
+    uploads.find(upload => upload.attachmentId === attachmentId);
+  const uploadsPending = attachments.some(attachment => {
+    const upload = uploadFor(attachment.id);
+    return upload !== undefined && upload.status !== 'uploaded';
+  });
   const sendDisabled =
     (!props.editable ||
       props.busy ||
-      (!props.value.trim() && (props.attachments?.length ?? 0) === 0));
-  const attachments = props.attachments ?? [];
+      uploadsPending ||
+      (!props.value.trim() && attachments.length === 0));
   const fileAttachmentEnabled = props.fileAttachmentEnabled !== false;
+  const imageAttachmentEnabled = props.imageAttachmentEnabled !== false;
+  const imageAttachmentDisabledReason =
+    props.imageAttachmentDisabledReason ?? '当前模型不支持图片';
   const attachmentsEnabled = props.attachmentsEnabled !== false;
   const attachmentError = localError ?? props.attachmentError ?? null;
   const close = () => {
@@ -276,51 +302,104 @@ export function ChatComposer(props: Props) {
             style={styles.attachmentStrip}
             keyboardShouldPersistTaps="always"
           >
-            {attachments.map(attachment => (
-              <View
-                key={attachment.id}
-                testID={`composer-attachment-${attachment.id}`}
-                style={[
-                  styles.attachmentChip,
-                  {
-                    backgroundColor: colors.bg.soft,
-                    borderColor: colors.border.default,
-                  },
-                ]}
-              >
-                {attachment.kind === 'image' && attachment.dataUrl ? (
-                  <Image
-                    source={{ uri: attachment.dataUrl }}
-                    style={styles.attachmentThumb}
-                  />
-                ) : (
-                  <File size={16} color={colors.text.muted} />
-                )}
-                <View style={styles.attachmentText}>
-                  <Text
-                    numberOfLines={1}
-                    style={[styles.attachmentName, { color: colors.text.ink }]}
-                  >
-                    {attachment.name}
-                  </Text>
-                  <Text
-                    style={[styles.attachmentMeta, { color: colors.text.muted }]}
-                  >
-                    {attachment.kind === 'image' ? '图片' : '文件'} ·{' '}
-                    {formatAttachmentSize(attachment.size)}
-                  </Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={`移除附件 ${attachment.name}`}
-                  hitSlop={8}
-                  onPress={() => props.onRemoveAttachment?.(attachment.id)}
-                  style={styles.attachmentRemove}
+            {attachments.map(attachment => {
+              const upload = uploadFor(attachment.id);
+              const uploadFailed = upload?.status === 'failed';
+              return (
+                <View
+                  key={attachment.id}
+                  testID={`composer-attachment-${attachment.id}`}
+                  style={[
+                    styles.attachmentChip,
+                    {
+                      backgroundColor: colors.bg.soft,
+                      borderColor: uploadFailed
+                        ? colors.status.error
+                        : colors.border.default,
+                    },
+                  ]}
                 >
-                  <X size={14} color={colors.text.muted} />
-                </Pressable>
-              </View>
-            ))}
+                  {attachment.kind === 'image' && attachment.dataUrl ? (
+                    <Image
+                      source={{ uri: attachment.dataUrl }}
+                      style={styles.attachmentThumb}
+                    />
+                  ) : (
+                    <File size={16} color={colors.text.muted} />
+                  )}
+                  <View style={styles.attachmentText}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.attachmentName, { color: colors.text.ink }]}
+                    >
+                      {attachment.name}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.attachmentMeta,
+                        {
+                          color: uploadFailed
+                            ? colors.status.error
+                            : colors.text.muted,
+                        },
+                      ]}
+                    >
+                      {upload?.status === 'uploading'
+                        ? `上传中 ${Math.round(upload.progress * 100)}%`
+                        : uploadFailed
+                          ? upload.error ?? '上传失败，请重试'
+                          : `${attachment.kind === 'image' ? '图片' : '文件'} · ${formatAttachmentSize(
+                              attachment.size,
+                            )}${attachment.truncated ? ' · 内容超长已截断' : ''}`}
+                    </Text>
+                    {upload?.status === 'uploading' ? (
+                      <View
+                        style={[
+                          styles.uploadTrack,
+                          { backgroundColor: colors.border.default },
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.uploadFill,
+                            {
+                              backgroundColor: colors.primary,
+                              width: `${Math.round(upload.progress * 100)}%`,
+                            },
+                          ]}
+                        />
+                      </View>
+                    ) : null}
+                    {uploadFailed && props.onRetryAttachment ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`重试上传附件 ${attachment.name}`}
+                        onPress={() => props.onRetryAttachment?.(attachment.id)}
+                        style={styles.attachmentRetry}
+                      >
+                        <Text
+                          style={[
+                            styles.attachmentRetryText,
+                            { color: colors.status.error },
+                          ]}
+                        >
+                          重试上传
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`移除附件 ${attachment.name}`}
+                    hitSlop={8}
+                    onPress={() => props.onRemoveAttachment?.(attachment.id)}
+                    style={styles.attachmentRemove}
+                  >
+                    <X size={14} color={colors.text.muted} />
+                  </Pressable>
+                </View>
+              );
+            })}
           </ScrollView>
         ) : null}
         {attachmentError ? (
@@ -329,6 +408,14 @@ export function ChatComposer(props: Props) {
             style={[styles.attachmentError, { color: colors.status.error }]}
           >
             {attachmentError}
+          </Text>
+        ) : null}
+        {props.modelNotice ? (
+          <Text
+            accessibilityRole="alert"
+            style={[styles.attachmentError, { color: colors.primary }]}
+          >
+            {props.modelNotice}
           </Text>
         ) : null}
         <View
@@ -389,7 +476,7 @@ export function ChatComposer(props: Props) {
               : null}
             {props.models !== undefined
               ? control(
-                  `选择模型：${selected?.model ?? '未选择'}`,
+                  `选择模型：${selectedLabel}`,
                   <Layers size={21} color={colors.text.ink} />,
                   () => open('models'),
                   disabled,
@@ -490,18 +577,25 @@ export function ChatComposer(props: Props) {
             <ScrollView keyboardShouldPersistTaps="always" bounces={false}>
               {popup === 'attachments'
                 ? attachmentEntries.map(({ source, label, Icon, hint }) => {
+                    const imageEntry =
+                      source === 'image' || source === 'camera';
+                    const unavailableByModel =
+                      imageEntry && !imageAttachmentEnabled;
+                    const unavailableByProtocol =
+                      source === 'file' && !fileAttachmentEnabled;
                     const unavailable =
-                      disabled || (source === 'file' && !fileAttachmentEnabled);
+                      disabled || unavailableByModel || unavailableByProtocol;
+                    const unavailableHint = unavailableByModel
+                      ? imageAttachmentDisabledReason
+                      : unavailableByProtocol
+                        ? '当前连接不支持发送文件'
+                        : null;
                     return (
                       <Pressable
                         key={source}
                         accessibilityRole="button"
                         accessibilityLabel={label}
-                        accessibilityHint={
-                          source === 'file' && !fileAttachmentEnabled
-                            ? '当前连接不支持发送文件，仅本地模型对话可用'
-                            : hint
-                        }
+                        accessibilityHint={unavailableHint ?? hint}
                         accessibilityState={{
                           disabled: unavailable,
                           busy: selecting === source,
@@ -527,11 +621,11 @@ export function ChatComposer(props: Props) {
                           >
                             {label}
                           </Text>
-                          {source === 'file' && !fileAttachmentEnabled ? (
+                          {unavailableHint ? (
                             <Text
                               style={[styles.detail, { color: colors.text.muted }]}
                             >
-                              仅本地模型对话可用
+                              {unavailableHint}
                             </Text>
                           ) : null}
                         </View>
@@ -614,15 +708,13 @@ export function ChatComposer(props: Props) {
                 props.models?.length ? (
                   props.models.map(option =>
                     menuRow(
-                      option.model,
-                      () => props.onModel(option.providerId),
+                      composerModelLabel(option),
+                      () => props.onModel(composerModelId(option)),
                       undefined,
                       disabled || !props.modelsReady,
-                      [option.providerName, option.providerHost]
-                        .filter(Boolean)
-                        .join(' · '),
+                      composerModelDetail(option),
                       option.selected,
-                      option.providerId,
+                      composerModelId(option),
                     ),
                   )
                 ) : (
@@ -630,7 +722,7 @@ export function ChatComposer(props: Props) {
                     {props.busy
                       ? '正在读取模型…'
                       : props.modelsReady
-                      ? '暂无已配置模型'
+                      ? '暂无可用模型'
                       : '无法读取模型'}
                   </Text>
                 )
@@ -671,6 +763,16 @@ const styles = StyleSheet.create({
   attachmentName: { fontSize: fontSize.caption, fontWeight: '500' },
   attachmentMeta: { fontSize: fontSize.xs, marginTop: 1 },
   attachmentRemove: { padding: 2 },
+  uploadTrack: {
+    height: 3,
+    borderRadius: 2,
+    overflow: 'hidden',
+    marginTop: 4,
+    minWidth: 68,
+  },
+  uploadFill: { height: 3 },
+  attachmentRetry: { marginTop: 4, alignSelf: 'flex-start' },
+  attachmentRetryText: { fontSize: fontSize.xs, fontWeight: '600' },
   attachmentError: {
     fontSize: fontSize.caption,
     marginBottom: spacing.xs,
