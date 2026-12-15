@@ -16,6 +16,13 @@ const baseNeeds = {
   'publish-prod-release': { result: 'skipped' },
 };
 
+function evaluateTestPush(maestroResult) {
+  const needs = structuredClone(baseNeeds);
+  if (maestroResult === undefined) delete needs['android-maestro'];
+  else needs['android-maestro'].result = maestroResult;
+  return evaluateGate({ eventName: 'push', ref: 'refs/heads/test', needs });
+}
+
 test('pull request requires quality and platform builds while release jobs are not applicable', () => {
   const result = evaluateGate({
     eventName: 'pull_request',
@@ -25,36 +32,24 @@ test('pull request requires quality and platform builds while release jobs are n
   assert.equal(result.ok, true);
 });
 
-test('test push requires Android Maestro while release jobs stay not applicable', () => {
-  const needs = structuredClone(baseNeeds);
-  needs['android-maestro'].result = 'success';
-
-  const result = evaluateGate({
-    eventName: 'push',
-    ref: 'refs/heads/test',
-    needs,
-  });
-  assert.equal(result.ok, true);
+test('test push observes successful Android Maestro as non-blocking evidence', () => {
+  assert.equal(evaluateTestPush('success').ok, true);
 });
 
-test('test push fails when Android Maestro is skipped or fails', () => {
-  const skipped = evaluateGate({
-    eventName: 'push',
-    ref: 'refs/heads/test',
-    needs: baseNeeds,
-  });
-  assert.equal(skipped.ok, false);
-  assert.match(skipped.failures.join('\n'), /android-maestro/);
+test('test push does not let skipped or failed Android Maestro block the gate', () => {
+  assert.equal(evaluateTestPush('skipped').ok, true);
+  const failed = evaluateTestPush('failure');
+  assert.equal(failed.ok, true);
+  assert.equal(
+    failed.checks.find(check => check.job === 'android-maestro')?.expected,
+    'informational',
+  );
+});
 
-  const needs = structuredClone(baseNeeds);
-  needs['android-maestro'].result = 'failure';
-  const failed = evaluateGate({
-    eventName: 'push',
-    ref: 'refs/heads/test',
-    needs,
-  });
-  assert.equal(failed.ok, false);
-  assert.match(failed.failures.join('\n'), /android-maestro/);
+test('Mira Gate still rejects a missing Android Maestro dependency', () => {
+  const result = evaluateTestPush(undefined);
+  assert.equal(result.ok, false);
+  assert.match(result.failures.join('\n'), /android-maestro/);
 });
 
 test('dev push requires signed Android release and dev publication', () => {
@@ -83,7 +78,7 @@ test('prod push requires signed Android release and production publication', () 
   assert.equal(result.ok, true);
 });
 
-test('workflow dispatch on a non-release branch requires Android Maestro', () => {
+test('workflow dispatch observes Android Maestro without making it required', () => {
   const needs = structuredClone(baseNeeds);
   needs['android-maestro'].result = 'success';
 
@@ -95,7 +90,7 @@ test('workflow dispatch on a non-release branch requires Android Maestro', () =>
   assert.equal(result.ok, true);
 });
 
-test('workflow dispatch on dev requires signed Android release and Android Maestro but not publication', () => {
+test('workflow dispatch on dev requires signed release while Maestro stays informational', () => {
   const needs = structuredClone(baseNeeds);
   needs['android-release'].result = 'success';
   needs['android-maestro'].result = 'success';
@@ -177,20 +172,20 @@ test('stage policy is explicit for dev and prod publication', () => {
   );
   assert.equal(
     expectedResults('push', 'refs/heads/test')['android-maestro'],
-    'success',
+    'informational',
   );
   assert.equal(
     expectedResults('push', 'refs/heads/dev')['android-maestro'],
-    'skipped',
+    'informational',
   );
   assert.equal(
     expectedResults('workflow_dispatch', 'refs/heads/dev')['android-maestro'],
-    'success',
+    'informational',
   );
 });
 
 
-test('workflow graph keeps Maestro out of dev publishing while Mira Gate observes it', () => {
+test('workflow graph keeps Maestro non-blocking while Mira Gate still observes it', () => {
   const workflow = fs.readFileSync(
     path.join(__dirname, '..', 'workflows', 'mobile-ci.yml'),
     'utf8',
@@ -201,6 +196,12 @@ test('workflow graph keeps Maestro out of dev publishing while Mira Gate observe
     workflow.indexOf('  publish-prod-release:'),
   );
   assert.doesNotMatch(publishDev, /\n\s+- android-maestro\s*\n/u);
+
+  const maestro = workflow.slice(
+    workflow.indexOf('  android-maestro:'),
+    workflow.indexOf('  android-release:'),
+  );
+  assert.match(maestro, /\n\s+continue-on-error: true\s*\n/u);
 
   const miraGate = workflow.slice(workflow.indexOf('  mira-gate:'));
   assert.match(miraGate, /\n\s+- android-maestro\s*\n/u);

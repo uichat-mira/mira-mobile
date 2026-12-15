@@ -16,14 +16,12 @@ function expectedResults(eventName, ref) {
   const androidReleaseRequired =
     isReleaseBranch &&
     (eventName === 'push' || eventName === 'workflow_dispatch');
-  const androidMaestroRequired =
-    eventName === 'workflow_dispatch' ||
-    (eventName === 'push' && ref === 'refs/heads/test');
-
   return {
     quality: 'success',
     android: 'success',
-    'android-maestro': androidMaestroRequired ? 'success' : 'skipped',
+    // MOB-059 #184 is deliberately evidence-only until a maintainer explicitly
+    // promotes it. The job must remain observable but its outcome cannot gate a release.
+    'android-maestro': 'informational',
     'android-release': androidReleaseRequired ? 'success' : 'skipped',
     ios: 'success',
     'publish-dev-release':
@@ -41,7 +39,7 @@ function evaluateGate({ eventName, ref, needs }) {
   for (const job of KNOWN_JOBS) {
     const actual = needs[job]?.result ?? 'missing';
     const wanted = expected[job];
-    const ok = actual === wanted;
+    const ok = wanted === 'informational' ? actual !== 'missing' : actual === wanted;
     checks.push({ job, expected: wanted, actual, ok });
     if (!ok) {
       failures.push(`${job}: expected ${wanted}, got ${actual}`);

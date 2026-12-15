@@ -135,6 +135,10 @@ jobs:
     needs:
       - android
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/test') }}
+    # MOB-059 #184 explicitly keeps this T4 infrastructure evidence non-blocking.
+    # Preserve the failed job/check and uploaded artifacts without turning it into
+    # a release/Mira Gate requirement until a maintainer explicitly promotes it.
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
