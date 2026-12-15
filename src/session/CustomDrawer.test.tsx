@@ -1,10 +1,13 @@
 import React from 'react';
+import { AppState, Image } from 'react-native';
 import type { ReactTestRenderer } from 'react-test-renderer';
 import renderer, { act } from 'react-test-renderer';
 
 import { CustomDrawer } from './CustomDrawer';
 import { useCloudAccountStore, type CloudAccountStatus } from '../cloud/cloudAccountStore';
 import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
+import { CLOUD_APP_ENTRY_FALLBACK_NAME } from '../cloud/cloudAppEntry';
+import { loadPluginBrandIcon } from '../screens/pluginBrandIcon';
 
 // Use the real Zustand subscription path. Only remote OAuth I/O is isolated;
 // a hand-crafted selector mock would miss an open drawer that stops updating.
@@ -22,9 +25,20 @@ jest.mock('../cloud/cloudAuthService', () => ({
 }));
 
 const mockNavigate = jest.fn();
+const mockResolveBinding = jest.fn();
 
 jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ navigate: mockNavigate, goBack: jest.fn() }),
+}));
+
+jest.mock('../cloud/cloudPiCredentials', () => ({
+  cloudPiCredentialBroker: {
+    resolveBinding: (...args: unknown[]) => mockResolveBinding(...args),
+  },
+}));
+
+jest.mock('../screens/pluginBrandIcon', () => ({
+  loadPluginBrandIcon: jest.fn(),
 }));
 
 const mockListSessions = jest.fn<Promise<unknown[]>, []>(async () => []);
@@ -154,6 +168,20 @@ const collectText = (tree: ReactTestRenderer): string[] =>
     .findAll((node) => String(node.type) === 'Text')
     .flatMap((node) => node.children.filter((child) => typeof child === 'string'))
     .map((child) => String(child));
+
+beforeEach(() => {
+  mockResolveBinding.mockReset().mockResolvedValue({
+    status: 'signed_out',
+    message: 'signed out',
+  });
+  jest.mocked(loadPluginBrandIcon).mockReset().mockResolvedValue(null);
+  jest.mocked(AppState.addEventListener).mockImplementation(() => ({ remove: jest.fn() }));
+  Object.defineProperty(AppState, 'currentState', {
+    configurable: true,
+    writable: true,
+    value: 'active',
+  });
+});
 
 describe('CustomDrawer session collection', () => {
   beforeEach(() => {
@@ -335,7 +363,16 @@ describe('CustomDrawer Cloud account entry', () => {
   });
 });
 
-describe('CustomDrawer Cloud Pi entry', () => {
+describe('CustomDrawer cloud application entry', () => {
+  const boundBinding = (entry: {
+    appName: string | null;
+    appIconUrl: string | null;
+  }) => ({
+    status: 'bound' as const,
+    accountId: 'account-alice',
+    entry,
+  });
+
   beforeEach(() => {
     mockNavigate.mockReset();
     mockListSessions.mockReset();
@@ -344,22 +381,107 @@ describe('CustomDrawer Cloud Pi entry', () => {
     useDesktopConnectionStore.setState({ mode: 'none', hydrated: true });
   });
 
-  it('shows the Pi-specific entry and always remains available for binding guidance', async () => {
-    const onClose = jest.fn();
-    const tree = await renderDrawer(onClose);
+  it('never renders a hardcoded Cloud Pi category when unauthorized', async () => {
+    mockResolveBinding.mockResolvedValue({
+      status: 'not_bound',
+      message: 'not bound',
+    });
+    const tree = await renderDrawer();
+    const texts = collectText(tree);
 
-    const entry = tree.root.findAll(
+    expect(texts).not.toContain('云 Pi');
+    expect(texts).not.toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
+    expect(tree.root.findAll(
       node =>
         node.props.accessibilityLabel === '云 Pi' &&
         typeof node.props.onPress === 'function',
-    )[0];
-    expect(entry).toBeDefined();
-    expect(collectText(tree)).toContain('云 Pi');
+    )).toHaveLength(0);
+    expect(mockResolveBinding).toHaveBeenCalledWith(true);
+    await act(async () => tree.unmount());
+  });
 
+  it('does not query the directory before Mira ID sign-in', async () => {
+    setCloudAccount('signed_out', null);
+    const tree = await renderDrawer();
+
+    expect(mockResolveBinding).not.toHaveBeenCalled();
+    expect(collectText(tree)).not.toContain('云 Pi');
+    await act(async () => tree.unmount());
+  });
+
+  it('projects the authorized catalog name and avatar and opens the existing cloud screen', async () => {
+    mockResolveBinding.mockResolvedValue(
+      boundBinding({
+        appName: '烤派',
+        appIconUrl: 'https://app.example/icon.png',
+      }),
+    );
+    const iconDataUri = 'data:image/png;base64,iVBORw0KGgo=';
+    jest.mocked(loadPluginBrandIcon).mockResolvedValue(iconDataUri);
+    const onClose = jest.fn();
+    const tree = await renderDrawer(onClose);
+
+    expect(collectText(tree)).toContain('烤派');
+    expect(collectText(tree)).not.toContain('云 Pi');
+    expect(loadPluginBrandIcon).toHaveBeenCalledWith('https://app.example/icon.png');
+    const avatar = tree.root.findAllByType(Image).find(
+      node => node.props.source?.uri === iconDataUri,
+    );
+    expect(avatar).toBeDefined();
+
+    const entry = tree.root.findAll(
+      node =>
+        node.props.accessibilityLabel === '烤派' &&
+        typeof node.props.onPress === 'function',
+    )[0];
     await act(async () => entry.props.onPress());
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith('CloudPi');
+    await act(async () => tree.unmount());
+  });
+
+  it('uses neutral fallback metadata instead of a hardcoded product name', async () => {
+    mockResolveBinding.mockResolvedValue(
+      boundBinding({ appName: null, appIconUrl: null }),
+    );
+    const tree = await renderDrawer();
+
+    const texts = collectText(tree);
+    expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
+    expect(texts).not.toContain('云 Pi');
+    expect(texts).not.toContain('烤派');
+    expect(loadPluginBrandIcon).not.toHaveBeenCalled();
+    expect(tree.root.findAll(
+      node =>
+        node.props.accessibilityLabel === CLOUD_APP_ENTRY_FALLBACK_NAME &&
+        typeof node.props.onPress === 'function',
+    )).toHaveLength(1);
+    await act(async () => tree.unmount());
+  });
+
+  it('refreshes the directory when returning to the foreground after authorization', async () => {
+    let listener: ((state: string) => void) | undefined;
+    jest.mocked(AppState.addEventListener).mockImplementation((_event, callback) => {
+      listener = callback as (state: string) => void;
+      return { remove: jest.fn() };
+    });
+    mockResolveBinding
+      .mockResolvedValueOnce({ status: 'not_bound', message: 'not bound' })
+      .mockResolvedValueOnce(boundBinding({ appName: '烤派', appIconUrl: null }));
+    const tree = await renderDrawer();
+    expect(collectText(tree)).not.toContain('烤派');
+
+    await act(async () => {
+      listener?.('background');
+      listener?.('active');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockResolveBinding).toHaveBeenLastCalledWith(true);
+    expect(collectText(tree)).toContain('烤派');
     await act(async () => tree.unmount());
   });
 });

@@ -225,7 +225,7 @@ describe('CloudPiCredentialBroker', () => {
 
     await expect(subject.acquire()).rejects.toMatchObject({
       code: 'CLOUD_PI_AUTHORIZATION_REVOKED',
-      message: '云 Pi 授权已失效，请重新完成授权。',
+      message: '云端应用授权已失效，请重新完成授权。',
     });
   });
 

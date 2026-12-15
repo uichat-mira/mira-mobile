@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
-  Linking,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -13,16 +12,19 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { Cloud, LogIn, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react-native';
+import { LogIn, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react-native';
 import type { Session } from '../types';
 import type { RootStackParamList } from '../types/navigation';
 import type { CloudPiMemoryEntry } from '../cloud/cloudPiRuntime';
 import {
-  CLOUD_PI_BINDING_URL,
   cloudPiCredentialBroker,
   isCloudPiAccessError,
   type CloudPiBindingState,
 } from '../cloud/cloudPiCredentials';
+import {
+  CLOUD_APP_ENTRY_FALLBACK_NAME,
+  projectCloudAppEntry,
+} from '../cloud/cloudAppEntry';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
 import { SettingsPageHeader } from '../settings/SettingsPageHeader';
 import { useTheme } from '../theme/ThemeContext';
@@ -46,9 +48,9 @@ const errorCode = (error: unknown): string | null =>
     : null;
 
 /**
- * MOB-128 Pi-specific entry. Binding is scheme A: the user authorizes in the
- * system browser, returns to the app, and this screen re-reads the Mira ID
- * directory. A local flag is never used to claim the binding succeeded.
+ * MOB-130 cloud application screen. Authorization belongs to Mira ID (Cloud
+ * account); this screen only re-reads the directory when focused or when the
+ * app returns to the foreground, and never claims a local binding succeeded.
  */
 export function CloudPiScreen() {
   const navigation = useNavigation<Navigate>();
@@ -64,7 +66,10 @@ export function CloudPiScreen() {
   const [memoryError, setMemoryError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'create' | 'delete' | null>(null);
   const appStateRef = useRef(AppState.currentState);
-  const authorizationAttemptedRef = useRef(false);
+  const appTitle =
+    (binding?.status === 'bound'
+      ? projectCloudAppEntry(binding)?.title
+      : null) ?? CLOUD_APP_ENTRY_FALLBACK_NAME;
 
   const loadBoundData = useCallback(async () => {
     setSessionsLoading(true);
@@ -82,7 +87,7 @@ export function CloudPiScreen() {
     if (accessFailure) {
       const message = errorMessage(
         accessFailure.reason,
-        '云 Pi 授权已失效，请重新完成授权。',
+        '云端应用授权已失效，请重新完成授权。',
       );
       const code = errorCode(accessFailure.reason);
       setSessions([]);
@@ -105,7 +110,7 @@ export function CloudPiScreen() {
     } else {
       setSessions([]);
       setSessionsError(
-        errorMessage(sessionResult.reason, '无法加载云 Pi 会话，请稍后重试。'),
+        errorMessage(sessionResult.reason, '无法加载会话，请稍后重试。'),
       );
     }
     if (memoryResult.status === 'fulfilled') {
@@ -113,7 +118,7 @@ export function CloudPiScreen() {
     } else {
       setMemory([]);
       setMemoryError(
-        errorMessage(memoryResult.reason, '无法加载云 Pi 记忆，请稍后重试。'),
+        errorMessage(memoryResult.reason, '无法加载记忆，请稍后重试。'),
       );
     }
     setSessionsLoading(false);
@@ -128,23 +133,22 @@ export function CloudPiScreen() {
         const next = await cloudPiCredentialBroker.resolveBinding(force);
         setBinding(next);
         if (next.status === 'bound') {
-          authorizationAttemptedRef.current = false;
           await loadBoundData();
         } else {
           setSessions([]);
           setMemory([]);
           setSessionsError(null);
           setMemoryError(null);
-          if (force && authorizationAttemptedRef.current) {
+          if (force) {
             setBindingMessage(
-              '授权未完成，请确认已在浏览器中同意授权，然后重新检查。',
+              '尚未检测到 Mira ID 授权，请在 Mira Cloud 完成应用授权后重新检查。',
             );
           }
         }
       } catch (error) {
         setBinding({
           status: 'unavailable',
-          message: errorMessage(error, '无法确认云 Pi 授权状态，请稍后重试。'),
+          message: errorMessage(error, '无法确认云端应用授权状态，请稍后重试。'),
           retryable: true,
         });
         setSessions([]);
@@ -167,9 +171,8 @@ export function CloudPiScreen() {
       const previous = appStateRef.current;
       appStateRef.current = nextState;
       if (nextState === 'active' && previous !== 'active') {
-        // Scheme A intentionally has no native callback. The authoritative
-        // directory check happens only after the app actually returns.
-        setBindingMessage('已返回 Mira，正在重新检查云 Pi 授权…');
+        // Authorization is owned by Mira ID; returning to the app only re-reads
+        // the authoritative directory.
         void refreshBinding(true);
       }
     });
@@ -179,18 +182,6 @@ export function CloudPiScreen() {
   const handleLogin = useCallback(() => {
     navigation.navigate('CloudAccount');
   }, [navigation]);
-
-  const handleAuthorize = useCallback(async () => {
-    authorizationAttemptedRef.current = true;
-    setBindingMessage('已在系统浏览器打开授权页；完成授权后返回 Mira，会自动复查。');
-    try {
-      await Linking.openURL(CLOUD_PI_BINDING_URL);
-    } catch (error) {
-      setBindingMessage(
-        errorMessage(error, '无法打开云 Pi 授权页面，请稍后重试。'),
-      );
-    }
-  }, []);
 
   const handleCreateConversation = useCallback(async () => {
     if (busyAction !== null) return;
@@ -205,8 +196,8 @@ export function CloudPiScreen() {
       });
     } catch (error) {
       Alert.alert(
-        '无法新建云 Pi 对话',
-        errorMessage(error, '请检查云 Pi 授权和网络后重试。'),
+        '无法新建对话',
+        errorMessage(error, '请检查云端应用授权和网络后重试。'),
       );
     } finally {
       setBusyAction(null);
@@ -227,7 +218,7 @@ export function CloudPiScreen() {
   const deleteConversation = useCallback(
     (session: Session) => {
       Alert.alert(
-        '删除云 Pi 会话？',
+        '删除会话？',
         `确定删除“${session.title}”吗？此操作会删除云端会话与消息，无法恢复。`,
         [
           { text: '取消', style: 'cancel' },
@@ -246,7 +237,7 @@ export function CloudPiScreen() {
                 .catch(error => {
                   Alert.alert(
                     '删除失败',
-                    errorMessage(error, '无法删除云 Pi 会话，请稍后重试。'),
+                    errorMessage(error, '无法删除会话，请稍后重试。'),
                   );
                 })
                 .finally(() => setBusyAction(null));
@@ -260,8 +251,8 @@ export function CloudPiScreen() {
 
   const deleteMemory = useCallback((entry: CloudPiMemoryEntry) => {
     Alert.alert(
-      '删除云 Pi 记忆？',
-      '删除后，后续云 Pi 对话不再召回这条记忆；已有回答不会改写。',
+      '删除记忆？',
+      `删除后，后续 ${appTitle} 对话不再召回这条记忆；已有回答不会改写。`,
       [
         { text: '取消', style: 'cancel' },
         {
@@ -279,7 +270,7 @@ export function CloudPiScreen() {
               .catch(error => {
                 Alert.alert(
                   '删除失败',
-                  errorMessage(error, '无法删除云 Pi 记忆，请稍后重试。'),
+                  errorMessage(error, '无法删除记忆，请稍后重试。'),
                 );
               })
               .finally(() => setBusyAction(null));
@@ -287,7 +278,7 @@ export function CloudPiScreen() {
         },
       ],
     );
-  }, []);
+  }, [appTitle]);
 
   const renderBindingState = () => {
     if (bindingLoading && binding === null) {
@@ -295,7 +286,7 @@ export function CloudPiScreen() {
         <View style={styles.stateBox}>
           <ActivityIndicator color={colors.primary} />
           <Text style={[styles.stateBody, { color: colors.text.soft }]}>
-            正在检查云 Pi 授权…
+            正在检查授权…
           </Text>
         </View>
       );
@@ -310,7 +301,7 @@ export function CloudPiScreen() {
             </Text>
           </View>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            云 Pi 使用 Mira ID 身份授权对话与记忆访问。请先登录 Mira Cloud，再回到这里完成云 Pi 绑定。
+            {appTitle} 使用 Mira ID 身份授权对话与记忆访问。请先登录 Mira Cloud，授权统一在 Mira ID 中完成。
           </Text>
           <PrimaryButton
             label="登录 Mira Cloud"
@@ -324,17 +315,14 @@ export function CloudPiScreen() {
     if (binding?.status === 'not_bound') {
       return (
         <View style={[styles.card, { backgroundColor: colors.bg.card }]}>
-          <View style={styles.cardTitleRow}>
-            <Cloud size={22} color={colors.primary} strokeWidth={1.9} />
-            <Text style={[styles.cardTitle, { color: colors.text.ink }]}>
-              绑定云 Pi
-            </Text>
-          </View>
-          <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            尚未授权云 Pi 对话服务。授权页会在系统浏览器中打开；完成后切回 Mira，本页会自动复查 Mira ID 目录。
+          <Text style={[styles.cardTitle, { color: colors.text.ink }]}>
+            尚未授权
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            多轮对话与跨会话记忆只保存在云 Pi 账号下。
+            {appTitle} 尚未由当前 Mira ID 账号授权。请前往 Mira Cloud 完成应用授权，然后返回本页重新检查。
+          </Text>
+          <Text style={[styles.cardBody, { color: colors.text.soft }]}>
+            多轮对话与跨会话记忆只保存在云端应用账号下。
           </Text>
           {bindingMessage ? (
             <Text style={[styles.message, { color: colors.status.warning }]}>
@@ -342,14 +330,14 @@ export function CloudPiScreen() {
             </Text>
           ) : null}
           <PrimaryButton
-            label="去授权云 Pi"
-            accessibilityLabel="去授权云 Pi"
-            onPress={() => void handleAuthorize()}
+            label="前往 Mira Cloud"
+            accessibilityLabel="前往 Mira Cloud"
+            onPress={handleLogin}
             colors={colors}
           />
           <SecondaryButton
             label="重新检查授权"
-            accessibilityLabel="重新检查云 Pi 授权"
+            accessibilityLabel="重新检查授权"
             onPress={() => void refreshBinding(true)}
             colors={colors}
           />
@@ -360,26 +348,26 @@ export function CloudPiScreen() {
       return (
         <View style={[styles.card, { backgroundColor: colors.bg.card }]}>
           <Text style={[styles.cardTitle, { color: colors.status.error }]}>
-            无法确认云 Pi 授权
+            无法确认授权
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
             {binding.message}
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            这不是已绑定状态；请检查网络或稍后重试，或重新完成云 Pi 授权。
+            当前不能确认授权状态；请检查网络或稍后重试，或在 Mira Cloud 完成应用授权后重新检查。
           </Text>
           {binding.retryable ? (
             <PrimaryButton
               label="重试"
-              accessibilityLabel="重试检查云 Pi 授权"
+              accessibilityLabel="重试检查授权"
               onPress={() => void refreshBinding(true)}
               colors={colors}
             />
           ) : null}
           <SecondaryButton
-            label="重新授权"
-            accessibilityLabel="重新授权云 Pi"
-            onPress={() => void handleAuthorize()}
+            label="前往 Mira Cloud"
+            accessibilityLabel="前往 Mira Cloud"
+            onPress={handleLogin}
             colors={colors}
           />
         </View>
@@ -393,15 +381,15 @@ export function CloudPiScreen() {
           <View style={styles.cardTitleRow}>
             <ShieldCheck size={22} color={colors.status.success} strokeWidth={1.9} />
             <Text style={[styles.cardTitle, { color: colors.text.ink }]}>
-              已连接云 Pi
+              {appTitle}
             </Text>
           </View>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            多轮对话由云 Pi 保存上下文，跨会话长期记忆可在下方查看和删除。
+            已通过 Mira ID 授权。多轮对话保存上下文，跨会话长期记忆可在下方查看和删除。
           </Text>
           <PrimaryButton
-            label={busyAction === 'create' ? '正在新建…' : '新建云 Pi 对话'}
-            accessibilityLabel="新建云 Pi 对话"
+            label={busyAction === 'create' ? '正在新建…' : '新建对话'}
+            accessibilityLabel="新建对话"
             disabled={busyAction !== null}
             onPress={() => void handleCreateConversation()}
             colors={colors}
@@ -420,7 +408,7 @@ export function CloudPiScreen() {
           </Text>
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="刷新云 Pi 会话"
+            accessibilityLabel="刷新会话"
             onPress={() => void refreshBinding(true)}
             style={({ pressed }) => [styles.iconButton, pressed && { opacity: 0.7 }]}
           >
@@ -431,7 +419,7 @@ export function CloudPiScreen() {
           <View style={styles.stateBox}>
             <ActivityIndicator color={colors.primary} />
             <Text style={[styles.stateBody, { color: colors.text.soft }]}>
-              正在加载云 Pi 会话…
+              正在加载会话…
             </Text>
           </View>
         ) : sessionsError ? (
@@ -441,21 +429,21 @@ export function CloudPiScreen() {
             </Text>
             <SecondaryButton
               label="重试"
-              accessibilityLabel="重试加载云 Pi 会话"
+              accessibilityLabel="重试加载会话"
               onPress={() => void refreshBinding(true)}
               colors={colors}
             />
           </View>
         ) : sessions.length === 0 ? (
           <Text style={[styles.emptyText, { color: colors.text.soft }]}>
-            还没有云 Pi 会话，新建一个开始多轮对话。
+            还没有会话，新建一个开始多轮对话。
           </Text>
         ) : (
           sessions.map(session => (
             <Pressable
               key={session.id}
               accessibilityRole="button"
-              accessibilityLabel={`打开云 Pi 会话：${session.title}`}
+              accessibilityLabel={`打开会话：${session.title}`}
               onPress={() => openConversation(session)}
               style={({ pressed }) => [
                 styles.listRow,
@@ -480,7 +468,7 @@ export function CloudPiScreen() {
               </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel={`删除云 Pi 会话：${session.title}`}
+                accessibilityLabel={`删除会话：${session.title}`}
                 disabled={busyAction !== null}
                 onPress={() => deleteConversation(session)}
                 style={styles.deleteButton}
@@ -497,13 +485,13 @@ export function CloudPiScreen() {
           </Text>
         </View>
         <Text style={[styles.sectionHint, { color: colors.text.soft }]}>
-          云 Pi 会在后续对话中按需召回这些记忆。删除后不再召回。
+          {appTitle} 会在后续对话中按需召回这些记忆。删除后不再召回。
         </Text>
         {memoryLoading ? (
           <View style={styles.stateBox}>
             <ActivityIndicator color={colors.primary} />
             <Text style={[styles.stateBody, { color: colors.text.soft }]}>
-              正在加载云 Pi 记忆…
+              正在加载记忆…
             </Text>
           </View>
         ) : memoryError ? (
@@ -513,14 +501,14 @@ export function CloudPiScreen() {
             </Text>
             <SecondaryButton
               label="重试"
-              accessibilityLabel="重试加载云 Pi 记忆"
+              accessibilityLabel="重试加载记忆"
               onPress={() => void refreshBinding(true)}
               colors={colors}
             />
           </View>
         ) : memory.length === 0 ? (
           <Text style={[styles.emptyText, { color: colors.text.soft }]}>
-            还没有可查看的云 Pi 记忆。
+            还没有可查看的记忆。
           </Text>
         ) : (
           memory.map(entry => (
@@ -543,7 +531,7 @@ export function CloudPiScreen() {
               </View>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="删除这条云 Pi 记忆"
+                accessibilityLabel="删除这条记忆"
                 disabled={busyAction !== null}
                 onPress={() => deleteMemory(entry)}
                 style={styles.deleteButton}
@@ -562,7 +550,7 @@ export function CloudPiScreen() {
       style={[styles.screen, { backgroundColor: colors.bg.canvas }]}
       edges={['top', 'bottom']}
     >
-      <SettingsPageHeader title="云 Pi" />
+      <SettingsPageHeader title={appTitle} />
       <ScrollView contentContainerStyle={styles.content}>
         {renderBindingState()}
       </ScrollView>
