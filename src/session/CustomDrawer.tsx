@@ -473,7 +473,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
               accessibilityRole={cat.interactive ? 'button' : undefined}
               accessibilityLabel={cat.accessibilityLabel}
             >
-              {cat.id === 'cloud-app' ? (
+              {cat.id.startsWith('cloud-app-') ? (
                 <CloudAppIcon iconUrl={cat.iconUrl ?? null} color={colors.text.muted} />
               ) : (
                 <cat.icon size={22} color={colors.text.muted} />

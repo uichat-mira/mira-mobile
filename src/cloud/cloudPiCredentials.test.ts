@@ -198,7 +198,18 @@ describe('CloudPiCredentialBroker', () => {
     await expect(
       broker({ agents: [askEntry()] }).resolveAgents(true),
     ).resolves.toEqual({ status: 'empty' });
-    expect(isCloudPiConversationEntry(askEntry() as never)).toBe(false);
+    expect(
+      isCloudPiConversationEntry({
+        definition: {
+          serviceId: 'ask',
+          type: 'mcp',
+          protocol: { name: 'mcp', version: '2026-07-28', endpoint: 'https://pi.example/mcp' },
+          resource: 'https://pi.example/mcp',
+          scopes: [],
+          targets: ['mobile'],
+        },
+      } as never),
+    ).toBe(false);
   });
 
   it('requests a fresh ticket for the selected server and validates its claims', async () => {
@@ -250,7 +261,7 @@ describe('CloudPiCredentialBroker', () => {
     await expect(subject.acquireForAgent('app-gone-0001')).rejects.toMatchObject({
       code: 'CLOUD_PI_NOT_BOUND',
     });
-    expect(fetchImpl.mock).toHaveBeenCalledTimes(2);
+    expect(fetchImpl as unknown as jest.Mock).toHaveBeenCalledTimes(2);
   });
 
   it('returns signed_out without touching the directory when Mira ID is absent', async () => {
