@@ -82,3 +82,18 @@
 - `src/screens/CloudAccountScreen.test.tsx`：覆盖授权 WebView 打开、成功回调自动关闭并刷新
   为已授权；保留回前台复查断言。
 - 版本 bump 到 `0.5.11`。
+
+## 维护者修复（v0.5.12-dev）：修正目录匹配的 appId
+
+线上 `https://pi.6260381.xyz/.well-known/mira-application` 的实际 `appId` 是
+`app-cloud-pi-6260381`，`cloud-pi-6260381` 是 OAuth `clientId`。Mira ID 目录条目的
+`definition.appId` 来自 manifest `appId`，而 `cloudPiCredentials.ts` 一直按
+`CLOUD_PI_APP_ID = 'cloud-pi-6260381'` 过滤，导致即使账号已完成授权、目录已有
+`conversation` grant，`resolveBinding()` 仍返回 `not_bound`，界面误报“授权未完成”。
+
+- `src/cloud/cloudPiCredentials.ts`：`CLOUD_PI_APP_ID` 改为 `app-cloud-pi-6260381`，
+  并注释区分 manifest `appId` 与 OAuth `clientId`；凭证请求继续使用目录条目返回的
+  `entry.definition.appId`，无需其它改动。
+- `src/cloud/cloudPiCredentials.test.ts`、`src/cloud/cloudAppEntry.test.ts`、
+  `src/mcp/accountServiceRegistry.test.ts`：fixture 改为真实目录形状。
+- 版本 bump 到 `0.5.12`。

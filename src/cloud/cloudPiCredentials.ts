@@ -24,7 +24,12 @@ import {
  */
 export const CLOUD_PI_PUBLIC_ORIGIN = 'https://pi.6260381.xyz';
 export const CLOUD_PI_BASE_URL = `${CLOUD_PI_PUBLIC_ORIGIN}/v1`;
-export const CLOUD_PI_APP_ID = 'cloud-pi-6260381';
+/**
+ * Registered application id from cloud-pi's public manifest
+ * (`/.well-known/mira-application`). This is NOT the OAuth client id
+ * (`cloud-pi-6260381`): Mira ID catalogs grant the manifest appId.
+ */
+export const CLOUD_PI_APP_ID = 'app-cloud-pi-6260381';
 export const CLOUD_PI_SERVICE_ID = 'conversation';
 export const CLOUD_PI_SCOPE = 'conversation';
 export const CLOUD_PI_RESOURCE = `${CLOUD_PI_PUBLIC_ORIGIN}/v1`;

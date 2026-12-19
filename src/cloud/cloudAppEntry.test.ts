@@ -8,7 +8,7 @@ const entry = (
   overrides: Partial<AccountServiceEntry> = {},
 ): AccountServiceEntry => ({
   definition: {
-    appId: 'cloud-pi-6260381',
+    appId: 'app-cloud-pi-6260381',
     serviceId: 'conversation',
     projectId: 'cloud-pi',
     displayName: '对话服务',

@@ -24,7 +24,7 @@ const storedSession = (): StoredCloudSession => ({
 });
 
 const catalogEntry = (overrides: Record<string, unknown> = {}) => ({
-  appId: 'cloud-pi-6260381',
+  appId: 'app-cloud-pi-6260381',
   serviceId: 'conversation',
   projectId: 'cloud-pi',
   name: '对话服务',
@@ -70,7 +70,7 @@ const catalogFetch = (services: unknown[]) => {
 const issuedCredential = (token: string, revision = 1) => ({
   token,
   tokenType: 'Bearer' as const,
-  appId: 'cloud-pi-6260381',
+  appId: 'app-cloud-pi-6260381',
   resource: CLOUD_PI_RESOURCE,
   expiresAt: new Date(NOW + 5 * 60_000).toISOString(),
   serviceId: 'conversation',
@@ -154,7 +154,7 @@ describe('CloudPiCredentialBroker', () => {
       session: 'mcs_v1.session.secret',
       request: {
         accountId: ACCOUNT_ID,
-        appId: 'cloud-pi-6260381',
+        appId: 'app-cloud-pi-6260381',
         serviceId: 'conversation',
         resource: CLOUD_PI_RESOURCE,
         expectedRevision: 1,
