@@ -32,6 +32,10 @@ import {
   OPENAI_STANDARD_PROTOCOL_OPTIONS,
   normalizeOpenAiStandardBaseUrl,
 } from '../provider/openAiStandardProtocol';
+import {
+  fetchOpenAiStandardModels,
+  type OpenAiStandardModelListResult,
+} from '../provider/openAiStandardModels';
 import { providerCredentialStore } from '../security/providerCredentialStore';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
 import {
@@ -54,6 +58,37 @@ const createDraftProvider = (): LocalProviderConfig => ({
   protocol: 'openai-chat-completions',
 });
 
+type ModelListState =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'ready'; models: string[]; open: boolean }
+  | { kind: 'empty' }
+  | { kind: 'error'; message: string };
+
+const describeModelListFailure = (
+  result: Extract<OpenAiStandardModelListResult, { ok: false }>,
+): string => {
+  switch (result.code) {
+    case 'HTTP_ERROR':
+      if (result.status === 401 || result.status === 403) {
+        return `模型服务拒绝访问（HTTP ${result.status}）。请检查 API Key 是否正确并有权限访问 /v1/models；仍可手动填写模型名称。`;
+      }
+      return `获取模型列表失败（HTTP ${result.status}）。请确认服务地址支持标准 /v1/models；仍可手动填写模型名称。`;
+    case 'PROVIDER_TIMEOUT':
+      return '获取模型列表超时。请检查网络或服务响应后重试；仍可手动填写模型名称。';
+    case 'NETWORK_ERROR':
+      return '无法连接模型服务。请检查 API 地址和网络后重试；仍可手动填写模型名称。';
+    case 'INVALID_JSON':
+      return '模型服务返回了无法解析的内容，可能不支持标准 /v1/models；仍可手动填写模型名称。';
+    case 'INVALID_RESPONSE':
+      return '模型服务返回的模型列表格式不符合标准响应；仍可手动填写模型名称。';
+    case 'INVALID_BASE_URL':
+      return 'Base URL 不是标准 API 地址。请填写 API 根地址或标准 /v1 根地址；仍可手动填写模型名称。';
+    case 'REQUEST_ABORTED':
+      return '获取模型列表已取消。';
+  }
+};
+
 export function LocalProviderEditScreen() {
   const navigation = useNavigation<NavProp>();
   const route = useRoute<EditRoute>();
@@ -70,10 +105,33 @@ export function LocalProviderEditScreen() {
   const [clearingKey, setClearingKey] = useState(false);
   const [deletingProvider, setDeletingProvider] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [modelListState, setModelListState] = useState<ModelListState>({
+    kind: 'idle',
+  });
   const deletingProviderRef = useRef(false);
   const credentialLoadRequestRef = useRef(0);
   const initialConfigRef = useRef<string | null>(null);
   const allowLeaveRef = useRef(false);
+  const modelListRequestRef = useRef(0);
+  const modelListAbortRef = useRef<AbortController | null>(null);
+  const modelListLoadingRef = useRef(false);
+
+  const invalidateModelList = useCallback(() => {
+    modelListRequestRef.current += 1;
+    modelListAbortRef.current?.abort();
+    modelListAbortRef.current = null;
+    modelListLoadingRef.current = false;
+    setModelListState({ kind: 'idle' });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      modelListRequestRef.current += 1;
+      modelListAbortRef.current?.abort();
+      modelListAbortRef.current = null;
+      modelListLoadingRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -149,6 +207,122 @@ export function LocalProviderEditScreen() {
       ]);
     });
   }, [busy, hasUnsavedEdits, navigation]);
+
+  const fetchModels = useCallback(async () => {
+    if (!config || modelListLoadingRef.current) return;
+    if (!config.baseUrl.trim()) {
+      setModelListState({
+        kind: 'error',
+        message: '请先填写 API 地址，再获取模型列表；仍可手动填写模型名称。',
+      });
+      return;
+    }
+    try {
+      normalizeOpenAiStandardBaseUrl(config.baseUrl);
+    } catch (error) {
+      setModelListState({
+        kind: 'error',
+        message:
+          error instanceof Error
+            ? `Base URL 不是标准 API 地址：${error.message}。请填写 API 根地址或标准 /v1 根地址；仍可手动填写模型名称。`
+            : 'Base URL 不是标准 API 地址。请填写 API 根地址或标准 /v1 根地址；仍可手动填写模型名称。',
+      });
+      return;
+    }
+    if (!apiKeyDraft.trim() && !hasStoredKey) {
+      setModelListState({
+        kind: 'error',
+        message: '请先填写 API Key，再获取模型列表；仍可手动填写模型名称。',
+      });
+      return;
+    }
+
+    const requestId = ++modelListRequestRef.current;
+    modelListAbortRef.current?.abort();
+    const controller = new AbortController();
+    modelListAbortRef.current = controller;
+    modelListLoadingRef.current = true;
+    setModelListState({ kind: 'loading' });
+
+    const releaseRequest = (): boolean => {
+      if (modelListRequestRef.current !== requestId) return false;
+      modelListLoadingRef.current = false;
+      if (modelListAbortRef.current === controller) {
+        modelListAbortRef.current = null;
+      }
+      return !controller.signal.aborted;
+    };
+
+    let apiKey = apiKeyDraft.trim();
+    if (!apiKey) {
+      try {
+        apiKey = (await providerCredentialStore.load(config.id))?.trim() ?? '';
+      } catch {
+        if (!releaseRequest()) return;
+        setModelListState({
+          kind: 'error',
+          message:
+            '无法读取已保存的 API Key。请重新输入 API Key 后重试；仍可手动填写模型名称。',
+        });
+        return;
+      }
+      if (!releaseRequest()) return;
+      if (!apiKey) {
+        setModelListState({
+          kind: 'error',
+          message:
+            '未找到可用的 API Key。请填写或保存 API Key 后重试；仍可手动填写模型名称。',
+        });
+        return;
+      }
+    }
+
+    let result: OpenAiStandardModelListResult;
+    try {
+      result = await fetchOpenAiStandardModels({
+        baseUrl: config.baseUrl,
+        apiKey,
+        signal: controller.signal,
+      });
+    } catch {
+      result = {
+        ok: false,
+        code: 'NETWORK_ERROR',
+        message: 'Provider model list request failed',
+      };
+    }
+    if (!releaseRequest()) return;
+
+    if (!result.ok) {
+      setModelListState({
+        kind: 'error',
+        message: describeModelListFailure(result),
+      });
+    } else if (result.models.length === 0) {
+      setModelListState({ kind: 'empty' });
+    } else {
+      setModelListState({
+        kind: 'ready',
+        models: result.models,
+        open: true,
+      });
+    }
+  }, [apiKeyDraft, config, hasStoredKey]);
+
+  const toggleModelList = useCallback(() => {
+    setModelListState(current =>
+      current.kind === 'ready'
+        ? { ...current, open: !current.open }
+        : current,
+    );
+  }, []);
+
+  const selectModel = useCallback((model: string) => {
+    setConfig(current => (current ? { ...current, model } : current));
+    setModelListState(current =>
+      current.kind === 'ready' ? { ...current, open: false } : current,
+    );
+  }, []);
 
   const save = useCallback(async () => {
     if (!config || saving) return;
@@ -229,6 +403,7 @@ export function LocalProviderEditScreen() {
               .then(() => {
                 if (credentialLoadRequestRef.current === requestId) {
                   setHasStoredKey(false);
+                  invalidateModelList();
                 }
                 Alert.alert('已清除', 'API Key 已清除。');
               })
@@ -245,7 +420,7 @@ export function LocalProviderEditScreen() {
         },
       ],
     );
-  }, [busy, config, hasStoredKey]);
+  }, [busy, config, hasStoredKey, invalidateModelList]);
 
   const finishProviderRemoval = useCallback(
     async (providerId: string, expectedSessionCount: number) => {
@@ -439,9 +614,10 @@ export function LocalProviderEditScreen() {
           <Field
             label="API 地址"
             value={config.baseUrl}
-            onChangeText={baseUrl =>
-              setConfig(current => current && { ...current, baseUrl })
-            }
+            onChangeText={baseUrl => {
+              invalidateModelList();
+              setConfig(current => current && { ...current, baseUrl });
+            }}
             placeholder="https://api.example.com"
             colors={colors}
             autoCapitalize="none"
@@ -450,7 +626,10 @@ export function LocalProviderEditScreen() {
           <Field
             label="API Key"
             value={apiKeyDraft}
-            onChangeText={setApiKeyDraft}
+            onChangeText={value => {
+              invalidateModelList();
+              setApiKeyDraft(value);
+            }}
             placeholder={
               hasStoredKey ? '已保存；输入新 Key 可替换' : '请输入 API Key'
             }
@@ -470,6 +649,163 @@ export function LocalProviderEditScreen() {
             autoCapitalize="none"
             editable={fieldsEditable}
           />
+          <View style={styles.modelListSection}>
+            <View style={styles.modelListControls}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  modelListState.kind === 'ready'
+                    ? '刷新模型列表'
+                    : '获取模型列表'
+                }
+                disabled={busy || modelListState.kind === 'loading'}
+                onPress={() => void fetchModels()}
+                style={[
+                  styles.modelListButton,
+                  { borderColor: colors.border.default },
+                  (busy || modelListState.kind === 'loading') &&
+                    styles.disabledButton,
+                ]}
+              >
+                {modelListState.kind === 'loading' ? (
+                  <ActivityIndicator size="small" color={colors.primary} />
+                ) : null}
+                <Text
+                  style={[
+                    styles.modelListButtonText,
+                    { color: colors.primary },
+                  ]}
+                >
+                  {modelListState.kind === 'loading'
+                    ? '获取中…'
+                    : modelListState.kind === 'ready'
+                      ? '刷新模型列表'
+                      : '获取模型列表'}
+                </Text>
+              </Pressable>
+              {modelListState.kind === 'ready' ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    modelListState.open ? '收起模型列表' : '展开模型列表'
+                  }
+                  disabled={busy}
+                  onPress={toggleModelList}
+                  style={[
+                    styles.modelListButton,
+                    { borderColor: colors.border.default },
+                    busy && styles.disabledButton,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.modelListButtonText,
+                      { color: colors.text.base },
+                    ]}
+                  >
+                    {modelListState.open ? '收起列表' : `选择模型（${modelListState.models.length}）`}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+            {modelListState.kind === 'loading' ? (
+              <Text
+                style={[styles.modelListStatus, { color: colors.text.soft }]}
+              >
+                正在获取模型列表…
+              </Text>
+            ) : null}
+            {modelListState.kind === 'ready' ? (
+              <Text
+                style={[styles.modelListStatus, { color: colors.text.soft }]}
+              >
+                已获取 {modelListState.models.length} 个模型，可选择列表项或继续手动输入模型名称。
+              </Text>
+            ) : null}
+            {modelListState.kind === 'empty' ? (
+              <Text
+                style={[styles.modelListStatus, { color: colors.text.soft }]}
+              >
+                服务返回的模型列表为空。请确认该服务支持标准 /v1/models；仍可手动填写模型名称。
+              </Text>
+            ) : null}
+            {modelListState.kind === 'error' ? (
+              <Text
+                style={[
+                  styles.modelListStatus,
+                  { color: colors.status.error },
+                ]}
+              >
+                {modelListState.message}
+              </Text>
+            ) : null}
+            {modelListState.kind === 'ready' && modelListState.open ? (
+              <ScrollView
+                style={[
+                  styles.modelListPanel,
+                  {
+                    borderColor: colors.border.default,
+                    backgroundColor: colors.bg.card,
+                  },
+                ]}
+                nestedScrollEnabled
+                showsVerticalScrollIndicator
+              >
+                {modelListState.models.map((modelId, index) => {
+                  const selected = config.model.trim() === modelId;
+                  return (
+                    <Pressable
+                      key={modelId}
+                      accessibilityRole="button"
+                      accessibilityLabel={`选择模型 ${modelId}`}
+                      accessibilityState={{ selected, disabled: busy }}
+                      disabled={busy}
+                      onPress={() => selectModel(modelId)}
+                      style={[
+                        styles.modelListOption,
+                        index > 0 && {
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: colors.border.soft,
+                        },
+                        selected && { backgroundColor: colors.bg.soft },
+                        busy && styles.disabledButton,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.modelListOptionText,
+                          {
+                            color: selected
+                              ? colors.primary
+                              : colors.text.ink,
+                          },
+                        ]}
+                      >
+                        {modelId}
+                      </Text>
+                      {selected ? (
+                        <Text
+                          style={[
+                            styles.modelListSelectedText,
+                            { color: colors.primary },
+                          ]}
+                        >
+                          已选择
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+            {modelListState.kind === 'idle' ? (
+              <Text
+                style={[styles.modelListStatus, { color: colors.text.soft }]}
+              >
+                可填写 API 地址和 API Key 后按标准 /v1/models 获取模型列表，也可直接手动填写模型名称。
+              </Text>
+            ) : null}
+          </View>
         </View>
 
         <View
@@ -749,6 +1085,41 @@ const styles = StyleSheet.create({
   },
   protocolLabel: { fontSize: fontSize.button, fontWeight: '600' },
   protocolEndpoint: { fontSize: fontSize.button },
+  modelListSection: { gap: spacing.xs },
+  modelListControls: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  modelListButton: {
+    minHeight: 40,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.xs,
+    paddingHorizontal: spacing.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.full,
+  },
+  modelListButtonText: { fontSize: fontSize.caption, fontWeight: '600' },
+  modelListStatus: { fontSize: fontSize.caption, lineHeight: 19 },
+  modelListPanel: {
+    maxHeight: 220,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+  },
+  modelListOption: {
+    minHeight: sizing.touchTarget,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.xs,
+  },
+  modelListOptionText: { flex: 1, fontSize: fontSize.button },
+  modelListSelectedText: { fontSize: fontSize.caption, fontWeight: '600' },
   credentialClearButton: {
     minHeight: sizing.touchTarget,
     alignItems: 'flex-start',
