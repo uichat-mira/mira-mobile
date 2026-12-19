@@ -82,3 +82,41 @@
 - `src/screens/CloudAccountScreen.test.tsx`：覆盖授权 WebView 打开、成功回调自动关闭并刷新
   为已授权；保留回前台复查断言。
 - 版本 bump 到 `0.5.11`。
+
+## 维护者修复（v0.5.12-dev）：修正目录匹配的 appId
+
+线上 `https://pi.6260381.xyz/.well-known/mira-application` 的实际 `appId` 是
+`app-cloud-pi-6260381`，`cloud-pi-6260381` 是 OAuth `clientId`。Mira ID 目录条目的
+`definition.appId` 来自 manifest `appId`，而 `cloudPiCredentials.ts` 一直按
+`CLOUD_PI_APP_ID = 'cloud-pi-6260381'` 过滤，导致即使账号已完成授权、目录已有
+`conversation` grant，`resolveBinding()` 仍返回 `not_bound`，界面误报“授权未完成”。
+
+- `src/cloud/cloudPiCredentials.ts`：`CLOUD_PI_APP_ID` 改为 `app-cloud-pi-6260381`，
+  并注释区分 manifest `appId` 与 OAuth `clientId`；凭证请求继续使用目录条目返回的
+  `entry.definition.appId`，无需其它改动。
+- `src/cloud/cloudPiCredentials.test.ts`、`src/cloud/cloudAppEntry.test.ts`、
+  `src/mcp/accountServiceRegistry.test.ts`：fixture 改为真实目录形状。
+- 与下面的自动发现方案一并随 `0.6.0` 发布。
+
+## 手机端改为 Mira ID 自动发现多台烤派（v0.6.0-dev）
+
+产品口径变更：登录 Mira ID 后自动识别接入 Cloud Auth 的云智能体（cloud-pi 的 `conversation` 非 MCP
+服务），无需任何独立授权；0 台接入不显示入口，N 台接入在左侧“远程连接”上方显示 N 个烤派，每个入口
+指向对应服务器的会话与记忆。
+
+- Cloud Auth：新增 `GET /v1/cloud-agents`（PR cloud-auth#260），对已登录账号幂等自动授予所有已登记启用
+  实例的非 MCP mobile 云智能体服务，遵守显式 revoke，manifest 修订时递增 revision；`GET
+  /v1/application-services` 与 MCP 插件 grant 模型不变。
+- 手机端 `cloudPiCredentials.ts`：按 `cloud-agents` 目录解析全部会话型云智能体（不再硬编码单一 appId /
+  origin），`resolveAgents()` 返回 0/1/N 台；`acquireForAgent(appId)` 为指定服务器申请新的 Mira ID 实例票。
+- `useCloudAppEntry.ts` 改为 `useCloudAppEntries()`：登录后、回到前台时读取目录；`CustomDrawer` 按
+  `appId` 在“远程连接”上方渲染每个烤派入口，0 台时整项隐藏；目录里的 `appName`（遗留 `Mira Cloud Pi`
+  名称映射为“烤派”）与 `appIconUrl` 用作名称和头像。
+- `CloudPiRuntime` 为多服务器会话 ID 增加 `cloud-pi::<appId>::<resource>::<conversationId>` 作用域；
+  `runtimeRegistry` 维护每个 appId 的独立 runtime，按会话 ID 路由聊天/删除，`listSessions('cloud-pi')`
+  聚合全部已接入服务器；聊天冷恢复也能从会话 ID 还原目标服务器。
+- `CloudPiScreen` 接收 `appId` 参数，只展示对应服务器的会话与跨会话记忆；未接入/未找到/网络失败分别给出
+  明确状态，不再出现“授权/重新授权”界面；`CloudAccountScreen` 移除“云端应用”授权区块。
+- 测试：重写 `cloudPiCredentials.test.ts`、`cloudAppEntry.test.ts`、`CloudPiScreen.test.tsx`，更新
+  `CustomDrawer.test.tsx`；保留 `not.toContain('云 Pi')` 负向断言。
+- 版本 bump 到 `0.6.0`。

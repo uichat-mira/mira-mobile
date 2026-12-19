@@ -1,6 +1,7 @@
 import { bytesToBase64Url, sha256, utf8Bytes } from '../cloud/pkce';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import {
+  cloudAuthCloudAgentsUrl,
   cloudAuthServiceCredentialUrl,
   cloudAuthServicesUrl,
   normalizeCloudAuthBaseUrl,
@@ -292,6 +293,11 @@ const parseDefinition = (value: unknown): AccountServiceDefinition => {
     displayName: value.name, type: value.type as AccountServiceType, protocol, resource, scopes: [...value.scopes],
     ...(Array.isArray(targets) ? { targets } : {}), ...(capabilities ? { capabilities } : {}),
     ...(toolGovernance ? { toolGovernance } : {}) };
+};
+
+export const parseCloudAgentCatalog = (value: unknown): AccountServiceEntry[] => {
+  if (!isRecord(value) || !Array.isArray(value.agents)) throw invalidCatalog();
+  return parseAccountServiceCatalog({ services: value.agents });
 };
 
 export const parseAccountServiceCatalog = (value: unknown): AccountServiceEntry[] => {
@@ -628,6 +634,7 @@ export interface AccountServiceCatalogCacheOptions {
   now?: () => number;
   timeoutMs?: number;
   maxAgeMs?: number;
+  catalogKind?: 'application-services' | 'cloud-agents';
 }
 
 /**
@@ -641,6 +648,7 @@ export class AccountServiceCatalogCache {
   private readonly now: () => number;
   private readonly timeoutMs: number;
   private readonly maxAgeMs: number;
+  private readonly catalogKind: 'application-services' | 'cloud-agents';
   private cached: CachedCatalog | null = null;
   private generation = 0;
   private inFlight: { key: string; promise: Promise<readonly AccountServiceEntry[]> } | null = null;
@@ -653,6 +661,7 @@ export class AccountServiceCatalogCache {
     this.now = options.now ?? (() => Date.now());
     this.timeoutMs = options.timeoutMs ?? 12_000;
     this.maxAgeMs = options.maxAgeMs ?? SERVICE_REGISTRY_CATALOG_MAX_AGE_MS;
+    this.catalogKind = options.catalogKind ?? 'application-services';
   }
 
   /** Cached entries only when they still belong to the same account/session. */
@@ -715,7 +724,9 @@ export class AccountServiceCatalogCache {
         'SERVICE_REGISTRY_FETCH_UNAVAILABLE',
       );
     }
-    const endpoint = cloudAuthServicesUrl(this.baseUrl);
+    const endpoint = this.catalogKind === 'cloud-agents'
+      ? cloudAuthCloudAgentsUrl(this.baseUrl)
+      : cloudAuthServicesUrl(this.baseUrl);
     const entries = await withDeadline(async (signal) => {
       let response: Response;
       try {
@@ -746,7 +757,9 @@ export class AccountServiceCatalogCache {
       } catch {
         throw invalidCatalog('SERVICE_CATALOG_UNPARSEABLE');
       }
-      return parseAccountServiceCatalog(body);
+      return this.catalogKind === 'cloud-agents'
+        ? parseCloudAgentCatalog(body)
+        : parseAccountServiceCatalog(body);
     }, this.timeoutMs, input.signal);
     if (generation !== this.generation) {
       throw new McpProtocolError('unauthorized', 'The Mira ID service catalog request was superseded', 'SERVICE_CATALOG_SUPERSEDED');

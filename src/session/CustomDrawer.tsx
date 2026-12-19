@@ -42,7 +42,7 @@ import {
 import { DEFAULT_GENERAL_SETTINGS, loadGeneralSettings } from '../settings/generalSettings';
 import { SettingsChoiceModal } from '../settings/SettingsChoiceModal';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
-import { useCloudAppEntry } from '../cloud/useCloudAppEntry';
+import { useCloudAppEntries } from '../cloud/useCloudAppEntry';
 import { loadPluginBrandIcon } from '../screens/pluginBrandIcon';
 import { projectDrawerAccountEntry } from './drawerAccountEntry';
 import { RemoteDiagnosticNotice } from '../connectivity/RemoteDiagnosticNotice';
@@ -132,7 +132,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
   const creatingChatRef = useRef(false);
   const [sourcePickerVisible, setSourcePickerVisible] = useState(false);
   const [connectionPickerVisible, setConnectionPickerVisible] = useState(false);
-  const cloudAppEntry = useCloudAppEntry();
+  const cloudAppEntries = useCloudAppEntries();
 
   const hydrateLocalState = useCallback(
     () =>
@@ -234,9 +234,9 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     navigation.navigate('Plugins');
   };
 
-  const handleOpenCloudApp = useCallback(() => {
+  const handleOpenCloudApp = useCallback((appId: string) => {
     onClose();
-    navigation.navigate('CloudPi');
+    navigation.navigate('CloudPi', { appId });
   }, [navigation, onClose]);
 
   const handleOpenCloudAccount = useCallback(() => {
@@ -281,17 +281,18 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     }
     return category;
   });
+  const cloudCategoryItems: CategoryItem[] = cloudAppEntries.map(entry => ({
+    id: `cloud-app-${entry.appId}`,
+    label: entry.title,
+    icon: Cloud,
+    interactive: true,
+    accessibilityLabel: entry.title,
+    onPress: () => handleOpenCloudApp(entry.appId),
+    iconUrl: entry.iconUrl,
+  }));
   const categoryItems: CategoryItem[] = [
     ...baseCategoryItems.slice(0, 3),
-    {
-      id: 'cloud-app',
-      label: cloudAppEntry.title,
-      icon: Cloud,
-      interactive: true,
-      accessibilityLabel: cloudAppEntry.title,
-      onPress: handleOpenCloudApp,
-      iconUrl: cloudAppEntry.iconUrl,
-    },
+    ...cloudCategoryItems,
     ...baseCategoryItems.slice(3),
   ];
 
@@ -472,7 +473,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
               accessibilityRole={cat.interactive ? 'button' : undefined}
               accessibilityLabel={cat.accessibilityLabel}
             >
-              {cat.id === 'cloud-app' ? (
+              {cat.id.startsWith('cloud-app-') ? (
                 <CloudAppIcon iconUrl={cat.iconUrl ?? null} color={colors.text.muted} />
               ) : (
                 <cat.icon size={22} color={colors.text.muted} />

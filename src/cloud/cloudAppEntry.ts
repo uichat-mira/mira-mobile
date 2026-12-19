@@ -1,25 +1,33 @@
-import type { CloudPiBindingState } from './cloudPiCredentials';
+import type { AccountServiceEntry } from '../mcp/accountServiceRegistry';
 
-/** Product label used when the Mira ID catalog has no application display name. */
+/** Product label used when Mira ID has no custom cloud-agent display name. */
 export const CLOUD_APP_ENTRY_FALLBACK_NAME = '烤派';
 
 export interface CloudAppEntryProjection {
+  readonly appId: string;
   readonly title: string;
   readonly iconUrl: string | null;
 }
 
+const LEGACY_CLOUD_PI_NAME = /^(mira\s+)?cloud\s*pi$/iu;
+const LEGACY_CLOUD_PI_CJK_NAME = /云\s*pi/iu;
+
 /**
- * Projects the authorized Mira ID application entry once from the catalog
- * binding. The name and icon always come from that same directory entry; the
- * entry stays hidden until Mira ID reports the application as authorized.
+ * Projects one connected cloud agent from the Mira ID directory. Every cloud-pi
+ * server yields its own entry; legacy "Mira Cloud Pi" manifest names map to the
+ * mobile product name while custom server names and icons pass through.
  */
-export const projectCloudAppEntry = (
-  binding: CloudPiBindingState | null | undefined,
-): CloudAppEntryProjection | null => {
-  if (!binding || binding.status !== 'bound') return null;
-  const name = binding.entry.appName?.trim();
+export const projectCloudAgentEntry = (
+  entry: AccountServiceEntry,
+): CloudAppEntryProjection => {
+  const name = entry.appName?.trim();
+  const legacyName =
+    !name ||
+    LEGACY_CLOUD_PI_NAME.test(name) ||
+    LEGACY_CLOUD_PI_CJK_NAME.test(name);
   return {
-    title: name && name.length > 0 ? name : CLOUD_APP_ENTRY_FALLBACK_NAME,
-    iconUrl: binding.entry.appIconUrl ?? null,
+    appId: entry.definition.appId,
+    title: legacyName ? CLOUD_APP_ENTRY_FALLBACK_NAME : name,
+    iconUrl: entry.appIconUrl ?? null,
   };
 };

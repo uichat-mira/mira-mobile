@@ -24,7 +24,6 @@ import {
   type CloudAccountStatus,
 } from '../cloud/cloudAccountStore';
 import { CloudActionButton, cloudLayout } from './CloudAccountUi';
-import { CloudAppAuthorizationSection } from './CloudAppAuthorizationSection';
 import { CloudDevicesSection } from './CloudDevicesSection';
 
 const accountStatusText = (status: CloudAccountStatus) => {
@@ -185,8 +184,6 @@ export function CloudAccountScreen() {
             <ActivityIndicator color={colors.primary} />
           </View>
         ) : null}
-
-        {status === 'signed_in' ? <CloudAppAuthorizationSection /> : null}
 
         {hasAccount ? <CloudDevicesSection /> : null}
 

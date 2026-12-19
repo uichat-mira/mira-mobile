@@ -25,7 +25,7 @@ jest.mock('../cloud/cloudAuthService', () => ({
 }));
 
 const mockNavigate = jest.fn();
-const mockResolveBinding = jest.fn();
+const mockResolveAgents = jest.fn();
 
 jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ navigate: mockNavigate, goBack: jest.fn() }),
@@ -33,7 +33,7 @@ jest.mock('@react-navigation/native', () => ({
 
 jest.mock('../cloud/cloudPiCredentials', () => ({
   cloudPiCredentialBroker: {
-    resolveBinding: (...args: unknown[]) => mockResolveBinding(...args),
+    resolveAgents: (...args: unknown[]) => mockResolveAgents(...args),
   },
 }));
 
@@ -170,10 +170,7 @@ const collectText = (tree: ReactTestRenderer): string[] =>
     .map((child) => String(child));
 
 beforeEach(() => {
-  mockResolveBinding.mockReset().mockResolvedValue({
-    status: 'signed_out',
-    message: 'signed out',
-  });
+  mockResolveAgents.mockReset().mockResolvedValue({ status: 'empty' });
   jest.mocked(loadPluginBrandIcon).mockReset().mockResolvedValue(null);
   jest.mocked(AppState.addEventListener).mockImplementation(() => ({ remove: jest.fn() }));
   Object.defineProperty(AppState, 'currentState', {
@@ -363,43 +360,63 @@ describe('CustomDrawer Cloud account entry', () => {
   });
 });
 
-describe('CustomDrawer cloud application entry', () => {
-  const boundBinding = (entry: {
-    appName: string | null;
-    appIconUrl: string | null;
-  }) => ({
-    status: 'bound' as const,
+describe('CustomDrawer cloud application entries', () => {
+  const agentEntry = (
+    appId: string,
+    appName: string | null = 'Mira Cloud Pi',
+    appIconUrl: string | null = null,
+  ) => ({
+    definition: {
+      appId,
+      serviceId: 'conversation',
+      projectId: 'cloud-pi',
+      displayName: '对话服务',
+      type: 'http',
+      protocol: {
+        name: 'http',
+        version: '1',
+        endpoint: 'https://pi.example/v1/conversations',
+      },
+      resource: 'https://pi.example/v1',
+      scopes: ['conversation'],
+      targets: ['mobile'],
+    },
+    appName,
+    appIconUrl,
+    revision: 1,
+    manifestRevision: 1,
+  });
+  const ready = (agents: unknown[]) => ({
+    status: 'ready' as const,
     accountId: 'account-alice',
-    entry,
+    agents,
   });
 
   beforeEach(() => {
     mockNavigate.mockReset();
+    mockResolveAgents.mockReset();
     mockListSessions.mockReset();
     mockListSessions.mockResolvedValue([]);
+    jest.mocked(loadPluginBrandIcon).mockClear();
+    jest.mocked(loadPluginBrandIcon).mockResolvedValue('data:image/png;base64,AAA');
     setCloudAccount('signed_in', { id: 'account-alice', username: 'alice' });
     useDesktopConnectionStore.setState({ mode: 'none', hydrated: true });
   });
 
-  it('keeps the product entry visible and opens the cloud screen when unauthorized', async () => {
-    mockResolveBinding.mockResolvedValue({
-      status: 'not_bound',
-      message: 'not bound',
-    });
+  it('hides the cloud entry when no cloud-pi server has joined Cloud Auth', async () => {
+    mockResolveAgents.mockResolvedValue({ status: 'empty' });
     const tree = await renderDrawer();
     const texts = collectText(tree);
 
+    expect(mockResolveAgents).toHaveBeenCalledWith(true);
     expect(texts).not.toContain('云 Pi');
-    expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
-    const entry = tree.root.findAll(
+    expect(texts).not.toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
+    expect(tree.root.findAll(
       node =>
-        node.props.accessibilityLabel === CLOUD_APP_ENTRY_FALLBACK_NAME &&
+        typeof node.props.accessibilityLabel === 'string' &&
+        node.props.accessibilityLabel.includes(CLOUD_APP_ENTRY_FALLBACK_NAME) &&
         typeof node.props.onPress === 'function',
-    )[0];
-    expect(entry).toBeDefined();
-    await act(async () => entry.props.onPress());
-    expect(mockNavigate).toHaveBeenCalledWith('CloudPi');
-    expect(mockResolveBinding).toHaveBeenCalledWith(true);
+    )).toHaveLength(0);
     await act(async () => tree.unmount());
   });
 
@@ -407,25 +424,29 @@ describe('CustomDrawer cloud application entry', () => {
     setCloudAccount('signed_out', null);
     const tree = await renderDrawer();
 
-    expect(mockResolveBinding).not.toHaveBeenCalled();
+    expect(mockResolveAgents).not.toHaveBeenCalled();
     expect(collectText(tree)).not.toContain('云 Pi');
-    expect(collectText(tree)).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
+    expect(collectText(tree)).not.toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
     await act(async () => tree.unmount());
   });
 
-  it('projects the authorized catalog name and avatar and opens the existing cloud screen', async () => {
-    mockResolveBinding.mockResolvedValue(
-      boundBinding({
-        appName: '烤派',
-        appIconUrl: 'https://app.example/icon.png',
-      }),
-    );
+  it('shows one 烤派 entry per connected server with catalog avatar and opens that server', async () => {
     const iconDataUri = 'data:image/png;base64,iVBORw0KGgo=';
     jest.mocked(loadPluginBrandIcon).mockResolvedValue(iconDataUri);
+    mockResolveAgents.mockResolvedValue(
+      ready([
+        agentEntry(
+          'app-cloud-pi-6260381',
+          'Mira Cloud Pi',
+          'https://app.example/icon.png',
+        ),
+      ]),
+    );
     const onClose = jest.fn();
     const tree = await renderDrawer(onClose);
 
     expect(collectText(tree)).toContain('烤派');
+    expect(collectText(tree)).not.toContain('Mira Cloud Pi');
     expect(collectText(tree)).not.toContain('云 Pi');
     expect(loadPluginBrandIcon).toHaveBeenCalledWith('https://app.example/icon.png');
     const avatar = tree.root.findAllByType(Image).find(
@@ -441,13 +462,41 @@ describe('CustomDrawer cloud application entry', () => {
     await act(async () => entry.props.onPress());
 
     expect(onClose).toHaveBeenCalledTimes(1);
-    expect(mockNavigate).toHaveBeenCalledWith('CloudPi');
+    expect(mockNavigate).toHaveBeenCalledWith('CloudPi', {
+      appId: 'app-cloud-pi-6260381',
+    });
+    await act(async () => tree.unmount());
+  });
+
+  it('renders two 烤派 entries when two cloud-pi servers are connected', async () => {
+    mockResolveAgents.mockResolvedValue(
+      ready([
+        agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi'),
+        agentEntry('app-cloud-pi-0002', 'Mira Cloud Pi'),
+      ]),
+    );
+    const tree = await renderDrawer();
+    const entries = tree.root.findAll(
+      node =>
+        node.props.accessibilityLabel === '烤派' &&
+        typeof node.props.onPress === 'function',
+    );
+    expect(entries).toHaveLength(2);
+
+    await act(async () => entries[0].props.onPress());
+    await act(async () => entries[1].props.onPress());
+    expect(mockNavigate).toHaveBeenNthCalledWith(1, 'CloudPi', {
+      appId: 'app-cloud-pi-0001',
+    });
+    expect(mockNavigate).toHaveBeenNthCalledWith(2, 'CloudPi', {
+      appId: 'app-cloud-pi-0002',
+    });
     await act(async () => tree.unmount());
   });
 
   it('falls back to the product name when catalog metadata is missing', async () => {
-    mockResolveBinding.mockResolvedValue(
-      boundBinding({ appName: null, appIconUrl: null }),
+    mockResolveAgents.mockResolvedValue(
+      ready([agentEntry('app-cloud-pi-6260381', null, null)]),
     );
     const tree = await renderDrawer();
 
@@ -463,24 +512,19 @@ describe('CustomDrawer cloud application entry', () => {
     await act(async () => tree.unmount());
   });
 
-  it('refreshes catalog metadata when returning to the foreground after authorization', async () => {
+  it('refreshes connected servers when returning to the foreground', async () => {
     let listener: ((state: string) => void) | undefined;
     jest.mocked(AppState.addEventListener).mockImplementation((_event, callback) => {
       listener = callback as (state: string) => void;
       return { remove: jest.fn() };
     });
-    jest.mocked(loadPluginBrandIcon).mockClear();
-    jest.mocked(loadPluginBrandIcon).mockResolvedValue('data:image/png;base64,AAA');
-    mockResolveBinding
-      .mockResolvedValueOnce({ status: 'not_bound', message: 'not bound' })
+    mockResolveAgents
+      .mockResolvedValueOnce({ status: 'empty' })
       .mockResolvedValueOnce(
-        boundBinding({
-          appName: '烤派',
-          appIconUrl: 'https://app.example/icon.png',
-        }),
+        ready([agentEntry('app-cloud-pi-0002', 'Mira Cloud Pi')]),
       );
     const tree = await renderDrawer();
-    expect(loadPluginBrandIcon).not.toHaveBeenCalled();
+    expect(collectText(tree)).not.toContain('烤派');
 
     await act(async () => {
       listener?.('background');
@@ -491,8 +535,8 @@ describe('CustomDrawer cloud application entry', () => {
       await Promise.resolve();
     });
 
-    expect(mockResolveBinding).toHaveBeenLastCalledWith(true);
-    expect(loadPluginBrandIcon).toHaveBeenCalledWith('https://app.example/icon.png');
+    expect(mockResolveAgents).toHaveBeenLastCalledWith(true);
+    expect(collectText(tree)).toContain('烤派');
     await act(async () => tree.unmount());
   });
 });
