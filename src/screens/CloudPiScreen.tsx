@@ -162,7 +162,9 @@ export function CloudPiScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void refreshBinding(false);
+      // Always re-read the Mira ID directory when this screen regains focus so
+      // an authorization completed in Mira Cloud is reflected immediately.
+      void refreshBinding(true);
     }, [refreshBinding]),
   );
 
@@ -319,7 +321,7 @@ export function CloudPiScreen() {
             尚未授权
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            {appTitle} 尚未由当前 Mira ID 账号授权。请前往 Mira Cloud 完成应用授权，然后返回本页重新检查。
+            {appTitle} 尚未由当前 Mira ID 账号授权。请前往 Mira Cloud 的“云端应用”完成授权，然后返回本页重新检查。
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
             多轮对话与跨会话记忆只保存在烤派账号下。

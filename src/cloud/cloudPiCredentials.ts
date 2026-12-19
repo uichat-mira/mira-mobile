@@ -29,6 +29,8 @@ export const CLOUD_PI_SERVICE_ID = 'conversation';
 export const CLOUD_PI_SCOPE = 'conversation';
 export const CLOUD_PI_RESOURCE = `${CLOUD_PI_PUBLIC_ORIGIN}/v1`;
 export const CLOUD_PI_ENDPOINT = `${CLOUD_PI_PUBLIC_ORIGIN}/v1/conversations`;
+/** Mira ID application authorization page opened from the Mira Cloud account screen. */
+export const CLOUD_PI_BINDING_URL = `${CLOUD_PI_PUBLIC_ORIGIN}/oauth/start`;
 
 export type CloudPiCredentialErrorCode =
   | 'CLOUD_PI_SIGNED_OUT'

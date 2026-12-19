@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useCloudAccountStore } from './cloudAccountStore';
-import { projectCloudAppEntry, type CloudAppEntryProjection } from './cloudAppEntry';
+import {
+  CLOUD_APP_ENTRY_FALLBACK_NAME,
+  projectCloudAppEntry,
+  type CloudAppEntryProjection,
+} from './cloudAppEntry';
 import { cloudPiCredentialBroker } from './cloudPiCredentials';
 
 interface LoadedCloudAppEntry {
@@ -9,13 +13,17 @@ interface LoadedCloudAppEntry {
   entry: CloudAppEntryProjection;
 }
 
+const FALLBACK_ENTRY: CloudAppEntryProjection = {
+  title: CLOUD_APP_ENTRY_FALLBACK_NAME,
+  iconUrl: null,
+};
+
 /**
- * Resolves whether the current Mira ID account authorizes the cloud
- * application. The catalog is forced on mount and on foreground return so an
- * authorization completed in Mira ID can appear without waiting for the
- * catalog cache window.
+ * Keeps the product entry discoverable at all times. Authorized catalog
+ * metadata replaces the fallback name and avatar; an unbound account still sees
+ * the entry and is guided to Mira ID authorization from the cloud screen.
  */
-export function useCloudAppEntry(): CloudAppEntryProjection | null {
+export function useCloudAppEntry(): CloudAppEntryProjection {
   const status = useCloudAccountStore(state => state.status);
   const accountId = useCloudAccountStore(state => state.account?.id ?? null);
   const expiresAt = useCloudAccountStore(state => state.expiresAt);
@@ -60,7 +68,7 @@ export function useCloudAppEntry(): CloudAppEntryProjection | null {
   }, [status, accountId, expiresAt]);
 
   if (status !== 'signed_in' || !accountId || loaded?.accountId !== accountId) {
-    return null;
+    return FALLBACK_ENTRY;
   }
   return loaded.entry;
 }
