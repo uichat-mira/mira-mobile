@@ -2,14 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   AppState,
-  Linking,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from '@react-navigation/native';
-import { Cloud, RefreshCw, ShieldCheck } from 'lucide-react-native';
+import { WebView } from 'react-native-webview';
+import { Cloud, RefreshCw, ShieldCheck, X } from 'lucide-react-native';
 import {
   CLOUD_APP_ENTRY_FALLBACK_NAME,
   projectCloudAppEntry,
@@ -17,6 +19,7 @@ import {
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import {
   CLOUD_PI_BINDING_URL,
+  CLOUD_PI_PUBLIC_ORIGIN,
   cloudPiCredentialBroker,
   type CloudPiBindingState,
 } from '../cloud/cloudPiCredentials';
@@ -26,6 +29,36 @@ import { CloudActionButton } from './CloudAccountUi';
 
 const errorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error && error.message ? error.message : fallback;
+
+/**
+ * The Mira ID OAuth page redirects back to the Pi web root after the code
+ * exchange. Landing there inside the authorization WebView means the grant is
+ * complete, so the sheet closes automatically and returns to Mira.
+ */
+export const isCloudAppAuthorizationCompleteUrl = (url: string): boolean => {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.origin === CLOUD_PI_PUBLIC_ORIGIN && parsed.pathname === '/'
+    );
+  } catch {
+    return false;
+  }
+};
+
+export const isCloudAppAuthorizationErrorUrl = (url: string): boolean => {
+  try {
+    const parsed = new URL(url);
+    if (parsed.origin !== CLOUD_PI_PUBLIC_ORIGIN) return false;
+    return (
+      (parsed.pathname === '/' && parsed.searchParams.has('login_error')) ||
+      (parsed.pathname === '/oauth/callback' &&
+        parsed.searchParams.has('error'))
+    );
+  } catch {
+    return false;
+  }
+};
 
 /**
  * The single Mira ID (Mira Cloud) authorization entry for the cloud
@@ -39,6 +72,7 @@ export function CloudAppAuthorizationSection() {
   const [binding, setBinding] = useState<CloudPiBindingState | null>(null);
   const [checking, setChecking] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  const [authVisible, setAuthVisible] = useState(false);
   const appStateRef = useRef(AppState.currentState);
   const authorizationAttemptedRef = useRef(false);
 
@@ -95,15 +129,28 @@ export function CloudAppAuthorizationSection() {
     return () => subscription.remove();
   }, [checkBinding]);
 
-  const handleAuthorize = useCallback(async () => {
+  const handleAuthorize = useCallback(() => {
     authorizationAttemptedRef.current = true;
-    setMessage('已在系统浏览器打开 Mira ID 授权页；完成授权后返回 Mira，会自动复查。');
-    try {
-      await Linking.openURL(CLOUD_PI_BINDING_URL);
-    } catch (error) {
-      setMessage(errorMessage(error, '无法打开 Mira ID 授权页面，请稍后重试。'));
-    }
+    setMessage('请在 Mira ID 页面完成授权，完成后会自动返回 Mira。');
+    setAuthVisible(true);
   }, []);
+
+  const handleAuthNavigation = useCallback(
+    (navState: { url?: string }) => {
+      const url = navState.url;
+      if (!url) return;
+      if (isCloudAppAuthorizationErrorUrl(url)) {
+        setAuthVisible(false);
+        setMessage('Mira ID 授权未完成，请重试。');
+        return;
+      }
+      if (!isCloudAppAuthorizationCompleteUrl(url)) return;
+      setAuthVisible(false);
+      setMessage('授权完成，正在刷新烤派授权状态…');
+      void checkBinding(true);
+    },
+    [checkBinding],
+  );
 
   if (status !== 'signed_in' || !accountId) return null;
 
@@ -185,7 +232,7 @@ export function CloudAppAuthorizationSection() {
           <CloudActionButton
             icon={ShieldCheck}
             label="去 Mira ID 授权烤派"
-            onPress={() => void handleAuthorize()}
+            onPress={handleAuthorize}
             disabled={checking}
           />
         ) : null}
@@ -199,6 +246,41 @@ export function CloudAppAuthorizationSection() {
           />
         ) : null}
       </View>
+      <Modal
+        visible={authVisible}
+        animationType="slide"
+        onRequestClose={() => setAuthVisible(false)}
+      >
+        <SafeAreaView
+          style={[styles.authScreen, { backgroundColor: colors.bg.canvas }]}
+          edges={['top', 'bottom']}
+        >
+          <View
+            style={[
+              styles.authHeader,
+              { borderBottomColor: colors.border.default },
+            ]}
+          >
+            <Text style={[styles.authTitle, { color: colors.text.ink }]}>
+              Mira ID 授权
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="关闭授权页"
+              onPress={() => setAuthVisible(false)}
+              style={styles.iconButton}
+            >
+              <X size={22} color={colors.text.base} strokeWidth={2} />
+            </Pressable>
+          </View>
+          <WebView
+            source={{ uri: CLOUD_PI_BINDING_URL }}
+            onNavigationStateChange={handleAuthNavigation}
+            startInLoadingState
+            style={styles.authWebView}
+          />
+        </SafeAreaView>
+      </Modal>
     </View>
   );
 }
@@ -234,4 +316,15 @@ const styles = StyleSheet.create({
   appTitle: { fontSize: fontSize.titleMd, fontWeight: '700' },
   statusText: { fontSize: fontSize.caption, fontWeight: '600' },
   description: { fontSize: fontSize.button, lineHeight: 21 },
+  authScreen: { flex: 1 },
+  authHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  authTitle: { fontSize: fontSize.titleMd, fontWeight: '700' },
+  authWebView: { flex: 1, backgroundColor: 'transparent' },
 });

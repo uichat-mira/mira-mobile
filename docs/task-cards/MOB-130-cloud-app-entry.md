@@ -68,3 +68,17 @@
 - 测试：`CustomDrawer.test.tsx` 更新为入口常驻与目录元数据刷新；`CloudAccountScreen.test.tsx`
   新增授权入口、打开授权页与回前台复查断言；`CloudPiScreen.test.tsx` 保持未授权引导 Mira Cloud。
 - 版本 bump 到 `0.5.10`（`package.json`、`package-lock.json`、iOS `project.pbxproj`、`Info.plist`）。
+
+## 维护者修复（v0.5.11-dev）：授权页应用内闭环
+
+`0.5.10` 通过系统浏览器打开 `CLOUD_PI_BINDING_URL`，Mira ID 授权成功后回调落在烤派网页版，
+浏览器停留在 Web 端不会自动切回 Mira。修复：
+
+- `src/screens/CloudAppAuthorizationSection.tsx`：授权改为应用内全屏 `Modal` + `WebView`
+  （`react-native-webview`）加载 `CLOUD_PI_BINDING_URL`；Mira ID 授权回调完成跳回
+  `CLOUD_PI_PUBLIC_ORIGIN` 根路径时自动关闭授权页并强制刷新目录，授权成功即留在 Mira；
+  失败回调（`login_error` / callback `error`）关闭并给出“授权未完成，请重试”提示。
+  授权弹层带“关闭授权页”按钮，可随时取消。
+- `src/screens/CloudAccountScreen.test.tsx`：覆盖授权 WebView 打开、成功回调自动关闭并刷新
+  为已授权；保留回前台复查断言。
+- 版本 bump 到 `0.5.11`。
