@@ -283,7 +283,7 @@ describe('CloudPiCredentialBroker', () => {
     const subject = broker({
       credentialRequester: (async () => {
         throw new McpProtocolError(
-          'http',
+          'rejected',
           'revoked',
           'APPLICATION_SERVICE_NOT_FOUND',
           404,
