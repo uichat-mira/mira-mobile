@@ -24,7 +24,6 @@ import {
  */
 export const CLOUD_PI_PUBLIC_ORIGIN = 'https://pi.6260381.xyz';
 export const CLOUD_PI_BASE_URL = `${CLOUD_PI_PUBLIC_ORIGIN}/v1`;
-export const CLOUD_PI_BINDING_URL = `${CLOUD_PI_PUBLIC_ORIGIN}/oauth/start`;
 export const CLOUD_PI_APP_ID = 'cloud-pi-6260381';
 export const CLOUD_PI_SERVICE_ID = 'conversation';
 export const CLOUD_PI_SCOPE = 'conversation';
@@ -113,12 +112,12 @@ interface SessionAuthority {
   deviceId: string | null;
 }
 
-const signedOutMessage = '请先登录 Mira Cloud 账号后再使用云 Pi。';
+const signedOutMessage = '请先登录 Mira Cloud 账号后再使用烤派。';
 const notBoundMessage =
-  '当前 Mira ID 账号尚未授权云 Pi 对话服务，请先完成云 Pi 授权。';
+  '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。';
 const catalogUnavailableMessage =
-  '暂时无法确认云 Pi 授权状态，请检查网络或稍后重试。';
-const revokedMessage = '云 Pi 授权已失效，请重新完成授权。';
+  '暂时无法确认烤派授权状态，请检查网络或稍后重试。';
+const revokedMessage = '烤派授权已失效，请重新完成授权。';
 
 const isConversationEntry = (entry: AccountServiceEntry): boolean => {
   const definition = entry.definition;
@@ -364,13 +363,13 @@ export class CloudPiCredentialBroker {
       if (error instanceof McpProtocolError) {
         throw new CloudPiCredentialError(
           'CLOUD_PI_CATALOG_UNAVAILABLE',
-          '暂时无法获取云 Pi 授权凭证，请稍后重试。',
+          '暂时无法获取烤派授权凭证，请稍后重试。',
           error.kind === 'network' || error.kind === 'unavailable',
         );
       }
       throw new CloudPiCredentialError(
         'CLOUD_PI_CREDENTIAL_INVALID',
-        '云 Pi 授权凭证无效，请重新授权。',
+        '烤派授权凭证无效，请重新授权。',
       );
     }
 
@@ -392,7 +391,7 @@ export class CloudPiCredentialBroker {
     ) {
       throw new CloudPiCredentialError(
         'CLOUD_PI_CREDENTIAL_INVALID',
-        '云 Pi 授权凭证与当前账号或设备不匹配，请重新授权。',
+        '烤派授权凭证与当前账号或设备不匹配，请重新授权。',
       );
     }
 

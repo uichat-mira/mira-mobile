@@ -1,4 +1,4 @@
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Image,
@@ -42,6 +42,8 @@ import {
 import { DEFAULT_GENERAL_SETTINGS, loadGeneralSettings } from '../settings/generalSettings';
 import { SettingsChoiceModal } from '../settings/SettingsChoiceModal';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
+import { useCloudAppEntry } from '../cloud/useCloudAppEntry';
+import { loadPluginBrandIcon } from '../screens/pluginBrandIcon';
 import { projectDrawerAccountEntry } from './drawerAccountEntry';
 import { RemoteDiagnosticNotice } from '../connectivity/RemoteDiagnosticNotice';
 import type {
@@ -59,6 +61,10 @@ interface CategoryItem {
   id: string;
   label: string;
   icon: React.ComponentType<{ size?: number; color?: string }>;
+  interactive?: boolean;
+  accessibilityLabel?: string;
+  onPress?: () => void;
+  iconUrl?: string | null;
 }
 
 const categories: CategoryItem[] = [
@@ -66,12 +72,38 @@ const categories: CategoryItem[] = [
   { id: 'files', label: '文件库', icon: FolderKanban },
   // Product term “项目” maps to the Desktop Host Chat Workspace domain.
   { id: 'workspaces', label: '项目', icon: FolderOpen },
-  { id: 'cloud-pi', label: '云 Pi', icon: Cloud },
   { id: 'remote', label: '远程连接', icon: Monitor },
   { id: 'local-provider', label: '本地连接', icon: Smartphone },
   { id: 'planned', label: '已计划', icon: Clock },
   { id: 'plugins', label: '插件', icon: Grid3x3 },
 ];
+
+function CloudAppIcon({ iconUrl, color }: { iconUrl: string | null; color: string }) {
+  const [brandIcon, setBrandIcon] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    setBrandIcon(null);
+    if (!iconUrl) return () => { active = false; };
+    loadPluginBrandIcon(iconUrl).then(value => {
+      if (active) setBrandIcon(value);
+    }, () => {
+      if (active) setBrandIcon(null);
+    });
+    return () => { active = false; };
+  }, [iconUrl]);
+
+  if (brandIcon) {
+    return (
+      <Image
+        source={{ uri: brandIcon }}
+        style={styles.cloudAppAvatar}
+        resizeMode="contain"
+        onError={() => setBrandIcon(null)}
+      />
+    );
+  }
+  return <Cloud size={22} color={color} />;
+}
 
 const RECENT_THREAD_LIMIT = 20;
 
@@ -100,6 +132,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
   const creatingChatRef = useRef(false);
   const [sourcePickerVisible, setSourcePickerVisible] = useState(false);
   const [connectionPickerVisible, setConnectionPickerVisible] = useState(false);
+  const cloudAppEntry = useCloudAppEntry();
 
   const hydrateLocalState = useCallback(
     () =>
@@ -201,7 +234,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     navigation.navigate('Plugins');
   };
 
-  const handleOpenCloudPi = useCallback(() => {
+  const handleOpenCloudApp = useCallback(() => {
     onClose();
     navigation.navigate('CloudPi');
   }, [navigation, onClose]);
@@ -212,6 +245,57 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
   }, [navigation, onClose]);
 
   const accountEntry = projectDrawerAccountEntry(cloudStatus, cloudAccount);
+
+  const baseCategoryItems: CategoryItem[] = categories.map(category => {
+    if (category.id === 'remote') {
+      return {
+        ...category,
+        interactive: true,
+        accessibilityLabel: '远程连接',
+        onPress: handleOpenRemoteConnection,
+      };
+    }
+    if (category.id === 'local-provider') {
+      return {
+        ...category,
+        interactive: true,
+        accessibilityLabel: '本地连接',
+        onPress: () => handleOpenLocalProvider(),
+      };
+    }
+    if (category.id === 'workspaces') {
+      return {
+        ...category,
+        interactive: true,
+        accessibilityLabel: '项目',
+        onPress: handleOpenWorkspaces,
+      };
+    }
+    if (category.id === 'plugins') {
+      return {
+        ...category,
+        interactive: true,
+        accessibilityLabel: '插件',
+        onPress: handleOpenPlugins,
+      };
+    }
+    return category;
+  });
+  const categoryItems: CategoryItem[] = cloudAppEntry
+    ? [
+        ...baseCategoryItems.slice(0, 3),
+        {
+          id: 'cloud-app',
+          label: cloudAppEntry.title,
+          icon: Cloud,
+          interactive: true,
+          accessibilityLabel: cloudAppEntry.title,
+          onPress: handleOpenCloudApp,
+          iconUrl: cloudAppEntry.iconUrl,
+        },
+        ...baseCategoryItems.slice(3),
+      ]
+    : baseCategoryItems;
 
   const handleDiagnosticAction = useCallback(
     (action: RemoteConnectionDiagnosticAction) => {
@@ -379,52 +463,27 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
 
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.categories}>
-          {categories.map((cat) => {
-            const interactive =
-              cat.id === 'remote' || cat.id === 'local-provider' || cat.id === 'workspaces' || cat.id === 'plugins' || cat.id === 'cloud-pi';
-            const onPress =
-              cat.id === 'remote'
-                ? handleOpenRemoteConnection
-                : cat.id === 'local-provider'
-                  ? () => handleOpenLocalProvider()
-                : cat.id === 'workspaces'
-                  ? handleOpenWorkspaces
-                  : cat.id === 'plugins'
-                    ? handleOpenPlugins
-                    : cat.id === 'cloud-pi'
-                      ? handleOpenCloudPi
-                    : undefined;
-            const accessibilityLabel =
-                cat.id === 'remote'
-                    ? '远程连接'
-                    : cat.id === 'local-provider'
-                      ? '本地连接'
-                : cat.id === 'workspaces'
-                  ? '项目'
-                  : cat.id === 'plugins'
-                    ? '插件'
-                    : cat.id === 'cloud-pi'
-                      ? '云 Pi'
-                    : undefined;
-
-            return (
-              <Pressable
-                key={cat.id}
-                style={({ pressed }) => [
-                  styles.categoryItem,
-                  pressed && interactive && { backgroundColor: colors.bg.soft },
-                ]}
-                onPress={onPress}
-                accessibilityRole={interactive ? 'button' : undefined}
-                accessibilityLabel={accessibilityLabel}
-              >
+          {categoryItems.map((cat) => (
+            <Pressable
+              key={cat.id}
+              style={({ pressed }) => [
+                styles.categoryItem,
+                pressed && cat.interactive && { backgroundColor: colors.bg.soft },
+              ]}
+              onPress={cat.onPress}
+              accessibilityRole={cat.interactive ? 'button' : undefined}
+              accessibilityLabel={cat.accessibilityLabel}
+            >
+              {cat.id === 'cloud-app' ? (
+                <CloudAppIcon iconUrl={cat.iconUrl ?? null} color={colors.text.muted} />
+              ) : (
                 <cat.icon size={22} color={colors.text.muted} />
-                <Text style={[styles.categoryLabel, { color: colors.text.base }]}>
-                  {cat.label}
-                </Text>
-              </Pressable>
-            );
-          })}
+              )}
+              <Text style={[styles.categoryLabel, { color: colors.text.base }]}>
+                {cat.label}
+              </Text>
+            </Pressable>
+          ))}
         </View>
 
         {desktopMode !== 'none' && !remoteDemanded ? (
@@ -674,6 +733,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
   },
   categoryLabel: { fontSize: 16, fontWeight: '500' },
+  cloudAppAvatar: { width: 22, height: 22, borderRadius: 11 },
   diagnosticWrap: { paddingHorizontal: spacing.lg },
   emptyHint: { textAlign: 'center', marginTop: 40, fontSize: 14 },
   errorState: {

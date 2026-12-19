@@ -931,7 +931,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         return;
       }
       if (isCloudPi && !content) {
-        setComposerError('请先输入消息文字，云 Pi 附件需要随文字一起发送');
+        setComposerError('请先输入消息文字，烤派附件需要随文字一起发送');
         return;
       }
       // Cloud Pi uploads before sending. Never create a message bubble while an
@@ -1289,7 +1289,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
             {isLocalProvider
               ? (selectedLocalModel ? `${selectedLocalModel.providerName} · ${selectedLocalModel.model}` : controls.supportsModels ? 'Local Provider' : `${providerName || 'Local Provider'}${providerModel ? ` · ${providerModel}` : ''}`)
               : isCloudPi
-                ? (selectedModel ? `云 Pi · ${composerModelLabel(selectedModel)}` : '云 Pi')
+                ? (selectedModel ? `烤派 · ${composerModelLabel(selectedModel)}` : '烤派')
                 : 'Remote Host'}
           </Text>
         </View>
@@ -1458,7 +1458,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
                 item => item.kind === 'image',
               );
               if (images.length >= 4) {
-                setComposerError('每条云 Pi 消息最多发送 4 张图片');
+                setComposerError('每条烤派消息最多发送 4 张图片');
                 return;
               }
               const totalBytes =

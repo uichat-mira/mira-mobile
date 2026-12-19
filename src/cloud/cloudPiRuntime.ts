@@ -352,7 +352,7 @@ const parseConversation = (value: unknown): CloudPiConversation => {
     title:
       typeof value.title === 'string' && value.title.trim().length > 0
         ? value.title
-        : '云 Pi 对话',
+        : '烤派对话',
     modelId:
       typeof value.modelId === 'string' && value.modelId.trim().length > 0
         ? value.modelId
@@ -714,11 +714,11 @@ const messageForCloudPiError = (
       return '云端回答超时，请重试。';
     case 'UNAUTHENTICATED':
     case 'FORBIDDEN':
-      return '云 Pi 授权已失效，请重新授权。';
+      return '烤派授权已失效，请重新授权。';
     case 'NOT_FOUND':
-      return '这个云 Pi 会话已不存在或无法访问，请返回云 Pi 会话列表重新选择。';
+      return '这个烤派会话已不存在或无法访问，请返回烤派会话列表重新选择。';
     case 'CONFLICT':
-      return '这个云 Pi 会话正在回答，请先停止或等待完成。';
+      return '这个烤派会话正在回答，请先停止或等待完成。';
     case 'CANCELLED':
       return '本次云端回答已取消。';
     case 'EVENTS_EXPIRED':
@@ -808,7 +808,7 @@ const validateUploadMimeType = (attachment: ChatAttachment): string => {
     if (!SUPPORTED_UPLOAD_IMAGE_TYPES.has(mimeType)) {
       throw new RemoteHostError(
         'CLOUD_PI_ATTACHMENT_UNSUPPORTED',
-        '云 Pi 不支持这种图片格式，请选择 PNG、JPEG 或 WebP 图片。',
+        '烤派不支持这种图片格式，请选择 PNG、JPEG 或 WebP 图片。',
       );
     }
     return mimeType;
@@ -816,7 +816,7 @@ const validateUploadMimeType = (attachment: ChatAttachment): string => {
   if (!SUPPORTED_UPLOAD_TEXT_TYPES.has(mimeType)) {
     throw new RemoteHostError(
       'CLOUD_PI_ATTACHMENT_UNSUPPORTED',
-      '云 Pi 目前只支持 TXT、Markdown、CSV 或 JSON 文本文件。',
+      '烤派目前只支持 TXT、Markdown、CSV 或 JSON 文本文件。',
     );
   }
   return mimeType;
@@ -879,24 +879,24 @@ const validateAttachmentForUpload = (attachment: ChatAttachment): void => {
 
 const messageForUploadFailure = (status: number, code: string): string => {
   if (code === 'UNAUTHENTICATED' || status === 401) {
-    return '云 Pi 授权已失效，请重新完成授权后重试上传。';
+    return '烤派授权已失效，请重新完成授权后重试上传。';
   }
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') {
-    return '附件超过云 Pi 大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。';
+    return '附件超过烤派大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。';
   }
   if (status === 415 || code === 'UNSUPPORTED_MEDIA_TYPE') {
-    return '云 Pi 不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。';
+    return '烤派不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。';
   }
   if (status === 404 || code === 'NOT_FOUND') {
-    return '这个云 Pi 会话已不存在，请返回会话列表重新选择。';
+    return '这个烤派会话已不存在，请返回会话列表重新选择。';
   }
   if (status === 403 || code === 'FORBIDDEN') {
-    return '当前账号没有上传附件的权限，请重新完成云 Pi 授权。';
+    return '当前账号没有上传附件的权限，请重新完成烤派授权。';
   }
   if (status === 429 || code === 'RATE_LIMITED') {
     return '上传过于频繁，请稍后重试。';
   }
-  if (status >= 500) return '云 Pi 暂时无法接收附件，请稍后重试。';
+  if (status >= 500) return '烤派暂时无法接收附件，请稍后重试。';
   return '附件上传请求无效，请重新选择文件后重试。';
 };
 
@@ -905,7 +905,7 @@ const messageForModelSelectionFailure = (
   code: string,
 ): string => {
   if (code === 'UNAUTHENTICATED' || status === 401) {
-    return '云 Pi 授权已失效，请重新完成授权。';
+    return '烤派授权已失效，请重新完成授权。';
   }
   if (status === 400 || code === 'INVALID_REQUEST') {
     return '所选模型不可用，请重新选择模型。';
@@ -914,9 +914,9 @@ const messageForModelSelectionFailure = (
     return '所选模型已被停用，请选择其他可用模型。';
   }
   if (status === 404 || code === 'NOT_FOUND') {
-    return '这个云 Pi 会话已不存在，请返回会话列表重新选择。';
+    return '这个烤派会话已不存在，请返回会话列表重新选择。';
   }
-  if (status >= 500) return '云 Pi 暂时无法切换模型，请稍后重试。';
+  if (status >= 500) return '烤派暂时无法切换模型，请稍后重试。';
   return '暂时无法切换模型，请稍后重试。';
 };
 
@@ -1029,7 +1029,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (trimmed && trimmed.length > 80) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_TITLE',
-        '云 Pi 会话标题最多 80 个字符。',
+        '烤派会话标题最多 80 个字符。',
       );
     }
     const credential = await this.acquireCredential();
@@ -1164,7 +1164,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (conversation.modelId !== null && conversation.modelId !== normalized) {
       throw new RemoteHostError(
         'INVALID_RESPONSE',
-        '云 Pi 返回了与所选不一致的模型，请重新打开会话确认。',
+        '烤派返回了与所选不一致的模型，请重新打开会话确认。',
       );
     }
   }
@@ -1239,7 +1239,7 @@ export class CloudPiRuntime implements ConversationRuntime {
         } catch {
           throw new RemoteHostError(
             'INVALID_RESPONSE',
-            '云 Pi 返回了无法解析的附件响应。',
+            '烤派返回了无法解析的附件响应。',
             response.status,
           );
         }
@@ -1287,7 +1287,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (!MEMORY_ID_PATTERN.test(memoryId)) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_MEMORY',
-        '云 Pi 记忆编号无效。',
+        '烤派记忆编号无效。',
       );
     }
     const credential = await this.acquireCredential();
@@ -1312,7 +1312,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (input.trim().length === 0) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_REQUEST',
-        '请输入要发给云 Pi 的内容。',
+        '请输入要发给烤派的内容。',
       );
     }
     this.cancelActiveRun();
@@ -1512,7 +1512,7 @@ export class CloudPiRuntime implements ConversationRuntime {
             this.credentials.invalidate?.();
             throw new RemoteHostError(
               'CLOUD_PI_AUTHORIZATION_REVOKED',
-              '云 Pi 授权已失效，请重新授权。',
+              '烤派授权已失效，请重新授权。',
               error.status,
             );
           }
@@ -1691,7 +1691,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (!CONVERSATION_ID_PATTERN.test(sessionId)) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_CONVERSATION',
-        '云 Pi 会话编号无效，请返回云 Pi 会话列表重新选择。',
+        '烤派会话编号无效，请返回烤派会话列表重新选择。',
       );
     }
   }
@@ -1708,7 +1708,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       ) {
         throw new RemoteHostError(
           'CLOUD_PI_CREDENTIAL_INVALID',
-          '云 Pi 授权凭证无效，请重新授权。',
+          '烤派授权凭证无效，请重新授权。',
         );
       }
       return credential;
@@ -1723,7 +1723,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       }
       throw new RemoteHostError(
         'CLOUD_PI_AUTHORIZATION_UNAVAILABLE',
-        '暂时无法获取云 Pi 授权，请稍后重试。',
+        '暂时无法获取烤派授权，请稍后重试。',
       );
     }
   }
@@ -1762,7 +1762,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       }
       throw new RemoteHostError(
         'NETWORK_ERROR',
-        '无法连接 Mira Cloud Pi，请检查网络后重试。',
+        '无法连接烤派，请检查网络后重试。',
         undefined,
         error,
       );
@@ -1774,7 +1774,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     } catch (error) {
       throw new RemoteHostError(
         'NETWORK_ERROR',
-        '无法读取 Mira Cloud Pi 响应，请稍后重试。',
+        '无法读取烤派响应，请稍后重试。',
         response.status,
         error,
       );

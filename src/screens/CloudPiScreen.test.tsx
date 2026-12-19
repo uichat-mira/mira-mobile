@@ -1,8 +1,9 @@
 import React from 'react';
 import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
-import { Alert, AppState, Linking } from 'react-native';
+import { Alert, AppState } from 'react-native';
 
 import { CloudPiScreen } from './CloudPiScreen';
+import { CLOUD_APP_ENTRY_FALLBACK_NAME } from '../cloud/cloudAppEntry';
 
 const mockNavigate = jest.fn();
 const mockResolveBinding = jest.fn();
@@ -23,7 +24,7 @@ jest.mock('@react-navigation/native', () => {
 });
 
 jest.mock('../cloud/cloudPiCredentials', () => ({
-  CLOUD_PI_BINDING_URL: 'https://pi.6260381.xyz/oauth/start',
+  isCloudPiAccessError: () => false,
   cloudPiCredentialBroker: {
     resolveBinding: (...args: unknown[]) => mockResolveBinding(...args),
   },
@@ -128,47 +129,48 @@ describe('CloudPiScreen binding and memory UI', () => {
     appStateSpy.mockRestore();
   });
 
-  it('guides a signed-out user to Mira Cloud login', async () => {
+  it('guides a signed-out user to Mira Cloud login without hardcoded branding', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'signed_out',
-      message: '请先登录 Mira Cloud 账号后再使用云 Pi。',
+      message: '请先登录 Mira Cloud 账号后再使用烤派。',
     });
 
     const tree = await renderScreen();
+    const texts = collectText(tree);
 
-    expect(collectText(tree)).toContain('登录 Mira Cloud');
+    expect(texts).toContain('登录 Mira Cloud');
+    expect(texts).not.toContain('云 Pi');
     await pressByLabel(tree, '登录 Mira Cloud');
     expect(mockNavigate).toHaveBeenCalledWith('CloudAccount');
     await act(async () => tree.unmount());
   });
 
-  it('opens the scheme-A browser authorization and never fakes a bound state', async () => {
+  it('routes authorization only through Mira Cloud and never fakes a bound state', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权云 Pi 对话服务，请先完成云 Pi 授权。',
+      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
     });
-    const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
 
     const tree = await renderScreen();
-    expect(collectText(tree)).toContain('绑定云 Pi');
-    expect(collectText(tree)).not.toContain('已连接云 Pi');
+    const texts = collectText(tree);
+    expect(texts).toContain('尚未授权');
+    expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
+    expect(texts).not.toContain('去授权云 Pi');
+    expect(texts).not.toContain('云 Pi');
+    expect(texts).not.toContain('已连接');
 
-    await pressByLabel(tree, '去授权云 Pi');
+    await pressByLabel(tree, '前往 Mira Cloud');
+    expect(mockNavigate).toHaveBeenCalledWith('CloudAccount');
 
-    expect(openUrl).toHaveBeenCalledWith(
-      'https://pi.6260381.xyz/oauth/start',
-    );
-    expect(collectText(tree)).toContain(
-      '已在系统浏览器打开授权页；完成授权后返回 Mira，会自动复查。',
-    );
-    openUrl.mockRestore();
+    await pressByLabel(tree, '重新检查授权');
+    expect(mockResolveBinding).toHaveBeenLastCalledWith(true);
     await act(async () => tree.unmount());
   });
 
-  it('rechecks the directory when the user returns from browser authorization', async () => {
+  it('rechecks the directory when the user returns from Mira ID authorization', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权云 Pi 对话服务，请先完成云 Pi 授权。',
+      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
     });
     const listeners: Array<(state: string) => void> = [];
     appStateSpy.mockImplementation((event, listener) => {
@@ -179,13 +181,17 @@ describe('CloudPiScreen binding and memory UI', () => {
     });
 
     const tree = await renderScreen();
-    expect(collectText(tree)).toContain('绑定云 Pi');
+    expect(collectText(tree)).toContain('尚未授权');
     expect(mockResolveBinding).toHaveBeenCalledTimes(1);
 
     mockResolveBinding.mockResolvedValue({
       status: 'bound',
       accountId: 'account-a',
-      entry: { definition: { serviceId: 'conversation' } },
+      entry: {
+        appName: '烤派',
+        appIconUrl: 'https://app.example/icon.png',
+        definition: { serviceId: 'conversation' },
+      },
     });
     await act(async () => {
       listeners[0]?.('background');
@@ -196,14 +202,16 @@ describe('CloudPiScreen binding and memory UI', () => {
     });
 
     expect(mockResolveBinding).toHaveBeenLastCalledWith(true);
-    expect(collectText(tree)).toContain('已连接云 Pi');
+    const texts = collectText(tree);
+    expect(texts).toContain('烤派');
+    expect(texts).not.toContain('云 Pi');
     await act(async () => tree.unmount());
   });
 
   it('states that authorization is still incomplete when the foreground recheck stays unbound', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权云 Pi 对话服务，请先完成云 Pi 授权。',
+      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
     });
     const listeners: Array<(state: string) => void> = [];
     appStateSpy.mockImplementation((event, listener) => {
@@ -212,10 +220,8 @@ describe('CloudPiScreen binding and memory UI', () => {
       }
       return { remove: jest.fn() };
     });
-    const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
 
     const tree = await renderScreen();
-    await pressByLabel(tree, '去授权云 Pi');
     await act(async () => {
       listeners[0]?.('background');
       listeners[0]?.('active');
@@ -224,24 +230,28 @@ describe('CloudPiScreen binding and memory UI', () => {
       await Promise.resolve();
     });
 
-    expect(collectText(tree)).toContain(
-      '授权未完成，请确认已在浏览器中同意授权，然后重新检查。',
+    const texts = collectText(tree);
+    expect(texts).toContain(
+      '尚未检测到 Mira ID 授权，请在 Mira Cloud 完成应用授权后重新检查。',
     );
-    expect(collectText(tree)).not.toContain('已连接云 Pi');
-    openUrl.mockRestore();
+    expect(texts).not.toContain('已连接');
     await act(async () => tree.unmount());
   });
 
-  it('shows bound conversations and removes a deleted memory after confirmation', async () => {
+  it('shows authorized catalog metadata and removes a deleted memory after confirmation', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'bound',
       accountId: 'account-a',
-      entry: { definition: { serviceId: 'conversation' } },
+      entry: {
+        appName: '烤派',
+        appIconUrl: 'https://app.example/icon.png',
+        definition: { serviceId: 'conversation' },
+      },
     });
     mockListSessions.mockResolvedValue([
       {
         id: 'c-20261212T031501-a1b2c3',
-        title: '云 Pi 多轮会话',
+        title: '多轮会话',
         updatedAt: new Date('2026-12-12T03:15:01.000Z'),
         source: 'cloud-pi',
         messageCount: 4,
@@ -262,15 +272,17 @@ describe('CloudPiScreen binding and memory UI', () => {
 
     const tree = await renderScreen();
 
-    expect(collectText(tree)).toContain('已连接云 Pi');
-    expect(collectText(tree)).toContain('云 Pi 多轮会话');
-    expect(collectText(tree)).toContain('用户偏好简洁回答');
+    const texts = collectText(tree);
+    expect(texts).toContain('烤派');
+    expect(texts).toContain('多轮会话');
+    expect(texts).toContain('用户偏好简洁回答');
+    expect(texts).not.toContain('云 Pi');
 
-    await pressByLabel(tree, '删除这条云 Pi 记忆');
+    await pressByLabel(tree, '删除这条记忆');
 
     expect(alert).toHaveBeenCalledWith(
-      '删除云 Pi 记忆？',
-      '删除后，后续云 Pi 对话不再召回这条记忆；已有回答不会改写。',
+      '删除记忆？',
+      '删除后，后续 烤派 对话不再召回这条记忆；已有回答不会改写。',
       expect.any(Array),
     );
     const actions = alert.mock.calls[0][2] as Array<{
@@ -286,6 +298,24 @@ describe('CloudPiScreen binding and memory UI', () => {
     expect(mockDeleteMemory).toHaveBeenCalledWith(memory.memoryId);
     expect(collectText(tree)).not.toContain('用户偏好简洁回答');
     alert.mockRestore();
+    await act(async () => tree.unmount());
+  });
+
+  it('falls back to the product name when authorized metadata is missing', async () => {
+    mockResolveBinding.mockResolvedValue({
+      status: 'bound',
+      accountId: 'account-a',
+      entry: {
+        appName: null,
+        appIconUrl: null,
+        definition: { serviceId: 'conversation' },
+      },
+    });
+
+    const tree = await renderScreen();
+    const texts = collectText(tree);
+    expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
+    expect(texts).not.toContain('云 Pi');
     await act(async () => tree.unmount());
   });
 });
