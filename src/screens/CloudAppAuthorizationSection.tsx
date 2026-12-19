@@ -95,6 +95,16 @@ export function CloudAppAuthorizationSection() {
     return () => subscription.remove();
   }, [checkBinding]);
 
+  const handleAuthorize = useCallback(async () => {
+    authorizationAttemptedRef.current = true;
+    setMessage('已在系统浏览器打开 Mira ID 授权页；完成授权后返回 Mira，会自动复查。');
+    try {
+      await Linking.openURL(CLOUD_PI_BINDING_URL);
+    } catch (error) {
+      setMessage(errorMessage(error, '无法打开 Mira ID 授权页面，请稍后重试。'));
+    }
+  }, []);
+
   if (status !== 'signed_in' || !accountId) return null;
 
   const bound = binding?.status === 'bound';
@@ -109,16 +119,6 @@ export function CloudAppAuthorizationSection() {
         : binding?.status === 'unavailable'
           ? '暂时无法确认'
           : '未授权';
-
-  const handleAuthorize = useCallback(async () => {
-    authorizationAttemptedRef.current = true;
-    setMessage('已在系统浏览器打开 Mira ID 授权页；完成授权后返回 Mira，会自动复查。');
-    try {
-      await Linking.openURL(CLOUD_PI_BINDING_URL);
-    } catch (error) {
-      setMessage(errorMessage(error, '无法打开 Mira ID 授权页面，请稍后重试。'));
-    }
-  }, []);
 
   return (
     <View style={styles.section}>
