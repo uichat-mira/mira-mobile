@@ -281,21 +281,19 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     }
     return category;
   });
-  const categoryItems: CategoryItem[] = cloudAppEntry
-    ? [
-        ...baseCategoryItems.slice(0, 3),
-        {
-          id: 'cloud-app',
-          label: cloudAppEntry.title,
-          icon: Cloud,
-          interactive: true,
-          accessibilityLabel: cloudAppEntry.title,
-          onPress: handleOpenCloudApp,
-          iconUrl: cloudAppEntry.iconUrl,
-        },
-        ...baseCategoryItems.slice(3),
-      ]
-    : baseCategoryItems;
+  const categoryItems: CategoryItem[] = [
+    ...baseCategoryItems.slice(0, 3),
+    {
+      id: 'cloud-app',
+      label: cloudAppEntry.title,
+      icon: Cloud,
+      interactive: true,
+      accessibilityLabel: cloudAppEntry.title,
+      onPress: handleOpenCloudApp,
+      iconUrl: cloudAppEntry.iconUrl,
+    },
+    ...baseCategoryItems.slice(3),
+  ];
 
   const handleDiagnosticAction = useCallback(
     (action: RemoteConnectionDiagnosticAction) => {

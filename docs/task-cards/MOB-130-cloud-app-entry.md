@@ -49,3 +49,22 @@
 - 未运行模拟器 / 真机，未提供未授权态与已授权态截图或录屏；Android / iOS UI 实机验证留待
   设备环境确认。
 - 真实 Mira ID 已授权目录值与品牌图标资源属于上游注册数据，本卡不在手机端写死补偿。
+
+## 维护者修复（v0.5.10-dev）
+
+初版把抽屉入口改为"未授权即隐藏"并移除了浏览器授权按钮，导致已登录 Mira ID 但目录未返回
+绑定（或授权失效）的用户既看不到入口、也找不到授权界面。修复如下：
+
+- `src/cloud/useCloudAppEntry.ts`：抽屉入口始终可见；已授权时用目录 `appName` / `appIconUrl`
+  覆盖名称与头像，未授权或未登录时回退显示产品名「烤派」与通用图标，点击进入烤派页面。
+- `src/screens/CloudAccountScreen.tsx` 新增 `src/screens/CloudAppAuthorizationSection.tsx`：
+  在 Mira Cloud 账号页（`我的 Mira`）的「云端应用」区块展示烤派授权状态，未授权时提供
+  「去 Mira ID 授权烤派」按钮，打开 `CLOUD_PI_BINDING_URL`（`/oauth/start`）完成唯一授权入口；
+  回到前台自动强制刷新目录，授权成功后显示「已授权」。
+- `src/cloud/cloudPiCredentials.ts`：恢复导出 `CLOUD_PI_BINDING_URL`，仅由 Mira Cloud 账号页
+  使用。
+- `src/screens/CloudPiScreen.tsx`：页面重新获得焦点时强制重读目录，未授权时引导前往
+  Mira Cloud 的「云端应用」完成授权。
+- 测试：`CustomDrawer.test.tsx` 更新为入口常驻与目录元数据刷新；`CloudAccountScreen.test.tsx`
+  新增授权入口、打开授权页与回前台复查断言；`CloudPiScreen.test.tsx` 保持未授权引导 Mira Cloud。
+- 版本 bump 到 `0.5.10`（`package.json`、`package-lock.json`、iOS `project.pbxproj`、`Info.plist`）。
