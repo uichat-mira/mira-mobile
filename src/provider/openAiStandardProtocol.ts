@@ -58,17 +58,26 @@ export const isOpenAiStandardBaseUrl = (value: string): boolean => {
   }
 };
 
+const withoutStandardV1Suffix = (normalizedBaseUrl: string): string =>
+  normalizedBaseUrl.endsWith('/v1')
+    ? normalizedBaseUrl.slice(0, -3)
+    : normalizedBaseUrl;
+
 export const resolveOpenAiStandardEndpoint = (
   baseUrl: string,
   protocol: OpenAiStandardProtocol,
 ): string => {
-  const normalized = normalizeOpenAiStandardBaseUrl(baseUrl);
-  const withoutV1 = normalized.endsWith('/v1')
-    ? normalized.slice(0, -3)
-    : normalized;
+  const withoutV1 = withoutStandardV1Suffix(
+    normalizeOpenAiStandardBaseUrl(baseUrl),
+  );
   const suffix =
     protocol === 'openai-responses'
       ? '/v1/responses'
       : '/v1/chat/completions';
   return `${withoutV1}${suffix}`;
 };
+
+export const resolveOpenAiStandardModelsEndpoint = (
+  baseUrl: string,
+): string =>
+  `${withoutStandardV1Suffix(normalizeOpenAiStandardBaseUrl(baseUrl))}/v1/models`;
