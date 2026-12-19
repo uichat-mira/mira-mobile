@@ -1,7 +1,7 @@
 import type { CloudPiBindingState } from './cloudPiCredentials';
 
-/** Neutral label used when the Mira ID catalog has no application display name. */
-export const CLOUD_APP_ENTRY_FALLBACK_NAME = '云端应用';
+/** Product label used when the Mira ID catalog has no application display name. */
+export const CLOUD_APP_ENTRY_FALLBACK_NAME = '烤派';
 
 export interface CloudAppEntryProjection {
   readonly title: string;

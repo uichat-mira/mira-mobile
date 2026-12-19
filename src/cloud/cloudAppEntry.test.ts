@@ -43,7 +43,7 @@ describe('projectCloudAppEntry', () => {
     });
   });
 
-  it('uses neutral fallback metadata when the directory omits name and icon', () => {
+  it('falls back to the product name when the directory omits name and icon', () => {
     expect(projectCloudAppEntry({
       status: 'bound',
       accountId: 'account-a',

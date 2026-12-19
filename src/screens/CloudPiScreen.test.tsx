@@ -132,7 +132,7 @@ describe('CloudPiScreen binding and memory UI', () => {
   it('guides a signed-out user to Mira Cloud login without hardcoded branding', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'signed_out',
-      message: '请先登录 Mira Cloud 账号后再使用云端应用。',
+      message: '请先登录 Mira Cloud 账号后再使用烤派。',
     });
 
     const tree = await renderScreen();
@@ -148,7 +148,7 @@ describe('CloudPiScreen binding and memory UI', () => {
   it('routes authorization only through Mira Cloud and never fakes a bound state', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权该云端应用，请在 Mira Cloud 中完成授权。',
+      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
     });
 
     const tree = await renderScreen();
@@ -170,7 +170,7 @@ describe('CloudPiScreen binding and memory UI', () => {
   it('rechecks the directory when the user returns from Mira ID authorization', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权该云端应用，请在 Mira Cloud 中完成授权。',
+      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
     });
     const listeners: Array<(state: string) => void> = [];
     appStateSpy.mockImplementation((event, listener) => {
@@ -211,7 +211,7 @@ describe('CloudPiScreen binding and memory UI', () => {
   it('states that authorization is still incomplete when the foreground recheck stays unbound', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权该云端应用，请在 Mira Cloud 中完成授权。',
+      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
     });
     const listeners: Array<(state: string) => void> = [];
     appStateSpy.mockImplementation((event, listener) => {
@@ -301,7 +301,7 @@ describe('CloudPiScreen binding and memory UI', () => {
     await act(async () => tree.unmount());
   });
 
-  it('uses neutral fallback text when authorized metadata is missing', async () => {
+  it('falls back to the product name when authorized metadata is missing', async () => {
     mockResolveBinding.mockResolvedValue({
       status: 'bound',
       accountId: 'account-a',
@@ -316,7 +316,6 @@ describe('CloudPiScreen binding and memory UI', () => {
     const texts = collectText(tree);
     expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
     expect(texts).not.toContain('云 Pi');
-    expect(texts).not.toContain('烤派');
     await act(async () => tree.unmount());
   });
 });

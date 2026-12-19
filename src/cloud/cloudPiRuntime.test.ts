@@ -300,7 +300,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
       runtime.sendMessage(CONVERSATION_ID, '再来一次'),
     ).rejects.toMatchObject({
       code: 'CONFLICT',
-      message: '这个云 Pi 会话正在回答，请先停止或等待完成。',
+      message: '这个烤派会话正在回答，请先停止或等待完成。',
       status: 409,
     });
   });
@@ -562,7 +562,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     await expect(runtime.listSessions()).rejects.toMatchObject({
       code: 'UNAUTHENTICATED',
       status: 401,
-      message: '云 Pi 授权已失效，请重新授权。',
+      message: '烤派授权已失效，请重新授权。',
     });
     expect(credentialSource.invalidate).toHaveBeenCalled();
   });
@@ -750,14 +750,14 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     ).rejects.toMatchObject({
       status: 413,
       message:
-        '附件超过云 Pi 大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。',
+        '附件超过烤派大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。',
     });
     await expect(
       unsupported.uploadAttachment(CONVERSATION_ID, attachment),
     ).rejects.toMatchObject({
       status: 415,
       message:
-        '云 Pi 不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。',
+        '烤派不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。',
     });
   });
 

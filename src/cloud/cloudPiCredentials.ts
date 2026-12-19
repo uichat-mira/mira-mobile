@@ -112,12 +112,12 @@ interface SessionAuthority {
   deviceId: string | null;
 }
 
-const signedOutMessage = '请先登录 Mira Cloud 账号后再使用云端应用。';
+const signedOutMessage = '请先登录 Mira Cloud 账号后再使用烤派。';
 const notBoundMessage =
-  '当前 Mira ID 账号尚未授权该云端应用，请在 Mira Cloud 中完成授权。';
+  '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。';
 const catalogUnavailableMessage =
-  '暂时无法确认云端应用授权状态，请检查网络或稍后重试。';
-const revokedMessage = '云端应用授权已失效，请重新完成授权。';
+  '暂时无法确认烤派授权状态，请检查网络或稍后重试。';
+const revokedMessage = '烤派授权已失效，请重新完成授权。';
 
 const isConversationEntry = (entry: AccountServiceEntry): boolean => {
   const definition = entry.definition;
@@ -363,13 +363,13 @@ export class CloudPiCredentialBroker {
       if (error instanceof McpProtocolError) {
         throw new CloudPiCredentialError(
           'CLOUD_PI_CATALOG_UNAVAILABLE',
-          '暂时无法获取云端应用授权凭证，请稍后重试。',
+          '暂时无法获取烤派授权凭证，请稍后重试。',
           error.kind === 'network' || error.kind === 'unavailable',
         );
       }
       throw new CloudPiCredentialError(
         'CLOUD_PI_CREDENTIAL_INVALID',
-        '云端应用授权凭证无效，请重新授权。',
+        '烤派授权凭证无效，请重新授权。',
       );
     }
 
@@ -391,7 +391,7 @@ export class CloudPiCredentialBroker {
     ) {
       throw new CloudPiCredentialError(
         'CLOUD_PI_CREDENTIAL_INVALID',
-        '云端应用授权凭证与当前账号或设备不匹配，请重新授权。',
+        '烤派授权凭证与当前账号或设备不匹配，请重新授权。',
       );
     }
 

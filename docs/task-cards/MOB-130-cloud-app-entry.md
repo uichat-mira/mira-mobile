@@ -6,20 +6,26 @@
 - 手机端云端应用（Cloud Pi）授权入口统一收敛到 Mira ID（Mira Cloud 账号）现有界面；
   Mobile 不再写死云 Pi 名称、图标、抽屉类别或独立授权 URL。
 - Mira ID 已授权后，抽屉入口使用服务目录返回的 `appName` / `appIconUrl` 展示应用名称与
-  独立小头像；目录缺失元数据时使用中性文案与通用图标。
+  独立小头像；目录缺失元数据时回退为产品名「烤派」与通用图标。
+- 手机端用户可见的「云 Pi」/「云端应用」字样全部改名为「烤派」（含标题、按钮、确认框、
+  错误与空状态提示、无障碍标签、会话来源标签及测试断言）；历史 MOB-128/129 任务卡不改。
 
 ## 实现位置
 
 - `src/session/CustomDrawer.tsx`：移除写死的 `cloud-pi` /「云 Pi」类别；仅在 Mira ID
-  授权后展示由目录元数据驱动的云端应用入口，品牌头像复用 `loadPluginBrandIcon`。
-- `src/cloud/cloudAppEntry.ts`：单一入口投影，目录有名称/图标时原样呈现，缺失时中性回退，
-  未授权返回空入口。
+  授权后展示由目录元数据驱动的烤派入口，品牌头像复用 `loadPluginBrandIcon`。
+- `src/cloud/cloudAppEntry.ts`：单一入口投影，目录有名称/图标时原样呈现，缺失时回退为
+  「烤派」，未授权返回空入口。
 - `src/cloud/useCloudAppEntry.ts`：根据 Mira Cloud 登录状态读取授权绑定，并在挂载与回到
   前台时强制刷新目录，授权后入口自动出现；账号切换或退出时立即隐藏。
-- `src/screens/CloudPiScreen.tsx`：标题与应用文案改用同一份目录元数据或中性回退；移除独立
-  「去授权云 Pi」按钮、硬编码授权 URL 与 `Linking.openURL`，未授权时引导前往 Mira Cloud。
-- `src/cloud/cloudPiCredentials.ts`：移除不再使用的 `CLOUD_PI_BINDING_URL`，将用户可见
-  错误文案改为中性的「云端应用」；OAuth/ticket 解析与会话运行时逻辑保持不变。
+- `src/screens/CloudPiScreen.tsx`：标题与应用文案改用同一份目录元数据或回退为「烤派」；
+  移除独立「去授权云 Pi」按钮、硬编码授权 URL 与 `Linking.openURL`，未授权时引导前往
+  Mira Cloud。
+- `src/cloud/cloudPiCredentials.ts`：移除不再使用的 `CLOUD_PI_BINDING_URL`，用户可见错误
+  文案统一为「烤派」；OAuth/ticket 解析与会话运行时逻辑保持不变。
+- `src/cloud/cloudPiRuntime.ts`、`src/chat/chatSessionState.ts`、`src/screens/ChatScreen.tsx`、
+  `src/screens/SessionListScreen.tsx`、`src/screens/SessionSwipeRow.tsx`、
+  `src/session/SessionKindIcon.tsx`：用户可见「云 Pi」/「Mira Cloud Pi」文案改为「烤派」。
 
 ## 验证
 
@@ -28,12 +34,15 @@
 - `npx tsc --noEmit`：通过。
 - `npm run lint -- --quiet`：通过（0 errors）。
 - `npx jest --runInBand`：233 suites / 2118 tests 通过。
-- `src/cloud/cloudAppEntry.test.ts`：覆盖目录名称/头像投影、缺失元数据中性回退与未授权隐藏。
+- `src/cloud/cloudAppEntry.test.ts`：覆盖目录名称/头像投影、缺失元数据回退「烤派」与未授权隐藏。
 - `src/session/CustomDrawer.test.tsx`：覆盖未授权不显示入口、退出登录不请求目录、目录元数据
-  名称与头像渲染、中性回退、前台返回刷新及点击进入现有云端会话界面；确认抽屉无硬编码
+  名称与头像渲染、回退「烤派」、前台返回刷新及点击进入现有云端会话界面；确认抽屉无硬编码
   「云 Pi」类别。
 - `src/screens/CloudPiScreen.test.tsx`、`src/cloud/cloudPiCredentials.test.ts`：覆盖未授权仅
-  引导 Mira Cloud、无独立授权入口/URL、回前台复查与目录元数据标题展示。
+  引导 Mira Cloud、无独立授权入口/URL、回前台复查、目录元数据标题展示与用户可见「云 Pi」
+  文案清零。
+- 源码全量检索确认：`src/` 内不再存在用户可见的「云 Pi」/「云端应用」/「Mira Cloud Pi」中文文案，
+  仅保留测试中的负向断言与内部英文错误信息。
 
 未完成：
 

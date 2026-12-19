@@ -441,7 +441,7 @@ describe('CustomDrawer cloud application entry', () => {
     await act(async () => tree.unmount());
   });
 
-  it('uses neutral fallback metadata instead of a hardcoded product name', async () => {
+  it('falls back to the product name when catalog metadata is missing', async () => {
     mockResolveBinding.mockResolvedValue(
       boundBinding({ appName: null, appIconUrl: null }),
     );
@@ -450,7 +450,6 @@ describe('CustomDrawer cloud application entry', () => {
     const texts = collectText(tree);
     expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
     expect(texts).not.toContain('云 Pi');
-    expect(texts).not.toContain('烤派');
     expect(loadPluginBrandIcon).not.toHaveBeenCalled();
     expect(tree.root.findAll(
       node =>

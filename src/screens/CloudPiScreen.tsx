@@ -87,7 +87,7 @@ export function CloudPiScreen() {
     if (accessFailure) {
       const message = errorMessage(
         accessFailure.reason,
-        '云端应用授权已失效，请重新完成授权。',
+        '烤派授权已失效，请重新完成授权。',
       );
       const code = errorCode(accessFailure.reason);
       setSessions([]);
@@ -148,7 +148,7 @@ export function CloudPiScreen() {
       } catch (error) {
         setBinding({
           status: 'unavailable',
-          message: errorMessage(error, '无法确认云端应用授权状态，请稍后重试。'),
+          message: errorMessage(error, '无法确认烤派授权状态，请稍后重试。'),
           retryable: true,
         });
         setSessions([]);
@@ -197,7 +197,7 @@ export function CloudPiScreen() {
     } catch (error) {
       Alert.alert(
         '无法新建对话',
-        errorMessage(error, '请检查云端应用授权和网络后重试。'),
+        errorMessage(error, '请检查烤派授权和网络后重试。'),
       );
     } finally {
       setBusyAction(null);
@@ -322,7 +322,7 @@ export function CloudPiScreen() {
             {appTitle} 尚未由当前 Mira ID 账号授权。请前往 Mira Cloud 完成应用授权，然后返回本页重新检查。
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            多轮对话与跨会话记忆只保存在云端应用账号下。
+            多轮对话与跨会话记忆只保存在烤派账号下。
           </Text>
           {bindingMessage ? (
             <Text style={[styles.message, { color: colors.status.warning }]}>
