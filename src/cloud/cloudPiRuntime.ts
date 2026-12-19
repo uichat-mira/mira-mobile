@@ -25,6 +25,46 @@ import {
 
 const RUN_ID_PATTERN = /^r-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const CONVERSATION_ID_PATTERN = /^c-\d{8}T\d{6}-[a-z0-9]{6}$/u;
+const CLOUD_AGENT_SESSION_PREFIX = 'cloud-pi::';
+
+export interface CloudPiSessionScope {
+  appId: string;
+  baseUrl: string;
+  conversationId: string;
+}
+
+/**
+ * Multi-server cloud-pi sessions embed their server scope in the session id so
+ * chat navigation and cold restore can route to the owning runtime without a
+ * separate persisted mapping.
+ */
+export const encodeCloudPiSessionId = (
+  agentAppId: string | null | undefined,
+  baseUrl: string,
+  conversationId: string,
+): string =>
+  agentAppId
+    ? `${CLOUD_AGENT_SESSION_PREFIX}${encodeURIComponent(agentAppId)}::${encodeURIComponent(baseUrl)}::${conversationId}`
+    : conversationId;
+
+export const parseCloudPiSessionId = (
+  sessionId: string,
+): CloudPiSessionScope | null => {
+  if (!sessionId.startsWith(CLOUD_AGENT_SESSION_PREFIX)) return null;
+  const parts = sessionId.split('::');
+  if (parts.length !== 4) return null;
+  try {
+    const appId = decodeURIComponent(parts[1]);
+    const baseUrl = decodeURIComponent(parts[2]);
+    const conversationId = parts[3];
+    if (!appId || !baseUrl || !CONVERSATION_ID_PATTERN.test(conversationId)) {
+      return null;
+    }
+    return { appId, baseUrl, conversationId };
+  } catch {
+    return null;
+  }
+};
 const MEMORY_ID_PATTERN = /^m-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const ATTACHMENT_ID_PATTERN = /^att-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const DEFAULT_RECONNECT_ATTEMPTS = 8;
@@ -168,6 +208,8 @@ export type CloudPiSseTransport = <T>(
 
 export interface CloudPiRuntimeOptions {
   baseUrl?: string;
+  /** Mira ID catalog appId of the connected cloud-pi server. */
+  agentAppId?: string;
   credentials?: CloudPiCredentialSource;
   /** Injected for tests; production uses the existing XHR SSE client. */
   openSse?: CloudPiSseTransport;
@@ -967,8 +1009,11 @@ const defaultUploadTransport: CloudPiUploadTransport = async (request) => {
   }
 };
 
-const toSession = (conversation: CloudPiConversation): Session => ({
-  id: conversation.conversationId,
+const toSession = (
+  conversation: CloudPiConversation,
+  id: string = conversation.conversationId,
+): Session => ({
+  id,
   title: conversation.title,
   updatedAt: conversation.updatedAt,
   source: 'cloud-pi',
@@ -990,6 +1035,7 @@ export class CloudPiRuntime implements ConversationRuntime {
   readonly supportsAgent = false;
 
   private readonly baseUrl: string;
+  private readonly agentAppId: string | null;
   private readonly credentials: CloudPiCredentialSource;
   private readonly openSse: CloudPiSseTransport;
   private readonly fetchImpl: typeof fetch;
@@ -1010,6 +1056,7 @@ export class CloudPiRuntime implements ConversationRuntime {
 
   constructor(options: CloudPiRuntimeOptions = {}) {
     this.baseUrl = normalizeBaseUrl(options.baseUrl ?? CLOUD_PI_BASE_URL);
+    this.agentAppId = options.agentAppId ?? null;
     this.credentials = options.credentials ?? cloudPiCredentialBroker;
     this.openSse = options.openSse ?? openPostSse;
     this.fetchImpl = options.fetch ?? fetch;
@@ -1042,7 +1089,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       },
       parseConversation,
     );
-    return toSession(conversation);
+    return this.toSession(conversation);
   }
 
   async listSessions(): Promise<Session[]> {
@@ -1053,28 +1100,28 @@ export class CloudPiRuntime implements ConversationRuntime {
       parseConversationList,
     );
     return conversations
-      .map(toSession)
+      .map(conversation => this.toSession(conversation))
       .sort(
         (left, right) => right.updatedAt.getTime() - left.updatedAt.getTime(),
       );
   }
 
   async getSession(sessionId: string): Promise<Session> {
-    this.assertConversationId(sessionId);
+    const conversationId = this.rawConversationId(sessionId);
     const credential = await this.acquireCredential();
     const conversation = await this.requestJson(
-      `/conversations/${encodeURIComponent(sessionId)}`,
+      `/conversations/${encodeURIComponent(conversationId)}`,
       { method: 'GET', token: credential.token },
       parseConversation,
     );
-    return toSession(conversation);
+    return this.toSession(conversation);
   }
 
   async getMessages(sessionId: string): Promise<ChatMessage[]> {
-    this.assertConversationId(sessionId);
+    const conversationId = this.rawConversationId(sessionId);
     const credential = await this.acquireCredential();
     const messages = await this.requestJson(
-      `/conversations/${encodeURIComponent(sessionId)}/messages?limit=100`,
+      `/conversations/${encodeURIComponent(conversationId)}/messages?limit=100`,
       { method: 'GET', token: credential.token },
       parseMessages,
     );
@@ -1100,7 +1147,7 @@ export class CloudPiRuntime implements ConversationRuntime {
   async listConversationModels(
     sessionId: string,
   ): Promise<ConversationModelOption[]> {
-    this.assertConversationId(sessionId);
+    const conversationId = this.rawConversationId(sessionId);
     const credential = await this.acquireCredential();
     const [models, conversation] = await Promise.all([
       this.requestJson(
@@ -1109,7 +1156,7 @@ export class CloudPiRuntime implements ConversationRuntime {
         parseModels,
       ),
       this.requestJson(
-        `/conversations/${encodeURIComponent(sessionId)}`,
+        `/conversations/${encodeURIComponent(conversationId)}`,
         { method: 'GET', token: credential.token },
         parseConversation,
       ),
@@ -1130,7 +1177,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     sessionId: string,
     modelId: string,
   ): Promise<void> {
-    this.assertConversationId(sessionId);
+    const conversationId = this.rawConversationId(sessionId);
     const normalized = modelId.trim();
     if (normalized.length === 0 || normalized.length > 200) {
       throw new RemoteHostError(
@@ -1142,7 +1189,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     let conversation: CloudPiConversation;
     try {
       conversation = await this.requestJson(
-        `/conversations/${encodeURIComponent(sessionId)}`,
+        `/conversations/${encodeURIComponent(conversationId)}`,
         {
           method: 'PATCH',
           token: credential.token,
@@ -1174,7 +1221,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     attachment: ChatAttachment,
     options: RuntimeAttachmentUploadOptions = {},
   ): Promise<CloudPiUploadedAttachment> {
-    this.assertConversationId(sessionId);
+    const conversationId = this.rawConversationId(sessionId);
     validateAttachmentForUpload(attachment);
     const part = uploadPartFor(attachment);
     const controller = options.signal ? null : new AbortController();
@@ -1190,7 +1237,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       try {
         response = await this.uploadTransport({
           url: `${this.baseUrl}/conversations/${encodeURIComponent(
-            sessionId,
+            conversationId,
           )}/attachments`,
           token: credential.token,
           part,
@@ -1253,11 +1300,11 @@ export class CloudPiRuntime implements ConversationRuntime {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    this.assertConversationId(sessionId);
+    const conversationId = this.rawConversationId(sessionId);
     const credential = await this.acquireCredential();
     try {
       await this.requestJson(
-        `/conversations/${encodeURIComponent(sessionId)}`,
+        `/conversations/${encodeURIComponent(conversationId)}`,
         { method: 'DELETE', token: credential.token },
         () => undefined,
       );
@@ -1308,7 +1355,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     input: string,
     options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>> {
-    this.assertConversationId(sessionId);
+    const conversationId = this.rawConversationId(sessionId);
     if (input.trim().length === 0) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_REQUEST',
@@ -1351,7 +1398,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       }
 
       const created = await this.requestJson(
-        `/conversations/${encodeURIComponent(sessionId)}/messages`,
+        `/conversations/${encodeURIComponent(conversationId)}/messages`,
         {
           method: 'POST',
           token: credential.token,
@@ -1687,13 +1734,38 @@ export class CloudPiRuntime implements ConversationRuntime {
     }
   }
 
-  private assertConversationId(sessionId: string): void {
+  private toSession(conversation: CloudPiConversation): Session {
+    return toSession(
+      conversation,
+      encodeCloudPiSessionId(
+        this.agentAppId,
+        this.baseUrl,
+        conversation.conversationId,
+      ),
+    );
+  }
+
+  private rawConversationId(sessionId: string): string {
+    const parsed = parseCloudPiSessionId(sessionId);
+    if (parsed) {
+      if (
+        (this.agentAppId !== null && parsed.appId !== this.agentAppId) ||
+        normalizeBaseUrl(parsed.baseUrl) !== this.baseUrl
+      ) {
+        throw new RemoteHostError(
+          'CLOUD_PI_INVALID_CONVERSATION',
+          '烤派会话不属于当前烤派服务，请返回烤派会话列表重新选择。',
+        );
+      }
+      return parsed.conversationId;
+    }
     if (!CONVERSATION_ID_PATTERN.test(sessionId)) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_CONVERSATION',
         '烤派会话编号无效，请返回烤派会话列表重新选择。',
       );
     }
+    return sessionId;
   }
 
   private async acquireCredential(

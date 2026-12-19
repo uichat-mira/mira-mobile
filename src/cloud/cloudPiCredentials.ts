@@ -14,23 +14,21 @@ import {
 } from './cloudSessionStore';
 
 /**
- * Mira Cloud Pi conversation + memory service (AGT-117 / MOB-128).
+ * Mira Cloud Pi conversation + memory service (AGT-117 / MOB-128 / MOB-130).
  *
- * The service is declared by cloud-pi as a non-MCP HTTP service:
- * `serviceId=conversation`, `resource=<origin>/v1`, `scope=conversation`.
- * Credentials are short-lived Mira ID instance tickets, never the Cloud
- * Session. Every new run must acquire a fresh ticket, so this module deliberately
- * keeps no credential cache.
+ * Cloud agents are discovered from the Mira ID cloud-agent directory
+ * (`GET /v1/cloud-agents`). Any signed-in account sees every cloud-pi server
+ * that has joined Cloud Auth, with no separate application authorization step.
+ * Credentials remain short-lived Mira ID instance tickets, never the Cloud
+ * Session. Every new run must acquire a fresh ticket.
  */
 export const CLOUD_PI_PUBLIC_ORIGIN = 'https://pi.6260381.xyz';
 export const CLOUD_PI_BASE_URL = `${CLOUD_PI_PUBLIC_ORIGIN}/v1`;
-export const CLOUD_PI_APP_ID = 'cloud-pi-6260381';
+export const CLOUD_PI_APP_ID = 'app-cloud-pi-6260381';
 export const CLOUD_PI_SERVICE_ID = 'conversation';
 export const CLOUD_PI_SCOPE = 'conversation';
 export const CLOUD_PI_RESOURCE = `${CLOUD_PI_PUBLIC_ORIGIN}/v1`;
 export const CLOUD_PI_ENDPOINT = `${CLOUD_PI_PUBLIC_ORIGIN}/v1/conversations`;
-/** Mira ID application authorization page opened from the Mira Cloud account screen. */
-export const CLOUD_PI_BINDING_URL = `${CLOUD_PI_PUBLIC_ORIGIN}/oauth/start`;
 
 export type CloudPiCredentialErrorCode =
   | 'CLOUD_PI_SIGNED_OUT'
@@ -75,13 +73,13 @@ export const isCloudPiAccessError = (error: unknown): boolean => {
   return status === 401 || status === 403;
 };
 
-export type CloudPiBindingState =
+export type CloudPiAgentsState =
   | { status: 'signed_out'; message: string }
-  | { status: 'not_bound'; message: string }
+  | { status: 'empty' }
   | {
-      status: 'bound';
-      entry: AccountServiceEntry;
+      status: 'ready';
       accountId: string;
+      agents: AccountServiceEntry[];
     }
   | { status: 'unavailable'; message: string; retryable: boolean };
 
@@ -115,22 +113,25 @@ interface SessionAuthority {
 }
 
 const signedOutMessage = '请先登录 Mira Cloud 账号后再使用烤派。';
-const notBoundMessage =
-  '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。';
+const noAgentsMessage = '当前 Mira ID 账号下没有已接入的烤派。';
 const catalogUnavailableMessage =
-  '暂时无法确认烤派授权状态，请检查网络或稍后重试。';
-const revokedMessage = '烤派授权已失效，请重新完成授权。';
+  '暂时无法确认烤派接入状态，请检查网络或稍后重试。';
+const revokedMessage = '烤派服务凭据已失效，请稍后重试。';
 
-const isConversationEntry = (entry: AccountServiceEntry): boolean => {
+/**
+ * A cloud agent is any non-MCP declaration of the conversation service that
+ * targets mobile. The directory returns one entry per connected cloud-pi
+ * server; no appId / origin is hardcoded here.
+ */
+export const isCloudPiConversationEntry = (
+  entry: AccountServiceEntry,
+): boolean => {
   const definition = entry.definition;
   return (
-    definition.appId === CLOUD_PI_APP_ID &&
     definition.serviceId === CLOUD_PI_SERVICE_ID &&
     definition.type !== 'mcp' &&
     (definition.protocol.name === 'http' ||
       definition.protocol.name === 'agent') &&
-    definition.resource === CLOUD_PI_RESOURCE &&
-    definition.protocol.endpoint === CLOUD_PI_ENDPOINT &&
     definition.scopes.includes(CLOUD_PI_SCOPE) &&
     (definition.targets === undefined ||
       definition.targets.includes('mobile'))
@@ -163,9 +164,9 @@ const rejectCatalogError = (error: unknown): never => {
 };
 
 /**
- * Owns Mira ID account/session validation, the declared conversation service
- * lookup and one fresh instance ticket per call. The runtime and the binding UI
- * share this boundary instead of each reading the directory or ticket routes.
+ * Owns Mira ID account/session validation, cloud-agent directory lookup and one
+ * fresh instance ticket per call. Multiple cloud-pi servers are supported by
+ * addressing the exact `appId` discovered from Mira ID.
  */
 export class CloudPiCredentialBroker {
   private readonly loadSession: () => Promise<StoredCloudSession | null>;
@@ -202,6 +203,7 @@ export class CloudPiCredentialBroker {
         fetchImpl: this.fetchImpl,
         now: this.now,
         timeoutMs: this.timeoutMs,
+        catalogKind: 'cloud-agents',
       });
     this.credentialRequester =
       options.credentialRequester ?? requestAccountServiceCredential;
@@ -247,10 +249,10 @@ export class CloudPiCredentialBroker {
     };
   }
 
-  private async entryFor(
+  private async entriesFor(
     authority: SessionAuthority,
     force: boolean,
-  ): Promise<AccountServiceEntry> {
+  ): Promise<AccountServiceEntry[]> {
     let entries: readonly AccountServiceEntry[];
     try {
       entries = await this.catalog.load({
@@ -261,14 +263,7 @@ export class CloudPiCredentialBroker {
     } catch (error) {
       throw rejectCatalogError(error);
     }
-    const entry = entries.find(isConversationEntry);
-    if (!entry) {
-      throw new CloudPiCredentialError(
-        'CLOUD_PI_NOT_BOUND',
-        notBoundMessage,
-      );
-    }
-    return entry;
+    return entries.filter(isCloudPiConversationEntry);
   }
 
   private credentialOptions(
@@ -283,19 +278,17 @@ export class CloudPiCredentialBroker {
     };
   }
 
-  /** UI-facing state. Catalog failures stay explicit instead of pretending success. */
-  async resolveBinding(force = false): Promise<CloudPiBindingState> {
+  /** UI-facing cloud-agent list. Empty when no cloud-pi server has joined. */
+  async resolveAgents(force = false): Promise<CloudPiAgentsState> {
     try {
       const authority = await this.sessionAuthority();
-      const entry = await this.entryFor(authority, force);
-      return { status: 'bound', entry, accountId: authority.accountId };
+      const agents = await this.entriesFor(authority, force);
+      if (agents.length === 0) return { status: 'empty' };
+      return { status: 'ready', accountId: authority.accountId, agents };
     } catch (error) {
       if (error instanceof CloudPiCredentialError) {
         if (error.code === 'CLOUD_PI_SIGNED_OUT') {
           return { status: 'signed_out', message: error.message };
-        }
-        if (error.code === 'CLOUD_PI_NOT_BOUND') {
-          return { status: 'not_bound', message: error.message };
         }
         return {
           status: 'unavailable',
@@ -311,27 +304,27 @@ export class CloudPiCredentialBroker {
     }
   }
 
-  /**
-   * Returns a ticket issued for this exact catalog revision. The caller must
-   * discard it after the run; a cached ticket is never reused across runs.
-   */
-  async acquire(signal?: AbortSignal): Promise<CloudPiIssuedCredential> {
-    const authority = await this.sessionAuthority();
-    let entry: AccountServiceEntry;
-    try {
-      entry = await this.entryFor(authority, false);
-    } catch (error) {
-      if (
-        error instanceof CloudPiCredentialError &&
-        error.code === 'CLOUD_PI_NOT_BOUND'
-      ) {
-        // The directory may have changed after the 5-minute catalog window.
-        entry = await this.entryFor(authority, true);
-      } else {
-        throw error;
-      }
+  private async entryForAgent(
+    authority: SessionAuthority,
+    appId: string,
+  ): Promise<AccountServiceEntry> {
+    let agents = await this.entriesFor(authority, false);
+    let entry = agents.find((agent) => agent.definition.appId === appId);
+    if (!entry) {
+      agents = await this.entriesFor(authority, true);
+      entry = agents.find((agent) => agent.definition.appId === appId);
     }
+    if (!entry) {
+      throw new CloudPiCredentialError('CLOUD_PI_NOT_BOUND', noAgentsMessage);
+    }
+    return entry;
+  }
 
+  private async issue(
+    authority: SessionAuthority,
+    entry: AccountServiceEntry,
+    signal?: AbortSignal,
+  ): Promise<CloudPiIssuedCredential> {
     let credential: IssuedAccountServiceCredential;
     try {
       credential = await this.credentialRequester(
@@ -365,13 +358,13 @@ export class CloudPiCredentialBroker {
       if (error instanceof McpProtocolError) {
         throw new CloudPiCredentialError(
           'CLOUD_PI_CATALOG_UNAVAILABLE',
-          '暂时无法获取烤派授权凭证，请稍后重试。',
+          '暂时无法获取烤派凭证，请稍后重试。',
           error.kind === 'network' || error.kind === 'unavailable',
         );
       }
       throw new CloudPiCredentialError(
         'CLOUD_PI_CREDENTIAL_INVALID',
-        '烤派授权凭证无效，请重新授权。',
+        '烤派凭证无效，请稍后重试。',
       );
     }
 
@@ -388,12 +381,14 @@ export class CloudPiCredentialBroker {
       (currentDevice !== undefined &&
         currentDevice !== null &&
         credential.claims.deviceId !== currentDevice) ||
-      !credential.claims.scopes.includes(CLOUD_PI_SCOPE) ||
+      !entry.definition.scopes.every((scope) =>
+        credential.claims.scopes.includes(scope),
+      ) ||
       !(Date.parse(credential.expiresAt) > this.now())
     ) {
       throw new CloudPiCredentialError(
         'CLOUD_PI_CREDENTIAL_INVALID',
-        '烤派授权凭证与当前账号或设备不匹配，请重新授权。',
+        '烤派凭证与当前账号或设备不匹配，请稍后重试。',
       );
     }
 
@@ -404,6 +399,28 @@ export class CloudPiCredentialBroker {
       resource: credential.resource,
       entry,
     };
+  }
+
+  /** Issues a fresh ticket for one specific discovered cloud-pi server. */
+  async acquireForAgent(
+    appId: string,
+    signal?: AbortSignal,
+  ): Promise<CloudPiIssuedCredential> {
+    const authority = await this.sessionAuthority();
+    const entry = await this.entryForAgent(authority, appId);
+    return this.issue(authority, entry, signal);
+  }
+
+  /** Compatibility for the single default runtime/tests: first cloud agent. */
+  async acquire(signal?: AbortSignal): Promise<CloudPiIssuedCredential> {
+    const authority = await this.sessionAuthority();
+    let agents = await this.entriesFor(authority, false);
+    if (agents.length === 0) agents = await this.entriesFor(authority, true);
+    const entry = agents[0];
+    if (!entry) {
+      throw new CloudPiCredentialError('CLOUD_PI_NOT_BOUND', noAgentsMessage);
+    }
+    return this.issue(authority, entry, signal);
   }
 }
 

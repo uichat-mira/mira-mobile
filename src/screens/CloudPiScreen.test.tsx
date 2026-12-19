@@ -6,17 +6,21 @@ import { CloudPiScreen } from './CloudPiScreen';
 import { CLOUD_APP_ENTRY_FALLBACK_NAME } from '../cloud/cloudAppEntry';
 
 const mockNavigate = jest.fn();
-const mockResolveBinding = jest.fn();
+const mockRefreshCloudPiAgents = jest.fn();
+const mockCloudPiRuntimeFor = jest.fn();
+const mockRuntimeForSession = jest.fn();
 const mockListSessions = jest.fn();
 const mockListMemory = jest.fn();
 const mockDeleteSession = jest.fn();
 const mockDeleteMemory = jest.fn();
 const mockCreateSession = jest.fn();
+let mockRouteParams: { appId?: string } = {};
 
 jest.mock('@react-navigation/native', () => {
   const ReactModule = require('react');
   return {
     useNavigation: () => ({ navigate: mockNavigate, goBack: jest.fn() }),
+    useRoute: () => ({ params: mockRouteParams }),
     useFocusEffect: (callback: () => void) => {
       ReactModule.useEffect(callback, [callback]);
     },
@@ -25,19 +29,14 @@ jest.mock('@react-navigation/native', () => {
 
 jest.mock('../cloud/cloudPiCredentials', () => ({
   isCloudPiAccessError: () => false,
-  cloudPiCredentialBroker: {
-    resolveBinding: (...args: unknown[]) => mockResolveBinding(...args),
-  },
 }));
 
 jest.mock('../runtime/runtimeRegistry', () => ({
   runtimeRegistry: {
-    cloudPi: {
-      listSessions: (...args: unknown[]) => mockListSessions(...args),
-      listMemory: (...args: unknown[]) => mockListMemory(...args),
-      deleteSession: (...args: unknown[]) => mockDeleteSession(...args),
-      deleteMemory: (...args: unknown[]) => mockDeleteMemory(...args),
-    },
+    refreshCloudPiAgents: (...args: unknown[]) =>
+      mockRefreshCloudPiAgents(...args),
+    cloudPiRuntimeFor: (...args: unknown[]) => mockCloudPiRuntimeFor(...args),
+    runtimeForSession: (...args: unknown[]) => mockRuntimeForSession(...args),
     createCloudPiSession: (...args: unknown[]) => mockCreateSession(...args),
   },
 }));
@@ -107,7 +106,46 @@ const pressByLabel = async (tree: ReactTestRenderer, label: string) => {
   });
 };
 
-describe('CloudPiScreen binding and memory UI', () => {
+const agentEntry = (
+  appId: string,
+  appName: string | null,
+  appIconUrl: string | null = null,
+) => ({
+  definition: {
+    appId,
+    serviceId: 'conversation',
+    projectId: 'cloud-pi',
+    displayName: '对话服务',
+    type: 'http',
+    protocol: {
+      name: 'http',
+      version: '1',
+      endpoint: 'https://pi.example/v1/conversations',
+    },
+    resource: 'https://pi.example/v1',
+    scopes: ['conversation'],
+    targets: ['mobile'],
+  },
+  appName,
+  appIconUrl,
+  revision: 1,
+  manifestRevision: 1,
+});
+
+const ready = (agents: unknown[]) => ({
+  status: 'ready' as const,
+  accountId: 'account-a',
+  agents,
+});
+
+const runtime = () => ({
+  listSessions: (...args: unknown[]) => mockListSessions(...args),
+  listMemory: (...args: unknown[]) => mockListMemory(...args),
+  deleteSession: (...args: unknown[]) => mockDeleteSession(...args),
+  deleteMemory: (...args: unknown[]) => mockDeleteMemory(...args),
+});
+
+describe('CloudPiScreen multi server cloud agents', () => {
   let appStateSpy: jest.SpyInstance;
 
   beforeEach(() => {
@@ -115,14 +153,21 @@ describe('CloudPiScreen binding and memory UI', () => {
       .spyOn(AppState, 'addEventListener')
       .mockImplementation(() => ({ remove: jest.fn() }));
     mockNavigate.mockReset();
-    mockResolveBinding.mockReset();
+    mockRefreshCloudPiAgents.mockReset();
+    mockCloudPiRuntimeFor.mockReset();
+    mockRuntimeForSession.mockReset();
     mockListSessions.mockReset();
     mockListMemory.mockReset();
     mockDeleteSession.mockReset();
     mockDeleteMemory.mockReset();
     mockCreateSession.mockReset();
+    mockRouteParams = {};
     mockListSessions.mockResolvedValue([]);
     mockListMemory.mockResolvedValue([]);
+    mockCloudPiRuntimeFor.mockReturnValue(runtime());
+    mockRuntimeForSession.mockReturnValue({
+      deleteSession: (...args: unknown[]) => mockDeleteSession(...args),
+    });
   });
 
   afterEach(() => {
@@ -130,7 +175,7 @@ describe('CloudPiScreen binding and memory UI', () => {
   });
 
   it('guides a signed-out user to Mira Cloud login without hardcoded branding', async () => {
-    mockResolveBinding.mockResolvedValue({
+    mockRefreshCloudPiAgents.mockResolvedValue({
       status: 'signed_out',
       message: '请先登录 Mira Cloud 账号后再使用烤派。',
     });
@@ -145,112 +190,77 @@ describe('CloudPiScreen binding and memory UI', () => {
     await act(async () => tree.unmount());
   });
 
-  it('routes authorization only through Mira Cloud and never fakes a bound state', async () => {
-    mockResolveBinding.mockResolvedValue({
-      status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
-    });
+  it('states plainly that no cloud-pi server is connected and never asks for authorization', async () => {
+    mockRefreshCloudPiAgents.mockResolvedValue({ status: 'empty' });
 
     const tree = await renderScreen();
     const texts = collectText(tree);
-    expect(texts).toContain('尚未授权');
-    expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
-    expect(texts).not.toContain('去授权云 Pi');
+
+    expect(texts).toContain('尚未接入烤派');
+    expect(texts).not.toContain('尚未授权');
+    expect(texts).not.toContain('去 Mira ID 授权烤派');
     expect(texts).not.toContain('云 Pi');
-    expect(texts).not.toContain('已连接');
-
-    await pressByLabel(tree, '前往 Mira Cloud');
-    expect(mockNavigate).toHaveBeenCalledWith('CloudAccount');
-
-    await pressByLabel(tree, '重新检查授权');
-    expect(mockResolveBinding).toHaveBeenLastCalledWith(true);
+    await pressByLabel(tree, '重新读取烤派');
+    expect(mockRefreshCloudPiAgents).toHaveBeenLastCalledWith(true);
     await act(async () => tree.unmount());
   });
 
-  it('rechecks the directory when the user returns from Mira ID authorization', async () => {
-    mockResolveBinding.mockResolvedValue({
-      status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
-    });
-    const listeners: Array<(state: string) => void> = [];
-    appStateSpy.mockImplementation((event, listener) => {
-      if (event === 'change') {
-        listeners.push(listener as (state: string) => void);
-      }
-      return { remove: jest.fn() };
+  it('opens the requested server among multiple connected cloud-pi agents', async () => {
+    mockRouteParams = { appId: 'app-cloud-pi-0002' };
+    mockRefreshCloudPiAgents.mockResolvedValue(
+      ready([
+        agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi'),
+        agentEntry('app-cloud-pi-0002', 'Mira Cloud Pi'),
+      ]),
+    );
+    mockCreateSession.mockResolvedValue({
+      id: 'cloud-pi::app-cloud-pi-0002::x::c-20261212T031501-a1b2c3',
+      title: '新会话',
+      updatedAt: new Date('2026-12-12T03:15:01.000Z'),
+      source: 'cloud-pi',
+      messageCount: 0,
     });
 
     const tree = await renderScreen();
-    expect(collectText(tree)).toContain('尚未授权');
-    expect(mockResolveBinding).toHaveBeenCalledTimes(1);
 
-    mockResolveBinding.mockResolvedValue({
-      status: 'bound',
-      accountId: 'account-a',
-      entry: {
-        appName: '烤派',
-        appIconUrl: 'https://app.example/icon.png',
-        definition: { serviceId: 'conversation' },
-      },
-    });
-    await act(async () => {
-      listeners[0]?.('background');
-      listeners[0]?.('active');
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
-    expect(mockResolveBinding).toHaveBeenLastCalledWith(true);
+    expect(mockCloudPiRuntimeFor).toHaveBeenCalledWith('app-cloud-pi-0002');
     const texts = collectText(tree);
     expect(texts).toContain('烤派');
+    expect(texts).not.toContain('尚未授权');
     expect(texts).not.toContain('云 Pi');
+
+    await pressByLabel(tree, '新建对话');
+    expect(mockCreateSession).toHaveBeenCalledWith('app-cloud-pi-0002');
+    expect(mockNavigate).toHaveBeenCalledWith('Chat', {
+      sessionId: 'cloud-pi::app-cloud-pi-0002::x::c-20261212T031501-a1b2c3',
+      title: '新会话',
+      source: 'cloud-pi',
+    });
     await act(async () => tree.unmount());
   });
 
-  it('states that authorization is still incomplete when the foreground recheck stays unbound', async () => {
-    mockResolveBinding.mockResolvedValue({
-      status: 'not_bound',
-      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
-    });
-    const listeners: Array<(state: string) => void> = [];
-    appStateSpy.mockImplementation((event, listener) => {
-      if (event === 'change') {
-        listeners.push(listener as (state: string) => void);
-      }
-      return { remove: jest.fn() };
-    });
+  it('reports a missing server entry instead of reusing another connected server', async () => {
+    mockRouteParams = { appId: 'app-gone-0001' };
+    mockRefreshCloudPiAgents.mockResolvedValue(
+      ready([agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi')]),
+    );
 
     const tree = await renderScreen();
-    await act(async () => {
-      listeners[0]?.('background');
-      listeners[0]?.('active');
-      await Promise.resolve();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-
     const texts = collectText(tree);
-    expect(texts).toContain(
-      '尚未检测到 Mira ID 授权，请在 Mira Cloud 完成应用授权后重新检查。',
-    );
-    expect(texts).not.toContain('已连接');
+
+    expect(texts).toContain('烤派不可用');
+    expect(collectText(tree).join(' ')).not.toContain('新建对话');
     await act(async () => tree.unmount());
   });
 
-  it('shows authorized catalog metadata and removes a deleted memory after confirmation', async () => {
-    mockResolveBinding.mockResolvedValue({
-      status: 'bound',
-      accountId: 'account-a',
-      entry: {
-        appName: '烤派',
-        appIconUrl: 'https://app.example/icon.png',
-        definition: { serviceId: 'conversation' },
-      },
-    });
+  it('shows catalog metadata, opens conversations and deletes memory for the selected server', async () => {
+    mockRouteParams = { appId: 'app-cloud-pi-0001' };
+    mockRefreshCloudPiAgents.mockResolvedValue(
+      ready([agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi')]),
+    );
     mockListSessions.mockResolvedValue([
       {
-        id: 'c-20261212T031501-a1b2c3',
+        id: 'cloud-pi::app-cloud-pi-0001::https%3A%2F%2Fpi.example%2Fv1::c-20261212T031501-a1b2c3',
         title: '多轮会话',
         updatedAt: new Date('2026-12-12T03:15:01.000Z'),
         source: 'cloud-pi',
@@ -274,12 +284,20 @@ describe('CloudPiScreen binding and memory UI', () => {
 
     const texts = collectText(tree);
     expect(texts).toContain('烤派');
+    expect(texts).not.toContain('Mira Cloud Pi');
     expect(texts).toContain('多轮会话');
     expect(texts).toContain('用户偏好简洁回答');
     expect(texts).not.toContain('云 Pi');
 
-    await pressByLabel(tree, '删除这条记忆');
+    await pressByLabel(tree, '打开会话：多轮会话');
+    expect(mockNavigate).toHaveBeenCalledWith('Chat', {
+      sessionId:
+        'cloud-pi::app-cloud-pi-0001::https%3A%2F%2Fpi.example%2Fv1::c-20261212T031501-a1b2c3',
+      title: '多轮会话',
+      source: 'cloud-pi',
+    });
 
+    await pressByLabel(tree, '删除这条记忆');
     expect(alert).toHaveBeenCalledWith(
       '删除记忆？',
       '删除后，后续 烤派 对话不再召回这条记忆；已有回答不会改写。',
@@ -301,21 +319,59 @@ describe('CloudPiScreen binding and memory UI', () => {
     await act(async () => tree.unmount());
   });
 
-  it('falls back to the product name when authorized metadata is missing', async () => {
-    mockResolveBinding.mockResolvedValue({
-      status: 'bound',
-      accountId: 'account-a',
-      entry: {
-        appName: null,
-        appIconUrl: null,
-        definition: { serviceId: 'conversation' },
-      },
+  it('discovers a newly connected server when returning to the foreground', async () => {
+    const listeners: Array<(state: string) => void> = [];
+    appStateSpy.mockImplementation((event, listener) => {
+      if (event === 'change') {
+        listeners.push(listener as (state: string) => void);
+      }
+      return { remove: jest.fn() };
+    });
+    mockRefreshCloudPiAgents.mockResolvedValueOnce({ status: 'empty' });
+
+    const tree = await renderScreen();
+    expect(collectText(tree)).toContain('尚未接入烤派');
+    expect(mockRefreshCloudPiAgents).toHaveBeenCalledTimes(1);
+
+    mockRefreshCloudPiAgents.mockResolvedValue(
+      ready([agentEntry('app-cloud-pi-0001', '烤派 A')]),
+    );
+    await act(async () => {
+      listeners[0]?.('background');
+      listeners[0]?.('active');
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(mockRefreshCloudPiAgents).toHaveBeenLastCalledWith(true);
+    expect(collectText(tree)).toContain('烤派 A');
+    await act(async () => tree.unmount());
+  });
+
+  it('keeps directory failures explicit and retryable', async () => {
+    mockRefreshCloudPiAgents.mockResolvedValue({
+      status: 'unavailable',
+      message: '请检查网络或稍后重试。',
+      retryable: true,
     });
 
     const tree = await renderScreen();
-    const texts = collectText(tree);
-    expect(texts).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
-    expect(texts).not.toContain('云 Pi');
+    expect(collectText(tree)).toContain('无法读取烤派');
+    expect(collectText(tree)).not.toContain('尚未授权');
+    await pressByLabel(tree, '重试读取烤派');
+    expect(mockRefreshCloudPiAgents).toHaveBeenLastCalledWith(true);
+    await act(async () => tree.unmount());
+  });
+
+  it('falls back to the product name when catalog metadata is missing', async () => {
+    mockRouteParams = { appId: 'app-cloud-pi-0001' };
+    mockRefreshCloudPiAgents.mockResolvedValue(
+      ready([agentEntry('app-cloud-pi-0001', null)]),
+    );
+
+    const tree = await renderScreen();
+    expect(collectText(tree)).toContain(CLOUD_APP_ENTRY_FALLBACK_NAME);
     await act(async () => tree.unmount());
   });
 });

@@ -314,7 +314,7 @@ describe('Mira ID service registry catalog', () => {
   it('keeps non-MCP conversation declarations visible to the catalog', () => {
     const base = definition({
       serviceId: 'conversation',
-      appId: 'cloud-pi-6260381',
+      appId: 'app-cloud-pi-6260381',
       resource: 'https://pi.6260381.xyz/v1',
       endpoint: 'https://pi.6260381.xyz/v1/conversations',
     });
