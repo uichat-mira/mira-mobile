@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, AppState, Linking, Text } from 'react-native';
+import { Alert, AppState, Text } from 'react-native';
 import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { CloudAccountScreen } from './CloudAccountScreen';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
@@ -7,11 +7,13 @@ import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 const mockNavigate = jest.fn();
 const mockResolveBinding = jest.fn();
 jest.mock('../cloud/cloudPiCredentials', () => ({
-  CLOUD_PI_BINDING_URL: 'https://pi.example/oauth/start',
+  CLOUD_PI_BINDING_URL: 'https://pi.6260381.xyz/oauth/start',
+  CLOUD_PI_PUBLIC_ORIGIN: 'https://pi.6260381.xyz',
   cloudPiCredentialBroker: {
     resolveBinding: (...args: unknown[]) => mockResolveBinding(...args),
   },
 }));
+jest.mock('react-native-webview', () => ({ WebView: 'WebView' }));
 let mockFocusEnabled = false;
 jest.mock('@react-navigation/native', () => {
   const ReactModule = jest.requireActual<typeof import('react')>('react');
@@ -289,9 +291,22 @@ test('unexpected Cloud refresh failure is visible and never leaves a verified de
   expect(useCloudAccountStore.getState().devicesStatus).toBe('unavailable');
 });
 
-test('signed in shows the Mira ID cloud application authorization entry and opens the binding page', async () => {
+test('signed in shows the Mira ID cloud application authorization entry and returns after authorization', async () => {
   mockFocusEnabled = true;
-  const openURL = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+  mockResolveBinding
+    .mockResolvedValueOnce({
+      status: 'not_bound',
+      message: '当前 Mira ID 账号尚未授权烤派，请在 Mira Cloud 中完成授权。',
+    })
+    .mockResolvedValueOnce({
+      status: 'bound',
+      accountId: 'a',
+      entry: {
+        appName: '烤派',
+        appIconUrl: 'https://app.example/icon.png',
+        definition: { serviceId: 'conversation' },
+      },
+    });
   setState({
     ...base,
     status: 'signed_in',
@@ -310,15 +325,26 @@ test('signed in shows the Mira ID cloud application authorization entry and open
   expect(pageText).toContain('未授权');
   expect(labels(tree)).toContain('去 Mira ID 授权烤派');
 
-  act(() =>
+  await act(async () => {
     tree.root
       .findByProps({ accessibilityLabel: '去 Mira ID 授权烤派' })
-      .props.onPress(),
+      .props.onPress();
+  });
+  const webView = tree.root.find(
+    node => String(node.type) === 'WebView',
   );
+  expect(webView.props.source).toEqual({ uri: 'https://pi.6260381.xyz/oauth/start' });
+
   await act(async () => {
+    webView.props.onNavigationStateChange({ url: 'https://pi.6260381.xyz/' });
+    await Promise.resolve();
     await Promise.resolve();
   });
-  expect(openURL).toHaveBeenCalledWith('https://pi.example/oauth/start');
+
+  expect(mockResolveBinding).toHaveBeenLastCalledWith(true);
+  const updatedText = textOf(tree).join(' ');
+  expect(updatedText).toContain('已授权');
+  expect(labels(tree)).not.toContain('去 Mira ID 授权烤派');
 });
 
 test('foreground return rechecks cloud app authorization and shows the authorized catalog name', async () => {

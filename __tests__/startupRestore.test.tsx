@@ -6,6 +6,7 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 
 import { saveGeneralSettings } from '../src/settings/generalSettings';
+jest.mock('react-native-webview', () => ({ WebView: 'WebView' }));
 import { saveLastOpenedSession } from '../src/session/lastOpenedSession';
 import { useDesktopConnectionStore } from '../src/connectivity/desktopConnectionAuthority';
 

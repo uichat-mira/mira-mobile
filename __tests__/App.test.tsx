@@ -9,6 +9,7 @@ jest.mock('@react-navigation/native', () => ({
   NavigationContainer: 'NavigationContainer',
   useNavigationContainerRef: () => ({ current: null, getCurrentRoute: () => ({ name: 'SessionList' }), navigate: jest.fn() }),
 }));
+jest.mock('react-native-webview', () => ({ WebView: 'WebView' }));
 
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: React.ReactNode }) => children ?? null,
