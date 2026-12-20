@@ -18,6 +18,8 @@ const HOSTS_PATH = '/v1/hosts';
 const SERVICE_CREDENTIALS_PATH = '/v1/service-credentials';
 const SERVICES_PATH = '/v1/application-services';
 const CLOUD_AGENTS_PATH = '/v1/cloud-agents';
+const BROWSER_HANDOFF_PATH = '/v1/auth/browser/handoff';
+const ACCOUNT_PORTAL_PATH = '/account';
 
 export const resolveCloudAuthBaseUrl = (): string => CLOUD_AUTH_BASE_URL;
 
@@ -73,6 +75,17 @@ export const cloudAuthServicesUrl = (baseUrl: string): string =>
 /** Mira ID cloud-agent directory: non-MCP cloud agents auto-available after login. */
 export const cloudAuthCloudAgentsUrl = (baseUrl: string): string =>
   cloudAuthUrl(baseUrl, CLOUD_AGENTS_PATH);
+
+/** One-time native-to-portal login handoff code (short-lived, single use). */
+export const cloudAuthBrowserHandoffUrl = (baseUrl: string): string =>
+  cloudAuthUrl(baseUrl, BROWSER_HANDOFF_PATH);
+
+/** Mira ID account portal URL that signs the browser in with a handoff code. */
+export const cloudAccountPortalHandoffUrl = (
+  baseUrl: string,
+  code: string,
+): string =>
+  `${cloudAuthUrl(baseUrl, ACCOUNT_PORTAL_PATH)}?handoff=${encodeURIComponent(code)}`;
 
 export const cloudAuthServiceCredentialUrl = (
   baseUrl: string,

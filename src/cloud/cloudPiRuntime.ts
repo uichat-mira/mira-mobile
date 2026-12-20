@@ -742,7 +742,7 @@ const messageForCloudPiError = (
   code: string,
   retryAfterMs: number | null,
 ): string => {
-  switch (code) {
+  switch (code.trim().toUpperCase()) {
     case 'RATE_LIMITED': {
       const retry =
         retryAfterMs !== null && retryAfterMs > 0

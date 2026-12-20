@@ -1050,3 +1050,31 @@ describe('MOB-081-C revocation and installation identity closeout', () => {
     expect(harness.installationStore.peek()?.installationId).toBe(originalInstallationId);
   });
 });
+
+describe('account portal handoff', () => {
+  it('opens the account portal with a single-use handoff code for the stored session', async () => {
+    const harness = createHarness();
+    const handoffCode = `mbh_v1.${'a'.repeat(22)}.${'b'.repeat(43)}`;
+    const createBrowserHandoff = jest.fn().mockResolvedValue({
+      code: handoffCode,
+      expiresAt: '2026-10-25T11:02:00.000Z',
+    });
+    harness.api.createBrowserHandoff = createBrowserHandoff;
+    await harness.sessionStore.save(storedSession());
+
+    await harness.service.openAccountPortal();
+
+    expect(createBrowserHandoff).toHaveBeenCalledWith(issued.sessionToken);
+    expect(harness.opened).toEqual([
+      `https://test.cloud-auth.tomzlab.cn/account?handoff=${encodeURIComponent(handoffCode)}`,
+    ]);
+  });
+
+  it('refuses to open the portal without a valid signed-in session', async () => {
+    const harness = createHarness();
+    await expect(harness.service.openAccountPortal()).rejects.toMatchObject({
+      message: '请先登录 Mira Cloud 后再添加设备。',
+    });
+    expect(harness.opened).toEqual([]);
+  });
+});

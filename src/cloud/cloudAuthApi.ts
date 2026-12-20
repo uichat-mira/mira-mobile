@@ -4,6 +4,7 @@ import {
   CLOUD_AUTH_CLIENT_ID,
   CLOUD_AUTH_PLATFORM,
   CLOUD_AUTH_REDIRECT_URI,
+  cloudAuthBrowserHandoffUrl,
   cloudAuthDeviceUrl,
   cloudAuthDevicesUrl,
   cloudAuthActiveSessionDevicesUrl,
@@ -132,10 +133,17 @@ export interface NativeDeviceMetadata {
   clientVersion: string;
 }
 
+export interface IssuedBrowserHandoff {
+  code: string;
+  expiresAt: string;
+}
+
 export interface CloudAuthApiLike {
   exchangeAuthorizationCode(
     request: OAuthCodeExchangeRequest,
   ): Promise<IssuedCloudSession>;
+  /** Optional only for legacy injected client mocks; production API implements it. */
+  createBrowserHandoff?(sessionToken: string): Promise<IssuedBrowserHandoff>;
   getSession(sessionToken: string): Promise<CloudSessionSummary>;
   renewSession(sessionToken: string): Promise<IssuedCloudSession>;
   logout(sessionToken: string): Promise<void>;
@@ -190,6 +198,22 @@ const parseCloudDeviceId = (value: unknown): string | null | undefined => {
     throw new CloudAuthRequestError('invalid_response', 'Mira Cloud returned an invalid current device identity');
   }
   return value;
+};
+
+export const parseIssuedBrowserHandoff = (
+  value: unknown,
+): IssuedBrowserHandoff => {
+  if (
+    !isRecord(value) ||
+    typeof value.code !== 'string' ||
+    !/^mbh_v1\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/u.test(value.code)
+  ) {
+    throw new CloudAuthRequestError(
+      'invalid_response',
+      'Mira Cloud returned an invalid browser handoff response',
+    );
+  }
+  return { code: value.code, expiresAt: parseExpiresAt(value.expiresAt) };
 };
 
 export const parseIssuedCloudSession = (value: unknown): IssuedCloudSession => {
@@ -840,6 +864,30 @@ export class CloudAuthApi implements CloudAuthApiLike {
         `MOB081_${stage}_HEALTH_${probe.toUpperCase()}`,
         detail,
       );
+    });
+  }
+
+  async createBrowserHandoff(
+    sessionToken: string,
+  ): Promise<IssuedBrowserHandoff> {
+    return this.send(cloudAuthBrowserHandoffUrl(this.baseUrl), {
+      method: 'POST',
+      headers: {
+        accept: 'application/json',
+        authorization: `Bearer ${sessionToken}`,
+      },
+    }, async response => {
+      if (!response.ok) throw await failureForResponse(response, false);
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch {
+        throw new CloudAuthRequestError(
+          'invalid_response',
+          'Mira Cloud returned an invalid browser handoff response',
+        );
+      }
+      return parseIssuedBrowserHandoff(body);
     });
   }
 

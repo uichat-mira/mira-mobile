@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,6 +14,7 @@ import {
   Cloud,
   LogIn,
   LogOut,
+  Plus,
   RefreshCw,
 } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
@@ -25,6 +26,7 @@ import {
 } from '../cloud/cloudAccountStore';
 import { CloudActionButton, cloudLayout } from './CloudAccountUi';
 import { CloudDevicesSection } from './CloudDevicesSection';
+import { cloudAuthService } from '../cloud/cloudAuthService';
 
 const accountStatusText = (status: CloudAccountStatus) => {
   switch (status) {
@@ -58,6 +60,7 @@ export function CloudAccountScreen() {
     account !== null &&
     (status === 'signed_in' || status === 'cloud_unavailable');
   const online = status === 'signed_in';
+  const [openingPortal, setOpeningPortal] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
@@ -93,6 +96,23 @@ export function CloudAccountScreen() {
         { text: '重新注册', onPress: () => signIn(true) },
       ],
     );
+
+  const openAddDevice = async () => {
+    if (openingPortal) return;
+    setOpeningPortal(true);
+    try {
+      await cloudAuthService.openAccountPortal();
+    } catch (error) {
+      Alert.alert(
+        '无法添加设备',
+        error instanceof Error && error.message
+          ? error.message
+          : '请稍后重试。',
+      );
+    } finally {
+      setOpeningPortal(false);
+    }
+  };
 
   const requestSignOut = () =>
     Alert.alert(
@@ -220,13 +240,22 @@ export function CloudAccountScreen() {
 
       <View style={cloudLayout.actions}>
         {hasAccount ? (
-          <CloudActionButton
-            icon={LogOut}
-            label="退出 Mira Cloud"
-            tone="secondary"
-            onPress={requestSignOut}
-            disabled={busy}
-          />
+          <>
+            <CloudActionButton
+              icon={Plus}
+              label="添加设备"
+              tone="secondary"
+              onPress={() => void openAddDevice()}
+              disabled={busy || openingPortal}
+            />
+            <CloudActionButton
+              icon={LogOut}
+              label="退出 Mira Cloud"
+              tone="secondary"
+              onPress={requestSignOut}
+              disabled={busy}
+            />
+          </>
         ) : status === 'loading' ? null : status === 'authorizing' ? (
           <CloudActionButton
             icon={LogOut}
