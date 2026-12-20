@@ -228,24 +228,53 @@ protocol, identity and disclosure boundaries.
 
 ### Local web(url): current built-in implementation
 
-- The compiled-in Local Agent catalog registers exactly one general web tool,
-  `web({url})`. The previous `local_weather_current` tool and its Open-Meteo
-  path are removed. Search is ordinary web navigation: the model constructs a
-  search-engine URL, reads the returned page, and follows public links.
-- HTML parsing uses linkedom 0.16.11 (ISC), Mozilla Readability 0.6.0
-  (Apache-2.0) and Turndown 7.2.5 (MIT). Readability is preferred for articles;
-  a generic DOM path keeps search results, directory pages and link lists usable
-  when Readability does not apply. Links are resolved against the actual final
-  URL and filtered through the same public-URL policy. No site-specific
-  selectors, search provider, second model or content summarization service is
-  involved.
+- The compiled-in Local Agent catalog registers two read-only general web
+  tools: `web({url})` and `web_search({query})`. The previous
+  `local_weather_current` tool and its Open-Meteo path are removed.
+  [MOB-101 #388](https://github.com/uichat-mira/mira-mobile/issues/388) chose a
+  single `web(url)` tool for D5; [MOB-132 #494](https://github.com/uichat-mira/mira-mobile/issues/494)
+  extends that decision with a separate local search tool. `web({url})` is
+  unchanged: it accepts only a required URL (no query/provider/mode argument),
+  reads a public page, and the model can still follow public links from
+  ordinary search-engine result pages when using it directly.
+- HTML parsing for `web({url})` uses linkedom 0.16.11 (ISC), Mozilla Readability
+  0.6.0 (Apache-2.0) and Turndown 7.2.5 (MIT). Readability is preferred for
+  articles; a generic DOM path keeps search results, directory pages and link
+  lists usable when Readability does not apply. Links are resolved against the
+  actual final URL and filtered through the same public-URL policy. No
+  site-specific selectors, search provider, second model or content
+  summarization service is involved in `web(url)`.
+- `web_search({query})` is a read-only local tool with `requiresApproval: false`
+  and no side effects. It requires one non-empty query (trimmed, at most 200
+  characters), requests
+  `https://so.toutiao.com/search?keyword=<encoded query>` through the same
+  `WebTransport` / `nativeWebTransport`, and uses `maxBytes: 2_800_000` (below
+  the native 4 MiB hard cap) with a 30-second timeout and caller `AbortSignal`
+  cancellation. This does not change the `web(url)` 1 MiB download / 16 KiB
+  result / 30-second contract or native modules, and adds no runtime
+  dependency, provider setting, API key, Cookie, login state or server proxy.
+- The `web_search` parser reads the provider's result blocks and embedded
+  `script[data-for="ala-data"]` JSON without executing page scripts. It returns
+  compact JSON with the `UNTRUSTED_WEB_CONTENT` marker and rule, query, provider
+  (`toutiao`), up to 5 results (`title`/`url`/`snippet`/`siteName`) and notes,
+  with the total result capped at 16 KiB. Result URLs prefer the publicly
+  reachable HTTP(S) direct URL decoded from the wrapper's `h5_url` parameter;
+  `sslocal://`, non-HTTP(S), invalid and non-public URLs are filtered through
+  the existing public-URL policy. HTML tags such as `em` are stripped and
+  whitespace is normalized. Non-200 responses, timeouts, cancellation,
+  verification/CAPTCHA pages, empty results, parse failures and oversized
+  responses produce structured recoverable tool errors (`WEB_*` /
+  `TOOL_CANCELLED`) in the same run, so the model can report the failure or fall
+  back to `web(url)`. Provider markup and anti-bot behavior may change; offline
+  fixtures verify parsing, not live provider availability.
 - React Native `fetch` cannot inspect every redirect, enforce a byte budget
-  while reading a decoded body, or cancel the underlying transfer. The tool
-  therefore uses the `MiraWebFetcher` native module on Android (OkHttp) and iOS
+  while reading a decoded body, or cancel the underlying transfer. Both tools
+  therefore use the `MiraWebFetcher` native module on Android (OkHttp) and iOS
   (NSURLSession). It performs GET only, sends no cookies, credentials or Mira
-  identity, loads no images/videos/fonts, has a 1 MiB decoded-body cap enforced
-  during reads, a 16 KiB model-result cap, a 30-second overall deadline across
-  redirects and reading, one concurrent request, and explicit cancellation.
+  identity, loads no images/videos/fonts, enforces each caller's decoded-body
+  cap during reads, applies the model-result cap (16 KiB), the 30-second
+  overall deadline across redirects and reading, one concurrent request, and
+  explicit cancellation.
 - Android resolves every connection through a public-only OkHttp `Dns` and uses
   those returned addresses, which closes the validate-then-connect gap. iOS
   validates every resolved address before and during redirects, but
@@ -259,16 +288,27 @@ protocol, identity and disclosure boundaries.
   same Pi Core run; the model can try another URL without losing context.
   Approval, authorization, cancellation and unrelated fatal errors retain their
   existing behavior.
-- Response parsing is synchronous and bounded by the 1 MiB transport cap. The
-  30-second network timeout cannot interrupt that parsing phase; the limitation
-  is explicit rather than presented as cancellation.
+- Response parsing is synchronous and bounded by the transport cap (1 MiB for
+  `web(url)`, 2.8 MB for `web_search`). The 30-second network timeout cannot
+  interrupt that parsing phase; the limitation is explicit rather than
+  presented as cancellation.
+- Because the compiled-in local catalog now includes `web_search`, the existing
+  `CompositeToolGatewayClient` local-first name-collision rule shadows a paired
+  Desktop/Host `web_search` manifest while exposing the local tool. This is the
+  current contract behavior; MOB-132 does not change the Remote Host/Desktop
+  `web_search` link or the collision strategy, and the local tool remains
+  available if a Host tool of the same name is present.
 - Regression coverage lives in `src/web/*.test.ts`,
-  `src/tools/localTools/webTool*.test.ts` and
-  `android/app/src/test/.../MiraPublicAddressTest.kt`. The Pi Core test executes
-  the real loop and Local Tool Gateway with a fake transport, proving search URL
-  → source URL → third URL navigation. Android Kotlin compilation + unit tests
-  and an Android Metro bundle + Hermes bytecode compile were executed; real
-  device network/memory/cancel acceptance remains T4.
+  `src/tools/localTools/webTool*.test.ts`,
+  `src/tools/localTools/webSearchTool*.test.ts` and
+  `android/app/src/test/.../MiraPublicAddressTest.kt`. The Pi Core tests
+  execute the real loop and Local Tool Gateway with a fake transport, proving
+  search URL → source URL → third URL navigation and
+  `web_search({query})` → returned direct result URL → `web({url})` reading.
+  Android Kotlin compilation + unit tests and an Android Metro bundle + Hermes
+  bytecode compile were executed for the original web tool; real device
+  network/memory/cancel acceptance remains T4, and MOB-132 does not claim live
+  provider or device acceptance.
 
 ### Host discovery and Provider compatibility
 

@@ -23,9 +23,22 @@ const echoTool: LocalToolDefinition = {
 };
 
 describe('LocalToolGatewayClient', () => {
-  it('registers the local web tool and no dedicated weather tool', async () => {
-    const names = (await localToolGatewayClient.listTools()).map(tool => tool.name);
+  it('registers the local web and web_search tools and no dedicated weather tool', async () => {
+    const tools = await localToolGatewayClient.listTools();
+    const names = tools.map(tool => tool.name);
     expect(names).toContain('web');
+    expect(names).toContain('web_search');
+    const webSearch = tools.find(tool => tool.name === 'web_search');
+    expect(webSearch).toMatchObject({
+      requiresApproval: false,
+      destructive: false,
+      parameters: {
+        type: 'object',
+        required: ['query'],
+        properties: { query: { type: 'string' } },
+        additionalProperties: false,
+      },
+    });
     expect(names).not.toContain('local_weather_current');
     expect(names).not.toContain('web_fetch');
     expect(names).not.toContain('whoyou_mail_search');

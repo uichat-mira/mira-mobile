@@ -33,7 +33,7 @@ Local Provider on Mobile
 - 仅当 Remote Host 未配对、暂时不可达或返回 5xx 时，本地工具继续可用，并通过 `toolset-degraded` notice 显式告知用户工具集不完整；
 - 权限范围缺失（`REMOTE_SCOPE_REQUIRED`）、认证失败、工具别名冲突或协议解析错误必须上抛，按真实失败呈现配对 / 排查提示，不能折叠成“暂时不可用”。
 
-当前内置：`web(url)`，读取公开 HTTP(S) 网页并按需返回正文/链接，不申请定位权限，也不使用 API Key；旧的 `local_weather_current` 专用天气接口已移除。网页读取遵守公开地址边界（拒绝 localhost、私网、链路本地、Tailnet 等非公开目标及重定向），单次下载上限 1 MiB、结果上限 16 KiB、超时 30 秒，并支持取消。普通搜索由模型自行构造搜索引擎 URL，Mobile 不内置搜索供应商或站点专用解析。
+当前内置：`web(url)` 与只读 `web_search({query})`。`web(url)` 读取公开 HTTP(S) 网页并按需返回正文/链接；`web_search` 通过本机只读搜索请求返回最多 5 条结构化搜索结果，解码公开 HTTP(S) 直达链接并过滤 `sslocal://`/非公开/非法目标，结果带不可信网页标记。两者都不申请定位权限，也不使用 API Key、Cookie 或云登录；旧的 `local_weather_current` 专用天气接口已移除。公开地址边界（拒绝 localhost、私网、链路本地、Tailnet 等非公开目标及重定向）对两者生效；`web(url)` 保持单次下载上限 1 MiB、结果上限 16 KiB、超时 30 秒并支持取消，`web_search` 单独使用低于原生 4 MiB 硬上限的下载预算和同样 16 KiB 结果上限，不改变 `web(url)` 合同。本地 `web_search` 通过既有本地优先规则覆盖同名远程工具，不修改 Remote Host / Desktop 搜索链路或冲突策略。
 
 ## 2. 身份与凭据
 
