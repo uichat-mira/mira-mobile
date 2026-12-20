@@ -15,6 +15,7 @@ import {
   validateSensitiveResultPolicy,
 } from './dataDisclosure';
 import { webToolDefinition } from './localTools/webTool';
+import { webSearchToolDefinition } from './localTools/webSearchTool';
 
 export interface LocalToolContext {
   signal?: AbortSignal;
@@ -189,4 +190,5 @@ export class LocalToolGatewayClient implements ToolGatewayClient {
 
 export const localToolGatewayClient = new LocalToolGatewayClient([
   webToolDefinition,
+  webSearchToolDefinition,
 ]);
