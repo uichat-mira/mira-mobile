@@ -4,11 +4,13 @@ import {
   CloudAuthRequestError,
   type CloudAccountIdentity,
   type CloudAuthApiLike,
+  type IssuedBrowserHandoff,
   type IssuedCloudSession,
   type MiraDevice,
 } from './cloudAuthApi';
 import {
   buildCloudAuthorizationUrl,
+  cloudAccountPortalHandoffUrl,
   resolveCloudAuthBaseUrl,
 } from './cloudAuthConfig';
 import {
@@ -324,6 +326,54 @@ export class MiraCloudAuthService {
     this.randomBytes =
       options.randomBytes ??
       ((length: number) => requireNativeSecureRandom().randomBytes(length));
+  }
+
+  /**
+   * Opens the Mira ID account portal in the browser and signs it in as the
+   * current account via a short-lived single-use handoff code. The code never
+   * exposes the Cloud Session itself; the portal exchanges it for its own
+   * same-origin browser identity session.
+   */
+  async openAccountPortal(): Promise<void> {
+    let stored: StoredCloudSession | null;
+    try {
+      stored = await this.store.load();
+    } catch {
+      throw storageError();
+    }
+    if (
+      !stored ||
+      !stored.sessionToken ||
+      Date.parse(stored.expiresAt) <= this.now().getTime()
+    ) {
+      throw new CloudAuthServiceError(
+        'invalid_state',
+        '请先登录 Mira Cloud 后再添加设备。',
+      );
+    }
+    let issued: IssuedBrowserHandoff;
+    try {
+      if (typeof this.api.createBrowserHandoff !== 'function') {
+        throw new CloudAuthServiceError(
+          'unavailable',
+          '当前版本暂不支持添加设备，请稍后重试。',
+        );
+      }
+      issued = await this.api.createBrowserHandoff(stored.sessionToken);
+    } catch (error) {
+      if (error instanceof CloudAuthServiceError) throw error;
+      throw requestError(error);
+    }
+    try {
+      await this.openBrowser(
+        cloudAccountPortalHandoffUrl(this.baseUrl, issued.code),
+      );
+    } catch {
+      throw new CloudAuthServiceError(
+        'browser',
+        '无法打开浏览器，请稍后重试。',
+      );
+    }
   }
 
   restoreSession(): Promise<CloudAuthSessionState> {

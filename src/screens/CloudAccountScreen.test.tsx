@@ -3,6 +3,7 @@ import { Alert, Text } from 'react-native';
 import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { CloudAccountScreen } from './CloudAccountScreen';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
+import { cloudAuthService } from '../cloud/cloudAuthService';
 
 const mockNavigate = jest.fn();
 let mockFocusEnabled = false;
@@ -168,6 +169,26 @@ test('signed in shows account and active devices on a single page without subpag
   expect(labels(tree)).not.toContain('检查登录状态');
   expect(labels(tree)).not.toContain('我的设备');
   expect(mockNavigate).not.toHaveBeenCalled();
+});
+
+test('signed in shows 添加设备 above 退出 Mira Cloud and opens the account portal', async () => {
+  const openAccountPortal = jest
+    .spyOn(cloudAuthService, 'openAccountPortal')
+    .mockResolvedValue(undefined);
+  setState({
+    ...base,
+    status: 'signed_in',
+    account: { id: 'account-1', username: 'alice' },
+  });
+  const tree = await render();
+  const order = labels(tree);
+  expect(order).toContain('添加设备');
+  expect(order.indexOf('添加设备')).toBeLessThan(order.indexOf('退出 Mira Cloud'));
+  await act(async () => {
+    tree.root.findByProps({ accessibilityLabel: '添加设备' }).props.onPress();
+    await Promise.resolve();
+  });
+  expect(openAccountPortal).toHaveBeenCalledTimes(1);
 });
 
 test('Cloud outage keeps account visible but never shows a green connected badge', async () => {

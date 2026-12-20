@@ -104,7 +104,7 @@ export function CloudPiScreen() {
       setMemoryError(null);
       const [sessionResult, memoryResult] = await Promise.allSettled([
         agentRuntime.listSessions(),
-        agentRuntime.listMemory(100),
+        agentRuntime.listMemory(200),
       ]);
       const accessFailure = [sessionResult, memoryResult].find(
         (result): result is PromiseRejectedResult =>
