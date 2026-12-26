@@ -342,7 +342,7 @@ it('surfaces standard Responses refusal deltas as visible assistant text', async
 
     await expect(collect(stream)).rejects.toMatchObject({
       code: 'PROVIDER_REQUEST_FAILED',
-      message: 'model failed',
+      message: 'Provider reported a failed request',
     });
   });
 });

@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   Image,
   Keyboard,
@@ -52,7 +53,10 @@ import {
 
 type Popup = 'attachments' | 'strength' | 'models';
 type AttachmentSource = 'image' | 'camera' | 'file';
+export type HoldDraftSelection = () => (() => void) | undefined;
+
 interface Props {
+  holdDraftSelectionRef?: React.Ref<HoldDraftSelection>;
   children?: ReactNode;
   value: string;
   onChangeText: (text: string) => void;
@@ -122,6 +126,22 @@ export function ChatComposer(props: Props) {
   const [availableHeight, setAvailableHeight] = useState(400);
   const [preview, setPreview] = useState<number | null>(null);
   const input = useRef<TextInput>(null);
+  const selection = useRef<{ start: number; end: number } | undefined>(undefined);
+  const promptOpen = useRef(false);
+  useImperativeHandle(props.holdDraftSelectionRef, () => () => {
+    const editor = input.current;
+    if (!editor?.isFocused()) return undefined;
+    const range = selection.current;
+    promptOpen.current = true;
+    return () => {
+      promptOpen.current = false;
+      // Only the native dialog was borrowing focus. Never move the cursor
+      // on a different screen or when a later network response arrives.
+      if (input.current !== editor || AppState.currentState !== 'active') return;
+      editor.focus();
+      if (range) editor.setSelection(range.start, range.end);
+    };
+  }, []);
   const selected = props.models?.find(option => option.selected);
   const selectedLabel = selected ? composerModelLabel(selected) : '未选择';
   const strengthIndex = Math.max(
@@ -158,7 +178,7 @@ export function ChatComposer(props: Props) {
       // Toolbar interaction can hide the IME without ending editing.
       // Outside a menu, preserve normal Back/dismiss behavior even if
       // Android does not send a separate TextInput blur event.
-      if (activePopup.current !== null) return;
+      if (activePopup.current !== null || promptOpen.current) return;
       input.current?.blur();
       setFocused(false);
     });
@@ -435,6 +455,9 @@ export function ChatComposer(props: Props) {
             accessibilityLabel="消息输入框"
             value={props.value}
             onChangeText={props.onChangeText}
+            onSelectionChange={props.holdDraftSelectionRef ? event => {
+              selection.current = event.nativeEvent.selection;
+            } : undefined}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
             placeholder={props.placeholder}

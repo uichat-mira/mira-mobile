@@ -51,6 +51,9 @@ export function ChatMessageRow({
             isUser && { backgroundColor: colors.text.ink },
           ]}
         >
+          {item.localIncomplete ? (
+            <Text style={[styles.activity, { color: colors.text.muted }]}>未完成的回答</Text>
+          ) : null}
           {isUser ? (
             <Text style={[styles.bubbleText, { color: colors.bg.elevated }]}>
               {item.content}
@@ -70,7 +73,9 @@ export function ChatMessageRow({
               </>
             ) : <AssistantMarkdown content={item.content} />
           )}
-          {showAttachments ? <MessageAttachments threadId={threadId} parts={item.parts} /> : null}
+          {showAttachments ? (
+            <MessageAttachments threadId={threadId} parts={item.parts} localDocuments={Boolean(item.localRequest)} />
+          ) : null}
           {isUser ? (
             <TransientMessageAttachments
               attachments={item.transientAttachments}
@@ -84,19 +89,23 @@ export function ChatMessageRow({
             >
               {failureMessage}
             </Text>
-            <Pressable
-              style={({ pressed }) => [
-                styles.retryBtn,
-                pressed && { opacity: 0.6 },
-              ]}
-              onPress={() => onRetry(item)}
-            >
-              <Text
-                style={[styles.retryText, { color: colors.status.error }]}
+            {item.localTurn?.outcome !== 'tool-uncertain' ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="点击重试"
+                style={({ pressed }) => [
+                  styles.retryBtn,
+                  pressed && { opacity: 0.6 },
+                ]}
+                onPress={() => onRetry(item)}
               >
-                点击重试
-              </Text>
-            </Pressable>
+                <Text
+                  style={[styles.retryText, { color: colors.status.error }]}
+                >
+                  点击重试
+                </Text>
+              </Pressable>
+            ) : null}
           </>
         ) : null}
       </View>

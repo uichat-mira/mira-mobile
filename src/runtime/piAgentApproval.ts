@@ -14,6 +14,7 @@ import { loadToolAutoApprovalPolicy } from '../settings/generalSettings';
 
 interface ApprovalExecutorOptions {
   gateway: ToolGatewayClient;
+  beforeDispatch?: (signal?: AbortSignal) => Promise<void>;
   approvalRecipient?: string;
   requestApproval?: (approval: ToolApprovalRequest) => Promise<ToolApprovalDecision>;
   emit: (event: RuntimeEvent) => void;
@@ -53,7 +54,7 @@ const automaticDecision = async (
 
 /** Binds the existing approval to the exact invocation and recipient. */
 export const createPiApprovalExecutor = ({
-  gateway, approvalRecipient, requestApproval, emit,
+  gateway, approvalRecipient, requestApproval, beforeDispatch, emit,
   beginApprovalWait, endApprovalWait, onRejected, recordError,
 }: ApprovalExecutorOptions) => {
   const requestGatewayTool = async (
@@ -160,6 +161,8 @@ export const createPiApprovalExecutor = ({
         });
         let resolution;
         try {
+          if (decision === 'approved' && beforeDispatch) await beforeDispatch(signal);
+          if (signal?.aborted) throw abortError();
           resolution = await gateway.resolveApproval(
             boundApproval,
             decision,

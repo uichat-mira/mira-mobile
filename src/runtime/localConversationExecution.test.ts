@@ -106,3 +106,62 @@ describe('local conversation data-disclosure protection', () => {
     expect(memory.commitTurn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Local turn facts (#497)', () => {
+  it.each([
+    ['completed', { type: 'finish', reason: 'stop' }],
+    ['truncated', { type: 'finish', reason: 'length' }],
+    ['truncated', { type: 'finish', reason: 'content_filter' }],
+    ['unknown', { type: 'finish', reason: null }],
+    ['cancelled', { type: 'run-paused', reason: 'cancelled' }],
+    ['app-suspended', { type: 'run-paused', reason: 'app-suspended' }],
+    ['timeout', { type: 'run-paused', reason: 'timeout' }],
+    ['approval-rejected', { type: 'run-paused', reason: 'approval-rejected' }],
+    ['failed', { type: 'error', message: 'DO_NOT_STORE' }],
+  ] as const)('keeps %s separate from success after reload', async (outcome, terminal) => {
+    const memory = memoryStub();
+    const [user, reply] = await runTurn([
+      { type: 'text-delta', delta: 'synthetic' },
+      terminal,
+    ], memory);
+    expect(user.localTurn).toEqual({ attemptId: reply.id, outcome });
+    expect(reply.localReplyTo).toBe(user.id);
+    expect(Boolean(reply.localIncomplete)).toBe(outcome !== 'completed');
+    expect(JSON.stringify(user)).not.toContain('DO_NOT_STORE');
+    expect(memory.isProcessed).toHaveBeenCalledTimes(outcome === 'completed' ? 1 : 0);
+  });
+
+  it('preserves partial private output but never consolidates it or saves the raw failure', async () => {
+    const store = new MemoryLocalKeyValueStore();
+    const repository = new LocalSessionRepository(store);
+    const session = await repository.create(config.id, 'test');
+    const memory = memoryStub();
+    const stream = await executeLocalConversationTurn(
+      { session, input: 'A', messageId: 'a' },
+      {
+        repository, providerExecution: new LocalProviderExecutionController(),
+        agentRun: null, resolveAgentStrength: async () => 'plain',
+        assembleRequest: async () => ({ messages: [], personalizationContext: null, memoryContext: null }),
+        memoryService: memory.service, config,
+        executor: {
+          ...executorWith([]),
+          streamMessages: async () => (async function* (): AsyncGenerator<RuntimeEvent> {
+            yield { type: 'tool-result', callId: 'c', name: 'lookup', content: 'DO_NOT_STORE',
+              dataDisclosure: { serviceId: 's', toolName: 'lookup', kind: 'private' } };
+            yield { type: 'text-delta', delta: 'partial' };
+            throw new Error('DO_NOT_STORE');
+          })(),
+        },
+      },
+    );
+    await expect(collect(stream)).rejects.toThrow('DO_NOT_STORE');
+    const messages = await new LocalSessionRepository(store).getMessages(session.id);
+    expect(messages[0].localTurn?.outcome).toBe('interrupted');
+    expect(messages[1]).toMatchObject({
+      localReplyTo: 'a', localIncomplete: true, content: 'partial',
+      metadata: { localSensitiveData: true },
+    });
+    expect(await store.get('mira.local-provider.sessions.v1')).not.toContain('DO_NOT_STORE');
+    expect(memory.isProcessed).not.toHaveBeenCalled();
+  });
+});

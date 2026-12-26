@@ -1,5 +1,6 @@
 import type { ChatMessage, Session } from '../types';
-import type { ChatAttachment } from '../chat/chatAttachment';
+import { LocalRetryError } from '../local/localAttachmentStore';
+import { matchesTarget } from '../local/localRequestOrigin';
 import { OpenAiStandardClient } from '../provider/openAiStandardClient';
 import {
   ProviderConfigStore,
@@ -19,7 +20,7 @@ import {
   type PersonalizationSettings,
 } from '../settings/personalizationSettings';
 import { loadGeneralSettings } from '../settings/generalSettings';
-import type { ConversationRuntime, RuntimeEvent } from './conversationRuntime';
+import type { ConversationRuntime, ConversationSendOptions, RuntimeEvent } from './conversationRuntime';
 import { getLocalMemoryService, type LocalMemoryService } from '../memory';
 import { assembleLocalRequestContext } from './localRequestContext';
 import {
@@ -31,7 +32,7 @@ import {
   LocalAgentRunController,
   type LocalAgentToolGatewaySource,
 } from './localAgentRunController';
-import { executeLocalConversationTurn } from './localConversationExecution';
+import { createMessageId, executeLocalConversationTurn } from './localConversationExecution';
 import type { ToolApprovalDecision } from '../tools/toolGatewayClient';
 import {
   stageLocalSessionReferenceRemoval,
@@ -115,7 +116,10 @@ export type StageLocalSessionReferenceRemoval = (
 interface ActiveProviderSend {
   providerId: string;
   sessionId: string;
-  cancelled: boolean;
+  attemptId: string;
+  messageId?: string;
+  interruption?: 'app-suspended' | 'cancelled';
+  controller: AbortController;
   cancelProviderRun: (() => void) | null;
   close: (() => Promise<void>) | null;
 }
@@ -172,6 +176,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   private readonly pendingProviderSends = new Set<ActiveProviderSend>();
   private readonly sessionOperationQueues = new Map<string, Promise<void>>();
   private currentProviderSend: ActiveProviderSend | null = null;
+  private sendOrder = 0;
 
   constructor(options: LocalProviderRuntimeOptions = {}) {
     this.configStore = options.configStore ?? new ProviderConfigStore();
@@ -317,11 +322,21 @@ export class LocalProviderRuntime implements ConversationRuntime {
   private prepareProviderSend(
     providerId: string,
     sessionId: string,
+    attemptId: string,
+    messageId?: string,
   ): ActiveProviderSend {
+    for (const current of [...this.pendingProviderSends, ...this.activeProviderSends]) {
+      if (current.attemptId === attemptId ||
+          (messageId && current.sessionId === sessionId && current.messageId === messageId)) {
+        throw new LocalRetryError('这条消息正在发送，请勿重复提交。');
+      }
+    }
     const send: ActiveProviderSend = {
+      messageId,
       providerId: this.requireProviderId(providerId),
       sessionId,
-      cancelled: false,
+      attemptId,
+      controller: new AbortController(),
       cancelProviderRun: null,
       close: null,
     };
@@ -331,7 +346,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
 
   private activateProviderSend(send: ActiveProviderSend): void {
     this.pendingProviderSends.delete(send);
-    if (send.cancelled) {
+    if (send.interruption) {
       throw new Error('Local Provider request was cancelled');
     }
     if (this.deletingProviderIds.has(send.providerId)) {
@@ -354,21 +369,15 @@ export class LocalProviderRuntime implements ConversationRuntime {
     }
   }
 
-  private cancelCurrentProviderSend(): void {
-    const current = this.currentProviderSend;
-    if (current) {
-      current.cancelled = true;
-      return;
-    }
-
-    this.cancelPendingProviderSends();
-  }
-
-  private cancelPendingProviderSends(): void {
-    for (const send of [...this.pendingProviderSends]) {
-      send.cancelled = true;
-      this.pendingProviderSends.delete(send);
-    }
+  private stopSend(send: ActiveProviderSend, reason: 'app-suspended' | 'cancelled'): void {
+    if (send.interruption) return;
+    // Latch the cause before aborting. AppState can change again while the
+    // discovery, approval, or model promise is still unwinding.
+    send.interruption = reason;
+    this.pendingProviderSends.delete(send);
+    this.agentRun?.cancelActiveRun(send.attemptId);
+    send.controller.abort();
+    send.cancelProviderRun?.();
   }
 
   private async cancelProviderSends(providerId: string): Promise<void> {
@@ -377,14 +386,12 @@ export class LocalProviderRuntime implements ConversationRuntime {
 
     for (const send of [...this.pendingProviderSends]) {
       if (send.providerId !== providerKey) continue;
-      send.cancelled = true;
-      this.pendingProviderSends.delete(send);
+      this.stopSend(send, 'cancelled');
     }
 
     for (const send of [...this.activeProviderSends]) {
       if (send.providerId !== providerKey) continue;
-      send.cancelled = true;
-      send.cancelProviderRun?.();
+      this.stopSend(send, 'cancelled');
       if (send.close) {
         closes.push(send.close());
       }
@@ -583,6 +590,9 @@ export class LocalProviderRuntime implements ConversationRuntime {
     const providerId = await this.sessionRepository.getProviderId(sessionId);
     const release = this.acquireProviderMutation(providerId);
     try {
+      for (const send of [...this.pendingProviderSends, ...this.activeProviderSends]) {
+        if (send.sessionId === sessionId) this.stopSend(send, 'cancelled');
+      }
       await this.sessionRepository.delete(sessionId);
     } finally {
       release();
@@ -600,17 +610,19 @@ export class LocalProviderRuntime implements ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
+    options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>> {
+    const sendOrder = ++this.sendOrder;
     return this.enqueueSessionOperation(sessionId, () =>
-      this.prepareMessageSend(sessionId, input, options),
+      this.prepareMessageSend(sessionId, input, sendOrder, options),
     );
   }
 
   private async prepareMessageSend(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
+    sendOrder: number,
+    options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>> {
     const providerId = await this.sessionRepository.getProviderId(sessionId);
     if (this.deletingProviderIds.has(providerId)) {
@@ -636,11 +648,13 @@ export class LocalProviderRuntime implements ConversationRuntime {
     }
 
     const runtime = this;
-    const preparedSend = this.prepareProviderSend(providerId, sessionId);
+    const preparedSend = this.prepareProviderSend(
+      providerId, sessionId, options?.localAttemptId ?? createMessageId(), options?.messageId?.trim(),
+    );
     let generator: AsyncGenerator<RuntimeEvent, void, unknown>;
 
     generator = (async function* () {
-      if (runtime.providerExecution.executionSuspended || preparedSend.cancelled) {
+      if (runtime.providerExecution.executionSuspended || preparedSend.interruption) {
         throw new Error('Local Provider request was cancelled');
       }
       runtime.activateProviderSend(preparedSend);
@@ -657,7 +671,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
 
       try {
         const configs = await runtime.configStore.load();
-        if (activeSend.cancelled) {
+        if (activeSend.interruption) {
           throw new Error('Local Provider request was cancelled');
         }
         const config = configs.find((item) => item.id === providerId);
@@ -674,7 +688,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
         if (currentProviderId !== providerId) {
           throw new Error('Local Provider session ownership changed');
         }
-        if (activeSend.cancelled) {
+        if (activeSend.interruption) {
           throw new Error('Local Provider request was cancelled');
         }
 
@@ -682,7 +696,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
         if (!apiKey) {
           throw new Error('Local Provider API key is not configured');
         }
-        if (activeSend.cancelled) {
+        if (activeSend.interruption) {
           throw new Error('Local Provider request was cancelled');
         }
 
@@ -694,7 +708,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
           config,
         );
         activeSend.cancelProviderRun = () => executor.client.cancelActiveRun();
-        if (activeSend.cancelled) {
+        if (activeSend.interruption) {
           activeSend.cancelProviderRun();
           throw new Error('Local Provider request was cancelled');
         }
@@ -704,12 +718,25 @@ export class LocalProviderRuntime implements ConversationRuntime {
             session,
             input,
             messageId: options?.messageId,
+            localAttemptId: activeSend.attemptId,
+            localRetry: options?.localRetry,
             attachments: options?.attachments,
           },
           {
             repository: runtime.sessionRepository,
             executor,
             providerExecution: runtime.providerExecution,
+            interruption: () => activeSend.interruption,
+            signal: activeSend.controller.signal,
+            sendOrder,
+            verifyRetryTarget: async origin => {
+              const current = (await runtime.configStore.load()).find(item => item.id === providerId);
+              if (!current || current.requiresStandardProtocolReview || !matchesTarget(origin, current) ||
+                  await runtime.sessionRepository.getProviderId(sessionId) !== providerId ||
+                  await runtime.credentialStore.load(providerId) !== apiKey) {
+                throw new LocalRetryError('确认期间原服务、模型或凭据已变化，请核对后再重试。');
+              }
+            },
             agentRun: runtime.agentRun,
             resolveAgentStrength: (targetSessionId) =>
               runtime.getEffectiveAgentStrength(targetSessionId),
@@ -880,27 +907,35 @@ export class LocalProviderRuntime implements ConversationRuntime {
   resolveToolApproval(
     invocationId: string,
     decision: ToolApprovalDecision,
+    localAttemptId?: string,
   ): void {
-    this.agentRun?.resolveToolApproval(invocationId, decision);
+    this.agentRun?.resolveToolApproval(invocationId, decision, localAttemptId);
   }
 
-  cancelActiveRun(): void {
-    // Mark the send cancelled first, but keep it tracked until its generator
-    // really unwinds. Agent cancellation still precedes the Provider abort so
-    // the stream classifies this as intentional cancellation.
-    this.cancelCurrentProviderSend();
-    this.agentRun?.cancelActiveRun();
-    this.providerExecution.cancelActiveRun();
+  cancelActiveRun(localAttemptId?: string): void {
+    if (localAttemptId !== undefined) {
+      const send = [...this.pendingProviderSends, ...this.activeProviderSends]
+        .find(item => item.attemptId === localAttemptId);
+      if (send) this.stopSend(send, 'cancelled');
+    } else if (this.currentProviderSend) {
+      this.stopSend(this.currentProviderSend, 'cancelled');
+    } else {
+      for (const send of this.pendingProviderSends) this.stopSend(send, 'cancelled');
+    }
   }
 
+  setAppState(state: string): void {
+    this.providerExecution.setAppState(state);
+  }
+
+  // Reserved for a confirmed execution interruption. Navigation, inactive
+  // and background notifications alone do not imply this.
   setExecutionSuspended(suspended: boolean): void {
-    // Set the shared suspension predicate before interrupting Agent approval /
-    // control flow so PiCoreAgentLoop reports app-suspended, not cancelled.
     this.providerExecution.setExecutionSuspended(suspended);
     if (suspended) {
-      this.cancelCurrentProviderSend();
-      this.cancelPendingProviderSends();
-      this.agentRun?.interruptForSuspension();
+      for (const send of [...this.pendingProviderSends, ...this.activeProviderSends]) {
+        this.stopSend(send, 'app-suspended');
+      }
     }
   }
 }

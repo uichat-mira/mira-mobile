@@ -30,6 +30,7 @@ export interface LocalRequestContext {
   messages: OpenAiMessage[];
   personalizationContext: string | null;
   memoryContext: string | null;
+  memoryVersion?: string;
 }
 
 const compilePersonalizationContext = async (
@@ -43,12 +44,21 @@ const compilePersonalizationContext = async (
 };
 
 const compileMemoryContext = async (
-  memoryService: LocalMemoryService,
-): Promise<string | null> => {
+  memoryService: LocalMemoryService, current?: ChatMessage,
+): Promise<Pick<LocalRequestContext, 'memoryContext' | 'memoryVersion'>> => {
   try {
-    return buildMemoryContext(await memoryService.buildContext());
+    const snapshot = await memoryService.buildContext();
+    // Later successful turns may already have updated Memory. Never mix that
+    // newer snapshot into an older request or persist its content to retry.
+    if (current?.localTurn && (!snapshot.updatedAt || current.localRequest?.memoryVersion !== snapshot.updatedAt)) {
+      return { memoryContext: null };
+    }
+    return {
+      memoryContext: buildMemoryContext(snapshot),
+      ...(snapshot.updatedAt ? { memoryVersion: snapshot.updatedAt } : {}),
+    };
   } catch {
-    return null;
+    return { memoryContext: null };
   }
 };
 
@@ -77,6 +87,13 @@ const attachmentContentParts = (
     };
   });
 
+export function isLocalRequestMessage(message: ChatMessage, current?: ChatMessage): boolean {
+  return !message.localIncomplete &&
+    !(message.role === 'assistant' && hasLocalSensitiveData(message)) &&
+    !(message !== current && message.role === 'user' &&
+      (!message.content.trim() || (message.localTurn && message.localTurn.outcome !== 'completed')));
+}
+
 /**
  * Compile the canonical history plus the Local-only Personalization and Local
  * Memory system contexts into one Provider request payload.
@@ -90,32 +107,24 @@ export async function assembleLocalRequestContext(
   dependencies: LocalRequestContextDependencies,
   pendingAttachments: readonly ChatAttachment[] = [],
 ): Promise<LocalRequestContext> {
+  // Execution slices through the original user, even on a retry of A after B.
+  // Reject a misplaced attachment instead of finding some earlier user.
+  const current = canonicalMessages.at(-1);
+  if (pendingAttachments.length && current?.role !== 'user') {
+    throw new Error('Attachments require their original user message');
+  }
   const messages = canonicalMessages
-    // Per-call consent to disclose private service data expires after that
-    // turn. Keep the derived answer visible in local history without silently
-    // resending it to any Local Provider on later model requests.
-    .filter(message => !(message.role === 'assistant' && hasLocalSensitiveData(message)))
+    .filter(message => isLocalRequestMessage(message, current))
     .map<OpenAiMessage>(message => ({
       role: message.role,
       content: message.content,
-    }));
-
-  if (pendingAttachments.length > 0) {
-    const lastUserIndex = messages.reduce(
-      (found, message, index) => (message.role === 'user' ? index : found),
-      -1,
-    );
-    if (lastUserIndex >= 0) {
-      const current = messages[lastUserIndex]!;
-      messages[lastUserIndex] = {
-        ...current,
+      ...(message === current && pendingAttachments.length ? {
         parts: [
-          ...(current.content ? [{ type: 'text', text: current.content } as const] : []),
+          ...(message.content ? [{ type: 'text' as const, text: message.content }] : []),
           ...attachmentContentParts(pendingAttachments),
         ],
-      };
-    }
-  }
+      } : {}),
+    }));
 
   const personalizationContext = await compilePersonalizationContext(
     dependencies.loadPersonalization,
@@ -124,11 +133,11 @@ export async function assembleLocalRequestContext(
     messages.unshift({ role: 'system', content: personalizationContext });
   }
 
-  const memoryContext = await compileMemoryContext(dependencies.memoryService);
+  const { memoryContext, memoryVersion } = await compileMemoryContext(dependencies.memoryService, current);
   if (memoryContext) {
     const insertAt = personalizationContext ? 1 : 0;
     messages.splice(insertAt, 0, { role: 'system', content: memoryContext });
   }
 
-  return { messages, personalizationContext, memoryContext };
+  return { messages, personalizationContext, memoryContext, memoryVersion };
 }

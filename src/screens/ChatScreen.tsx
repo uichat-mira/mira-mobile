@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  AppState,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -34,6 +33,7 @@ import {
   ConversationOrchestrator,
   type ConversationLifecycleEvent,
 } from '../chat/conversationOrchestration';
+import { dispatchLocalTurn, observeLocalTurn, type ObservedLocalTurn } from '../chat/localTurnObservation';
 import { miraHostClient } from '../api/miraHostClient';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import { RemoteHostError } from '../api/remoteHttp';
@@ -50,7 +50,8 @@ import { removeLastOpenedSession } from '../session/lastOpenedSession';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
-import { ChatComposer } from '../chat/ChatComposer';
+import { localRetryInteraction } from '../chat/localRetryInteraction';
+import { ChatComposer, type HoldDraftSelection } from '../chat/ChatComposer';
 import type { ChatAttachment } from '../chat/chatAttachment';
 import type { ComposerAttachmentUpload } from '../chat/attachmentUpload';
 import {
@@ -85,6 +86,7 @@ import {
   getChatHistoryErrorMessage,
   getCloudPiHistoryErrorMessage,
   readCanonicalSessionTitle,
+  localTurnMessage,
   readLocalSessionTitle,
 } from '../chat/chatSessionState';
 
@@ -92,10 +94,19 @@ const createLocalMessageId = () =>
   `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = {}) {
+  const { params } = useRoute<RouteProp<RootStackParamList, 'Chat'>>();
+  // React Navigation may reuse the route for a different thread. Keep async
+  // UI callbacks, draft refs and the stop control bound to their own screen.
+  return <ChatSession key={params.source + '/' + params.sessionId} params={params} hostMessages={hostMessages} />;
+}
+
+function ChatSession({ params, hostMessages }: {
+  params: RootStackParamList['Chat'];
+  hostMessages?: ChatMessage[];
+}) {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const route = useRoute<RouteProp<RootStackParamList, 'Chat'>>();
-  const { sessionId, title: routeTitle, source, providerName, providerModel, cloudAccountId } = route.params;
+  const { sessionId, title: routeTitle, source, providerName, providerModel, cloudAccountId } = params;
   const activeCloudAccountId = useCloudAccountStore(state => state.account?.id);
   const cloudAccountStatus = useCloudAccountStore(state => state.status);
   const { colors } = useTheme();
@@ -118,8 +129,11 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   const uploadControllers = useRef(new Map<string, AbortController>());
   const lastOptimisticMessage = useRef<ChatMessage | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [observedTurn, setObservedTurn] = useState<ObservedLocalTurn | null>(null);
+  const historyRead = useRef(0);
   const [preparingSend, setPreparingSend] = useState(false);
   const sendingRef = useRef(false);
+  const holdDraftSelection = useRef<HoldDraftSelection>(null);
   const [streamingText, setStreamingText] = useState('');
   const [cloudCanSend, setCloudCanSend] = useState(false);
   const [agentPhase, setAgentPhase] = useState<LocalAgentRunPhase>('idle');
@@ -384,31 +398,6 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     setIsEndingThread(false);
   }, [runtime, sessionId]);
 
-  useEffect(() => {
-    if (!isLocalProvider || !runtime.setExecutionSuspended) return undefined;
-
-    const syncExecutionState = (state: string) => {
-      runtime.setExecutionSuspended?.(state !== 'active');
-    };
-    syncExecutionState(AppState.currentState);
-    const subscription = AppState.addEventListener('change', syncExecutionState);
-    return () => {
-      subscription.remove();
-    };
-  }, [isLocalProvider, runtime]);
-
-  useFocusEffect(
-    useCallback(() => {
-      if (!isLocalProvider || !runtime.setExecutionSuspended) {
-        return undefined;
-      }
-      runtime.setExecutionSuspended(AppState.currentState !== 'active');
-      return () => {
-        runtime.setExecutionSuspended?.(true);
-      };
-    }, [isLocalProvider, runtime]),
-  );
-
   const refreshSessionTitle = useCallback(async () => {
     if (isLocalProvider || isCloudPi) {
       const localTitle = await readLocalSessionTitle(runtime, sessionId);
@@ -443,6 +432,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   }, [isLocalProvider, sessionId]);
 
   const loadMessages = useCallback(async (): Promise<ChatMessage[] | null> => {
+    const read = ++historyRead.current;
     setHistoryError(null);
     try {
       if (!cloudAuthorityActive) {
@@ -450,6 +440,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
           '当前云账号已发生变化，请重新选择会话');
       }
       const canonicalMessages = await runtime.getMessages(sessionId);
+      if (isLocalProvider && read !== historyRead.current) return null;
       setMessages(canonicalMessages);
       assistantHapticsRef.current?.observe(canonicalMessages);
       try {
@@ -464,6 +455,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       }
       return canonicalMessages;
     } catch (error) {
+      if (isLocalProvider && read !== historyRead.current) return null;
       if (error instanceof RemoteHostError && error.status === 404) {
         void clearThreadRead(sessionId).catch(() => undefined);
       }
@@ -474,7 +466,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       );
       return null;
     }
-  }, [clearThreadRead, cloudAuthorityActive, isCloudPi, markThreadRead, runtime, sessionId]);
+  }, [clearThreadRead, cloudAuthorityActive, isCloudPi, isLocalProvider, markThreadRead, runtime, sessionId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -489,6 +481,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       });
       return () => {
         active = false;
+        historyRead.current++;
       };
     }, [loadMessages, refreshDesktopThreadBinding, refreshSessionTitle]),
   );
@@ -727,12 +720,13 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     [],
   );
 
-  const agentEnabled = agentStrength !== 'plain';
+  const agentEnabled = observedTurn?.agentEnabled ?? (agentStrength !== 'plain');
 
   const handleAgentApproval = useCallback(
     (decision: ToolApprovalDecision) => {
       if (
         !pendingAgentApproval ||
+        (isLocalProvider && !observedTurn) ||
         approvalAction ||
         !runtime.resolveToolApproval
       ) {
@@ -742,9 +736,10 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       runtime.resolveToolApproval(
         pendingAgentApproval.invocationId,
         decision,
+        observedTurn?.attemptId,
       );
     },
-    [approvalAction, pendingAgentApproval, runtime],
+    [approvalAction, isLocalProvider, observedTurn, pendingAgentApproval, runtime],
   );
 
   const focusSearchMatch = useCallback((match: ConversationMatch) => {
@@ -766,7 +761,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
             next.delete(event.messageId);
             return next;
           });
-          setInputText('');
+          if (!isLocalProvider) setInputText('');
           setIsLoading(true);
           setPreparingSend(false);
           setStreamingText('');
@@ -817,13 +812,43 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         case 'pause':
           setAgentPauseReason(event.reason);
           break;
+        case 'canonical-read-failed':
+          setHistoryError(getChatHistoryErrorMessage(event.error));
+          break;
         case 'canonical-reload':
+          if (isLocalProvider) {
+            historyRead.current++;
+            setHistoryError(null);
+            const optimistic = lastOptimisticMessage.current;
+            if (optimistic && event.messages.some(message => message.id === optimistic.id)) {
+              lastOptimisticMessage.current = null;
+            } else if (optimistic) {
+              // Preflight failed before a canonical user turn existed. Keep
+              // every unsent part in the composer, including text documents.
+              setInputText(optimistic.content);
+              setPendingAttachments([...(optimistic.transientAttachments ?? [])]);
+            }
+            markThreadRead(sessionId, event.messages, event.messages.length).catch(() => undefined);
+            refreshSessionTitle().catch(() => undefined);
+          }
           setMessages(event.messages);
           assistantHapticsRef.current?.observe(event.messages);
           break;
         case 'failure':
           // A user cancel is never reported as an ordinary failure.
           if (event.kind !== 'cancelled') {
+            if (event.beforeRetry) {
+              // No new attempt was recorded. A declined picker or a changed
+              // target must not overwrite the original durable outcome.
+              setComposerError(event.message);
+              break;
+            }
+            if (isLocalProvider && lastOptimisticMessage.current?.id === event.messageId) {
+              lastOptimisticMessage.current = null;
+              setComposerError(event.message);
+              if (agentEnabled) setAgentError(event.message);
+              break;
+            }
             setFailedMessages((prev) =>
               new Map(prev).set(event.messageId, event.message),
             );
@@ -844,6 +869,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
               );
             }
             if (supportsLocalAgent && agentEnabled) {
+              setAgentPauseReason(null);
               setAgentError(event.message);
             }
           }
@@ -854,10 +880,30 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     },
     [
       agentEnabled,
+      isLocalProvider,
+      markThreadRead,
+      refreshSessionTitle,
+      sessionId,
       scrollToBottom,
       supportsLocalAgent,
       upsertAgentActivity,
     ],
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!isLocalProvider) return;
+      handleLifecycleEvent({ type: 'agent-reset' });
+      setAgentPhase('idle');
+      return observeLocalTurn(runtime, sessionId, {
+        emit: handleLifecycleEvent,
+        onChange: turn => {
+          setObservedTurn(turn);
+          setIsLoading(Boolean(turn));
+          if (!turn) setStreamingText('');
+        },
+      });
+    }, [handleLifecycleEvent, isLocalProvider, runtime, sessionId]),
   );
 
   const getOrchestrator = useCallback(
@@ -886,7 +932,14 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       userTimestamp: number,
       useLocalAgent: boolean,
       attachments: readonly ChatAttachment[],
+      retryAttemptId?: string,
     ) => {
+      if (isLocalProvider) {
+        return dispatchLocalTurn(runtime, sessionId, {
+          content, messageId, userTimestamp, agentEnabled: useLocalAgent, attachments,
+          localRetry: retryAttemptId ? localRetryInteraction(retryAttemptId, holdDraftSelection.current) : undefined,
+        }, createLocalMessageId);
+      }
       const orchestrator = getOrchestrator();
       orchestratorRef.current = orchestrator;
       try {
@@ -907,7 +960,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         setIsLoading(false);
       }
     },
-    [getOrchestrator, handleLifecycleEvent],
+    [getOrchestrator, handleLifecycleEvent, isLocalProvider, runtime, sessionId],
   );
 
   const sendMessage = useCallback(
@@ -922,7 +975,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         : pendingAttachments;
       const content = (text ?? existingMessage?.content ?? inputText).trim();
       if (
-        (!content && attachments.length === 0) ||
+        (!content && attachments.length === 0 && !(isLocalProvider && existingMessage?.localTurn)) ||
         sendingRef.current ||
         isLoading ||
         (isCloudHost && (!cloudAuthorityActive || !cloudCanSend)) ||
@@ -961,6 +1014,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
 
       sendingRef.current = true;
       setPreparingSend(true);
+      setComposerError(null);
       setModelNotice(null);
       try {
         let effectiveStrength: AgentExecutionStrengthId = 'plain';
@@ -1001,9 +1055,11 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
             ? { transientAttachments: attachments }
             : {}),
         };
-        lastOptimisticMessage.current = existingMessage ? null : userMsg;
+        lastOptimisticMessage.current = existingMessage ? null :
+          isLocalProvider ? { ...userMsg, transientAttachments: attachments } : userMsg;
         if (!existingMessage) {
           setMessages((prev) => [...prev, userMsg]);
+          if (isLocalProvider) setInputText('');
           setPendingAttachments([]);
           for (const attachment of attachments) {
             clearUpload(attachment.id);
@@ -1022,6 +1078,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
           userMsg.timestamp.getTime(),
           useLocalAgent,
           attachments,
+          existingMessage?.localTurn?.attemptId,
         );
       } finally {
         sendingRef.current = false;
@@ -1051,7 +1108,8 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   );
 
   const handleStop = useCallback(() => {
-    const orchestrator = orchestratorRef.current;
+    const orchestrator = isLocalProvider ? observedTurn?.orchestrator : orchestratorRef.current;
+    if (isLocalProvider && !orchestrator) return;
     if (orchestrator) {
       orchestrator.cancel();
     } else {
@@ -1063,7 +1121,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       setAgentPauseReason('cancelled');
       setAgentPhase('paused');
     }
-  }, [agentEnabled, runtime, supportsLocalAgent]);
+  }, [agentEnabled, isLocalProvider, observedTurn, runtime, supportsLocalAgent]);
 
   const showDesktopThreadWorkspace = useCallback(() => {
     if (!isLocalProvider || isLoadingThreadWorkspace) return;
@@ -1196,12 +1254,15 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         colors={colors}
         threadId={sessionId}
         showAttachments={!isCloudHost && !isCloudPi}
-        failureMessage={item.role === 'user' ? failedMessages.get(item.id) : undefined}
+        failureMessage={item.role === 'user' && item.id !== observedTurn?.messageId &&
+          item.localTurn?.outcome !== 'completed'
+          ? failedMessages.get(item.id) ?? localTurnMessage(item.localTurn)
+          : undefined}
         searchFocused={item.id === searchFocusMessageId}
         onRetry={handleRetry}
       />
     ),
-    [colors, failedMessages, handleRetry, isCloudHost, isCloudPi, searchFocusMessageId, sessionId],
+    [colors, failedMessages, handleRetry, isCloudHost, isCloudPi, observedTurn, searchFocusMessageId, sessionId],
   );
 
   const renderFooter = useCallback(() => {
@@ -1405,13 +1466,15 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       >
         <ChatComposer
           key={sessionId}
+          holdDraftSelectionRef={isLocalProvider ? holdDraftSelection : undefined}
           value={inputText}
           onChangeText={text => {
             setInputText(text);
             if (composerError) setComposerError(null);
           }}
           placeholder={isCloudHost && !cloudCanSend ? '当前 Cloud Host 尚未授予消息发送权限' : '给 Mira 发消息...'}
-          editable={cloudAuthorityActive && (!isCloudHost || cloudCanSend) && !isLoading}
+          editable={cloudAuthorityActive && (!isCloudHost || cloudCanSend) &&
+            (!isLoading || observedTurn?.retrying === true)}
           running={isLoading}
           onSend={() => void sendMessage()}
           onStop={handleStop}

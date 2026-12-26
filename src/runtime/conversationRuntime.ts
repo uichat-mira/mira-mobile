@@ -61,7 +61,7 @@ export type RuntimeEvent =
     }
   | {
       type: 'run-paused';
-      reason: 'app-suspended' | 'timeout' | 'cancelled' | 'approval-rejected' | 'approval-expired' | 'budget-exhausted';
+      reason: 'interrupted' | 'app-suspended' | 'timeout' | 'cancelled' | 'approval-rejected' | 'approval-expired' | 'budget-exhausted';
     }
   /**
    * Non-error, user-visible signal that does not stop the turn. Emitted, for
@@ -97,6 +97,13 @@ export interface RuntimeUploadedAttachment {
   createdAt: string;
 }
 
+export interface ConversationSendOptions {
+  messageId?: string;
+  localAttemptId?: string;
+  localRetry?: import('./localTurnRetry').LocalRetryInteraction;
+  attachments?: readonly ChatAttachment[];
+}
+
 export interface ConversationRuntime {
   readonly kind: RuntimeKind;
   /** True only when the runtime has a confirmed tool gateway implementation. */
@@ -111,9 +118,9 @@ export interface ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
+    options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>>;
-  cancelActiveRun(): void;
+  cancelActiveRun(localAttemptId?: string): void;
   /** Local Provider thread-level execution-strength APIs. */
   getAgentStrengthOverride?(
     sessionId: string,
@@ -164,6 +171,7 @@ export interface ConversationRuntime {
   resolveToolApproval?(
     invocationId: string,
     decision: ToolApprovalDecision,
+    localAttemptId?: string,
   ): void;
   setExecutionSuspended?(suspended: boolean): void;
 }

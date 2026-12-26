@@ -146,3 +146,31 @@ describe('MOB-115 request ownership', () => {
       .rejects.toThrow('fixture setup failed');
   });
 });
+
+describe('Provider refusal evidence', () => {
+  it.each([
+    [0, 'NETWORK_ERROR', undefined],
+    [422, 'PROVIDER_REQUEST_FAILED', 422],
+    [413, 'PROVIDER_REQUEST_FAILED', 413],
+  ] as const)('keeps only verified status for an XHR load with status %d', async (status, code, expected) => {
+    const xhr = new FakeXhr('{"error":{"code":"UNKNOWN","message":"UNTRUSTED"}}');
+    xhr.status = status;
+    const client = createClient('openai-chat-completions', xhr);
+    const stream = await client.streamMessages(request('fixture'));
+    const result = await collect(stream).catch((error: unknown) => error);
+    expect(result).toMatchObject({ code, status: expected, details: undefined });
+    expect(String(result)).not.toContain('UNTRUSTED');
+  });
+
+  it('recovers a known HTTP response on error without propagating its message', async () => {
+    const xhr = new HangingXhr();
+    const client = createClient('openai-responses', xhr);
+    const stream = await client.streamMessages(request('fixture'));
+    xhr.status = 400;
+    xhr.responseText = '{"error":{"code":"image_too_large","message":"UNTRUSTED"}}';
+    xhr.onerror?.();
+    const result = await collect(stream).catch((error: unknown) => error);
+    expect(result).toMatchObject({ code: 'PROVIDER_REQUEST_FAILED', status: 400, details: 'image_too_large' });
+    expect(String(result)).not.toContain('UNTRUSTED');
+  });
+});

@@ -37,6 +37,11 @@ export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
   timestamp: Date;
+  /** Local Provider only. Never projected into Host metadata or model requests. */
+  localRequest?: import('../local/localRequestOrigin').LocalRequestOrigin;
+  localTurn?: import('../local/localTurn').LocalTurn;
+  localReplyTo?: string;
+  localIncomplete?: true;
   /** Canonical Host message parts. Mobile renders supported read-only parts only. */
   parts?: RemoteMessagePart[];
   /** Canonical Host metadata. Mobile must not invent or rewrite these fields. */

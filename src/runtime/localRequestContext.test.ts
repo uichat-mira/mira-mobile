@@ -87,6 +87,17 @@ describe('#227 assembleLocalRequestContext', () => {
     expect(JSON.stringify(result.messages)).not.toContain('LEGACY PRIVATE MAIL DETAILS');
   });
 
+  it('keeps incomplete replies for display only', async () => {
+    const result = await assembleLocalRequestContext([
+      ...history, { ...history[1], id: 'partial', content: 'incomplete', localIncomplete: true },
+    ], {
+      loadPersonalization: async () => personalization(),
+      memoryService: memoryService(snapshot('memory')),
+    });
+    expect(result.messages.some(message => message.content === 'incomplete')).toBe(false);
+    expect(result.messages.at(-1)?.content).toBe(history[1].content);
+  });
+
   it('does not mutate the canonical history array', async () => {
     const before = history.map((message) => ({ ...message }));
     await assembleLocalRequestContext(history, {
@@ -185,5 +196,28 @@ describe('#227 assembleLocalRequestContext', () => {
     expect(result.messages.every(message => message.parts === undefined)).toBe(
       true,
     );
+  });
+});
+
+describe('original local request context', () => {
+  it('does not fall back to attaching to a different user if the current message is absent', async () => {
+    await expect(assembleLocalRequestContext(history, {
+      loadPersonalization: async () => personalization(),
+      memoryService: memoryService(snapshot('memory')),
+    }, [{ id: 'i', kind: 'image', name: 'a.png', mimeType: 'image/png', size: 3, dataUrl: 'data:image/png;base64,AAAA' }]))
+      .rejects.toThrow('original user');
+  });
+
+  it.each(['original', 'later'])('uses only the original Memory revision during an older retry: %s', async version => {
+    const user: ChatMessage = {
+      ...history[0], localTurn: { attemptId: 'a', outcome: 'failed' },
+      localRequest: { providerId: 'provider', model: 'model', endpoint: 'https://test/v1/responses',
+        attachments: [], memoryVersion: 'original' },
+    };
+    const result = await assembleLocalRequestContext([user], {
+      loadPersonalization: async () => personalization(),
+      memoryService: memoryService({ content: 'memory', recordCount: 1, updatedAt: version }),
+    });
+    expect(Boolean(result.memoryContext)).toBe(version === 'original');
   });
 });

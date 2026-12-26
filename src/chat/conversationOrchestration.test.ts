@@ -309,8 +309,8 @@ describe('ConversationOrchestrator', () => {
     const harness = buildHarness({
       runtime: runtimeFor('local-provider'),
       canonical: async () => [
-        message('u1', 'user', 'hi'),
-        message('a1', 'assistant', 'already persisted'),
+        { ...message('u1', 'user', 'hi'), localTurn: { attemptId: 'generated', outcome: 'completed' } },
+        { ...message('generated', 'assistant', 'already persisted'), localReplyTo: 'u1' },
       ],
       send: async () => {
         throw new Error('stream dropped after the reply was persisted');
@@ -365,8 +365,8 @@ describe('ConversationOrchestrator', () => {
       canonical: async () => [
         message('u0', 'user', 'previous question', Date.parse('2026-10-04T00:00:00.000Z')),
         message('a0', 'assistant', 'previous answer', Date.parse('2026-10-04T00:00:01.000Z')),
-        message('u1', 'user', 'hi', Date.parse('2026-10-05T00:00:00.000Z')),
-        message('a1', 'assistant', 'this turn reply', Date.parse('2026-10-05T00:00:02.000Z')),
+        { ...message('u1', 'user', 'hi'), localTurn: { attemptId: 'generated', outcome: 'completed' } },
+        { ...message('generated', 'assistant', 'this turn reply'), localReplyTo: 'u1' },
       ],
       send: async () => {
         throw new Error('stream dropped after the reply was persisted');
@@ -447,6 +447,10 @@ describe('ConversationOrchestrator', () => {
   it('drives the local Agent phases and activities for tool events', async () => {
     const harness = buildHarness({
       runtime: runtimeFor('local-provider', { supportsAgent: true }),
+      canonical: async () => [
+        { ...message('u1', 'user', 'hi'), localTurn: { attemptId: 'generated', outcome: 'completed' } },
+        { ...message('generated', 'assistant', 'final'), localReplyTo: 'u1' },
+      ],
       send: async () =>
         streamOf([
           { type: 'tool-call', callId: 'c1', name: 'search', arguments: '{}' },
@@ -620,4 +624,67 @@ describe('classifyConversationSendError', () => {
       classifyConversationSendError(new Error('boom'), 'remote-host'),
     ).toBe('provider-or-host');
   });
+});
+
+describe('Local turn ownership (#497)', () => {
+  it.each([
+    [message('u1', 'user', 'A'), message('u2', 'user', 'B'), message('a2', 'assistant', 'B reply')],
+    [message('u1', 'user', 'A'), message('empty', 'assistant', '')],
+    [message('nearby', 'assistant', 'other', 1000)],
+    [
+      { ...message('u1', 'user', 'A'), localTurn: { attemptId: 'old', outcome: 'completed' as const } },
+      { ...message('old', 'assistant', 'old attempt'), localReplyTo: 'u1' },
+    ],
+  ])('never infers this attempt succeeded from unrelated history %#', async (...history) => {
+    const harness = buildHarness({
+      runtime: runtimeFor('local-provider'),
+      canonical: async () => history,
+      send: async () => { throw new RemoteHostError('PROVIDER_TIMEOUT', 'timeout'); },
+    });
+    const outcome = await harness.orchestrator.dispatchTurn(
+      { content: 'A', messageId: 'u1', userTimestamp: 1000 },
+      harness.emit,
+      () => 'attempt-2',
+    );
+    expect(outcome.failed).toBe(true);
+    expect(failureEvent(harness.events)).toMatchObject({ messageId: 'u1', kind: 'timeout' });
+  });
+
+  it.each(['length', 'content_filter', 'incomplete', null])(
+    'never announces completion for an incomplete Agent finish (%s)', async reason => {
+      const harness = buildHarness({
+        runtime: runtimeFor('local-provider'),
+        send: async () => streamOf([
+          { type: 'text-delta', delta: 'partial' },
+          { type: 'finish', reason },
+        ]),
+      });
+      const outcome = await harness.orchestrator.dispatchTurn(
+        { content: 'A', messageId: 'u1', userTimestamp: 1000, agentEnabled: true },
+        harness.emit,
+        () => 'attempt',
+      );
+      expect(harness.events).not.toContainEqual({ type: 'phase', phase: 'completed' });
+      expect(reduceAgentState(harness.events).phase).toBe('incomplete');
+      expect(outcome.failed).toBe(true);
+    },
+  );
+});
+
+it.each(['missing', 'earlier', 'empty'])('does not announce a local retry success with %s commit evidence', async state => {
+  const id = state === 'earlier' ? 'old' : 'attempt';
+  const harness = buildHarness({
+    runtime: runtimeFor('local-provider', { supportsAgent: true }),
+    canonical: async () => state === 'missing' ? null : [
+      { ...message('u1', 'user', 'A'), localTurn: { attemptId: id, outcome: 'completed' } },
+      { ...message(id, 'assistant', state === 'empty' ? '' : 'other'), localReplyTo: 'u1' },
+    ],
+  });
+  await harness.orchestrator.dispatchTurn(
+    { content: 'A', messageId: 'u1', agentEnabled: true, userTimestamp: 0 },
+    harness.emit,
+    () => 'attempt',
+  );
+  expect(reduceAgentState(harness.events).phase).toBe('incomplete');
+  expect(failureEvent(harness.events)).toMatchObject({ messageId: 'u1' });
 });

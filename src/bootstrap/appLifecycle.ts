@@ -1,7 +1,7 @@
 import type { ConnectionStatus } from '../types';
 
 export interface AppLifecycleDeps {
-  setLocalExecutionSuspended(suspended: boolean): void;
+  setLocalAppState(state: string): void;
   getConnectionStatus(): ConnectionStatus;
   setConnectionStatus(status: ConnectionStatus): void;
   restoreConnection(): Promise<unknown | null>;
@@ -48,7 +48,7 @@ export const createAppLifecycleController = (
       if (nextState === 'active' && previousState !== 'active') {
         deps.invalidateAccountServices?.();
       }
-      deps.setLocalExecutionSuspended(nextState !== 'active');
+      deps.setLocalAppState(nextState);
 
       if (nextState !== 'active') {
         invalidateResumeRestore();

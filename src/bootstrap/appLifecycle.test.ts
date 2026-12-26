@@ -25,14 +25,14 @@ const createHarness = (
   }),
 ) => {
   let connectionStatus: ConnectionStatus = 'connected';
-  const setLocalExecutionSuspended = jest.fn();
+  const setLocalAppState = jest.fn();
   const setConnectionStatus = jest.fn((status: ConnectionStatus) => {
     connectionStatus = status;
   });
   const restore = jest.fn(restoreConnection);
 
   const controller = createAppLifecycleController('active', {
-    setLocalExecutionSuspended,
+    setLocalAppState,
     getConnectionStatus: () => connectionStatus,
     setConnectionStatus,
     restoreConnection: restore,
@@ -40,7 +40,7 @@ const createHarness = (
 
   return {
     controller,
-    setLocalExecutionSuspended,
+    setLocalAppState,
     setConnectionStatus,
     restore,
     getConnectionStatus: () => connectionStatus,
@@ -52,7 +52,7 @@ describe('app lifecycle owner', () => {
     const order: string[] = [];
     const controller = createAppLifecycleController('active', {
       invalidateAccountServices: () => order.push('catalog'),
-      setLocalExecutionSuspended: suspended => order.push(suspended ? 'suspend' : 'resume'),
+      setLocalAppState: state => order.push(state),
       getConnectionStatus: () => 'disconnected',
       setConnectionStatus: jest.fn(),
       restoreConnection: jest.fn(),
@@ -61,17 +61,17 @@ describe('app lifecycle owner', () => {
     controller.handleStateChange('inactive');
     controller.handleStateChange('active');
     controller.handleStateChange('active');
-    expect(order).toEqual(['suspend', 'suspend', 'catalog', 'resume', 'resume']);
+    expect(order).toEqual(['background', 'inactive', 'catalog', 'active', 'active']);
   });
 
-  it('suspends local execution in background and restores on foreground', async () => {
+  it('forwards background and active separately from the Desktop reconnect', async () => {
     const harness = createHarness();
 
     harness.controller.handleStateChange('background');
-    expect(harness.setLocalExecutionSuspended).toHaveBeenLastCalledWith(true);
+    expect(harness.setLocalAppState).toHaveBeenLastCalledWith('background');
 
     harness.controller.handleStateChange('active');
-    expect(harness.setLocalExecutionSuspended).toHaveBeenLastCalledWith(false);
+    expect(harness.setLocalAppState).toHaveBeenLastCalledWith('active');
     expect(harness.setConnectionStatus).toHaveBeenCalledWith('reconnecting');
 
     await flush();

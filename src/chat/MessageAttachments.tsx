@@ -216,8 +216,10 @@ function ImageAttachment({
 function FileAttachment({
   threadId,
   part,
+  localDocument,
 }: {
   threadId: string;
+  localDocument?: boolean;
   part: Extract<AttachmentPart, { type: 'file' }>;
 }) {
   const { colors } = useTheme();
@@ -235,7 +237,7 @@ function FileAttachment({
       : null;
   const canOpenText = previewKind === 'text' && Boolean(part.fileId);
   const canOpenImage = previewKind === 'image' && Boolean(imageViewerSource);
-  const unavailableMessage =
+  const unavailableMessage = localDocument ? '正文未保存在会话中' :
     viewerError ??
     error ??
     (previewKind === null
@@ -333,8 +335,10 @@ function FileAttachment({
 export function MessageAttachments({
   threadId,
   parts,
+  localDocuments,
 }: {
   threadId: string;
+  localDocuments?: boolean;
   parts?: readonly RemoteMessagePart[];
 }) {
   const attachments = useMemo(
@@ -358,6 +362,7 @@ export function MessageAttachments({
           />
         ) : (
           <FileAttachment
+            localDocument={localDocuments}
             key={`file-${part.fileId ?? part.filename}-${index}`}
             threadId={threadId}
             part={part}

@@ -64,6 +64,20 @@ are closed and never enter Pi; stale request cleanup cannot cancel the next
 request or overwrite its Responses continuation. The provider's own request
 timeout remains distinct from the overall Agent deadline.
 
+MOB-133 keeps one local stream consumer per active thread. Screen focus
+attaches an observer to the current attempt, including its latest text and any
+pending approval. Blur detaches that observer only. Neither navigation nor
+AppState sends a remote thread-end request. Inactive and background events
+leave the current transport open. The next discovery, model request or tool
+dispatch waits for the foreground within the same cancellable Pi budget.
+Resuming never submits a second turn or approves a tool. Slow preparation of
+an older Pi send cannot replace a newer run that has already started. An
+explicit stop targets the observed attempt and a confirmed suspension retains its original
+cause across a fast resume. A disconnected stream keeps displayable partial
+text and requires a user decision. A turn settled in the background is saved
+without scheduling a Memory model call. No background service or process-death
+recovery of a live run is provided.
+
 Chat Completions accepts a recognized finish_reason or an explicit [DONE]
 sentinel for text-only compatibility. EOF alone is not a successful finish,
 and [DONE] without tool_calls confirmation never authorizes a pending call.
@@ -71,9 +85,38 @@ Responses requires its explicit terminal response event. Incomplete/filtered
 output remains non-successful (Pi length); invalid or unknown Chat finish
 reasons and missing terminals are protocol errors. Pi buffers tool calls
 until confirmed completion, and does not dispatch partial calls. Already
-received text is delivered before transport errors; failed streams retain the
-existing rule against persisting a partial assistant reply as normal history.
-Only explicit stop is eligible for successful-turn Memory consolidation.
+received text is delivered before transport errors. Each local user message
+identifies its latest attempt by the reserved assistant ID. The repository
+commits its outcome and any displayable reply together, including a reply to
+an older message retried after a later turn. Missing terminal evidence on
+reopen is unknown. Legacy messages without these fields remain unclassified.
+Incomplete answers are marked for display only and excluded from later model
+context. Only a non-empty reply with explicit stop, no error or pause, a
+matching committed attempt and no private-result marker is eligible for
+successful-turn Memory consolidation. No tool payload or error body is stored
+as a turn outcome.
+
+MOB-135 records the selected provider ID, standard endpoint and model on
+the original user message. Retry slices the canonical history through that
+message, limited to the eligible history IDs recorded on the original send.
+The IDs are released when its outcome is no longer retryable. Origins without
+recorded IDs retain only the positional history boundary. A later Memory
+revision, other drafts, subsequent replies and earlier attachments do not
+enter that request. Original images stay in the
+existing per-session directory. Ordered references include names, MIME
+types, sizes and checksums. At most five recent document bodies are held in
+process for retries and released on success, deletion or eviction. Missing
+originals require explicit reselection. No document body, inline image,
+credential or credential derivative enters the session index.
+
+A changed service, protocol or model blocks submission. Attachment retries
+ask for confirmation of the recipient and current credential before the first
+request. The runtime rechecks the selected target and credential after that
+decision. A previous tool action or unknown outcome requires an explicit
+decision, and an uncertain tool execution has no retry action. Possible tool effects
+from an earlier attempt or unknown outcome remain associated with the same
+original message, without claiming that a tool executed.
+A new attempt does not replay stored tool calls or decisions.
 
 MOB-115 catalog refresh validates ownership, sensitive-result policies and
 disclosure availability before atomically replacing manifests, service
@@ -309,6 +352,22 @@ protocol, identity and disclosure boundaries.
   bytecode compile were executed for the original web tool; real device
   network/memory/cancel acceptance remains T4, and MOB-132 does not claim live
   provider or device acceptance.
+
+### Local Provider image requests and refusals
+
+The picker adds one item per selection to the existing composer. The entire
+selection is sent in order in one user turn. Chat Completions uses one
+`image_url.url` per image and Responses uses one `input_image` with a string
+`image_url` per image. Pi preserves the same list through its user message.
+A failed request is never split, silently reduced, or automatically retried.
+
+Only the HTTP status and a recognized machine-readable error category reach
+the transcript. A generic 400 or 422 establishes rejection without a specific
+cause. A 413 establishes a payload limit. Transport and timeout failures remain
+separate. The Jest loopback HTTP matrix in
+`openAiStandardClient.multimodal.test.ts` checks decoded PNG bytes at the
+receiver and simulates independent count and size limits. It does not exercise
+a native radio, a production gateway, or model vision.
 
 ### Host discovery and Provider compatibility
 

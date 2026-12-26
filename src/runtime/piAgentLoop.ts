@@ -28,6 +28,7 @@ export interface PiAgentLoopOptions {
   maxToolRounds?: number;
   overallTimeoutMs?: number;
   maxToolResultBytes?: number;
+  waitForForeground?: (signal?: AbortSignal) => Promise<void>;
   shouldPause?: () => boolean;
   signal?: AbortSignal;
   onToolChannelUnavailable?: 'fail' | 'continue-without-tools';
@@ -56,7 +57,8 @@ export class PiCoreAgentLoop {
     const initialDeadline = timeoutMs === undefined
       ? Number.POSITIVE_INFINITY
       : Date.now() + timeoutMs;
-    const shouldPause = options.shouldPause ?? (() => false);
+    let pauseAtAbort: boolean | undefined;
+    const shouldPause = () => pauseAtAbort ?? options.shouldPause?.() ?? false;
     const externalSignal = options.signal;
     return (async function* () {
       if (externalSignal?.aborted) {
@@ -99,13 +101,20 @@ export class PiCoreAgentLoop {
         agent?.abort();
       };
       const onExternalAbort = () => {
+        pauseAtAbort = shouldPause();
         cancelled = true;
         abortRun();
       };
       externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
       const clock = createPiRunClock(initialDeadline, abortRun);
       const queue = createPiRuntimeEventStream();
+      const beforeDispatch = async (signal?: AbortSignal) => {
+        await options.waitForForeground?.(signal ?? discoveryController.signal);
+        clock.checkDeadline();
+        if (signal?.aborted || discoveryController.signal.aborted) throw abortError();
+      };
       try {
+        if (options.waitForForeground) await beforeDispatch();
         const catalog = await discoverPiToolCatalog(
           gateway, options.onToolChannelUnavailable, discoveryController.signal,
         );
@@ -123,6 +132,7 @@ export class PiCoreAgentLoop {
           gateway,
           approvalRecipient: options.approvalRecipient,
           requestApproval: options.requestApproval,
+          beforeDispatch,
           emit: event => queue.push(event),
           beginApprovalWait: clock.beginApprovalWait,
           endApprovalWait: clock.endApprovalWait,
@@ -142,6 +152,7 @@ export class PiCoreAgentLoop {
               name: manifest.name,
               arguments: JSON.stringify(params ?? {}),
             };
+            await beforeDispatch(signal);
             const result = manifest.name === TOOL_DISCLOSURE_TOOL
               ? await catalog.executeDisclosure(params, signal)
               : await requestGatewayTool(manifest, request, signal);
@@ -242,7 +253,10 @@ export class PiCoreAgentLoop {
         let roundManifests = catalog.manifests;
         let roundServiceContext = catalog.serviceContext;
         const streamFn = createPiStreamFn(
-          modelCall,
+          async (messages, tools, signal) => {
+            await beforeDispatch(signal);
+            return modelCall(messages, tools, signal);
+          },
           (messages) => withBudgetFacts(roundServiceContext
             ? [{ role: 'system', content: roundServiceContext }, ...messages]
             : messages, {

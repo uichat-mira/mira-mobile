@@ -70,6 +70,21 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
   let approvalWaitStartedAt: number | null = null;
   let timeout: ReturnType<typeof setTimeout> | null = null;
   let approvalTimer: ReturnType<typeof setTimeout> | null = null;
+  // On mobile, dispatch can resume before a delayed JS timer. Check the
+  // same absolute deadlines at effect boundaries, including approval return.
+  const expire = (approval: boolean) => {
+    if (disposed || timedOut || approvalExpired) return;
+    if (approval) approvalExpired = true;
+    else timedOut = true;
+    abortRun();
+  };
+  const checkDeadline = () => {
+    if (approvalWaitStartedAt !== null) {
+      if (Date.now() - approvalWaitStartedAt >= TOOL_APPROVAL_WAIT_TIMEOUT_MS) expire(true);
+    } else if (Date.now() >= deadline) {
+      expire(false);
+    }
+  };
   const armExecutionDeadline = () => {
     if (disposed) return;
     if (timeout !== null) {
@@ -77,10 +92,7 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
       timeout = null;
     }
     if (Number.isFinite(deadline)) {
-      timeout = setTimeout(() => {
-        timedOut = true;
-        abortRun();
-      }, Math.max(0, deadline - Date.now()));
+      timeout = setTimeout(() => expire(false), Math.max(0, deadline - Date.now()));
     }
   };
   const beginApprovalWait = () => {
@@ -92,13 +104,11 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
       clearTimeout(timeout);
       timeout = null;
     }
-    approvalTimer = setTimeout(() => {
-      approvalExpired = true;
-      abortRun();
-    }, TOOL_APPROVAL_WAIT_TIMEOUT_MS);
+    approvalTimer = setTimeout(() => expire(true), TOOL_APPROVAL_WAIT_TIMEOUT_MS);
   };
   const endApprovalWait = () => {
     if (disposed || approvalWaitStartedAt === null) return;
+    checkDeadline();
     if (approvalTimer !== null) {
       clearTimeout(approvalTimer);
       approvalTimer = null;
@@ -107,7 +117,7 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
       deadline += Date.now() - approvalWaitStartedAt;
     }
     approvalWaitStartedAt = null;
-    armExecutionDeadline();
+    if (!approvalExpired) armExecutionDeadline();
   };
   armExecutionDeadline();
 
@@ -115,6 +125,7 @@ export const createPiRunClock = (initialDeadline: number, abortRun: () => void) 
     get deadline() { return deadline; },
     get timedOut() { return timedOut; },
     get approvalExpired() { return approvalExpired; },
+    checkDeadline,
     beginApprovalWait,
     endApprovalWait,
     dispose: () => {

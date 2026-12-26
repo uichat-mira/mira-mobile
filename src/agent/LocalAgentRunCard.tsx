@@ -32,9 +32,11 @@ export type LocalAgentRunPhase =
   | 'degraded'
   | 'completed'
   | 'paused'
+  | 'incomplete'
   | 'error';
 
 export type LocalAgentPauseReason =
+  | 'interrupted'
   | 'app-suspended'
   | 'timeout'
   | 'cancelled'
@@ -79,6 +81,7 @@ const phaseLabel: Record<LocalAgentRunPhase, string> = {
   degraded: '未使用工具完成',
   completed: '本轮完成',
   paused: '本轮已暂停',
+  incomplete: '本轮未完成',
   error: '运行失败',
 };
 
@@ -103,13 +106,14 @@ export const getLocalAgentActivityLabel = (
   phase: LocalAgentRunPhase,
 ): string =>
   status === 'running' &&
-  (phase === 'error' || phase === 'paused' ||
+  (phase === 'error' || phase === 'paused' || phase === 'incomplete' ||
     phase === 'completed' || phase === 'degraded')
     ? '结果未确认'
     : activityLabel[status];
 
 const pauseLabel: Record<LocalAgentPauseReason, string> = {
-  'app-suspended': 'App 已进入后台。本轮不会伪装成继续运行，可重新发送后再执行。',
+  interrupted: '本轮已中断，请检查已收到的结果。',
+  'app-suspended': '系统挂起中断了本轮，请检查已收到的结果。',
   timeout: '本轮运行已超时，可重新发送。',
   cancelled: '你已停止本轮运行。',
   'approval-rejected': '该工具调用已拒绝，本轮已停止。',

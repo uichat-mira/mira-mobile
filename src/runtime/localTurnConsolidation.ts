@@ -1,3 +1,4 @@
+import { localFinishOutcome } from '../local/localTurn';
 import type { LocalProviderConfig } from '../provider/providerConfigStore';
 import {
   createLocalProviderConsolidator,
@@ -13,9 +14,6 @@ import type { LocalProviderExecutor } from './localProviderExecution';
 // durable, every failure path is swallowed, and the Memory Service decides
 // whether a turn was already processed. A Memory problem must never turn a
 // successful chat reply into a failed one.
-
-const isCompletedAssistantFinishReason = (reason: string | null): boolean =>
-  reason === 'stop';
 
 export interface LocalTurnCompletion {
   content: string;
@@ -34,11 +32,10 @@ export interface LocalTurnCompletion {
  */
 export function isCompletedTurn(turn: LocalTurnCompletion): boolean {
   return (
-    turn.content.length > 0 &&
     !turn.sawError &&
     !turn.paused &&
     turn.finished &&
-    isCompletedAssistantFinishReason(turn.finishReason)
+    localFinishOutcome(turn.content, turn.finishReason) === 'completed'
   );
 }
 

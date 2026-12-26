@@ -4,15 +4,13 @@ import type {
   OpenAiTool,
 } from '../provider/openAiStandardClient';
 import type { LocalProviderConfig } from '../provider/providerConfigStore';
+import { abortError } from './piAgentErrors';
 import type { RuntimeEvent } from './conversationRuntime';
 
 // Provider execution for the Local Provider runtime.
 //
-// This boundary owns the current Provider execution independently of Agent
-// lifecycle. Ordinary Chat and Agent model rounds share the same executor, and
-// cancel / app suspension always target the Provider request that is currently
-// active. Run handles are identity-scoped so a stale completion can never clear
-// a newer execution.
+// Every send owns its executor and abort signal. AppState gates *new*
+// effects, independently of the in-flight request and its terminal result.
 
 export interface LocalProviderExecutor {
   readonly client: OpenAiStandardClient;
@@ -23,45 +21,43 @@ export interface LocalProviderExecutor {
   ): Promise<AsyncIterable<RuntimeEvent>>;
 }
 
-export interface LocalProviderExecutionRun {
-  readonly token: symbol;
-  readonly executor: LocalProviderExecutor;
-}
-
 export class LocalProviderExecutionController {
-  private activeRun: LocalProviderExecutionRun | null = null;
+  private foreground = true;
+  private readonly waiting = new Set<() => void>();
   private suspended = false;
+
+  get canStartRequest(): boolean {
+    return this.foreground && !this.suspended;
+  }
 
   get executionSuspended(): boolean {
     return this.suspended;
   }
 
-  beginRun(executor: LocalProviderExecutor): LocalProviderExecutionRun {
-    const run = {
-      token: Symbol('local-provider-execution'),
-      executor,
-    };
-    this.activeRun = run;
-    return run;
-  }
-
-  finishRun(run: LocalProviderExecutionRun): void {
-    if (this.activeRun?.token === run.token) {
-      this.activeRun = null;
-    }
-  }
-
-  cancelActiveRun(): void {
-    const active = this.activeRun;
-    this.activeRun = null;
-    active?.executor.client.cancelActiveRun();
-  }
-
   setExecutionSuspended(suspended: boolean): void {
     this.suspended = suspended;
-    if (suspended) {
-      this.cancelActiveRun();
+  }
+
+  setAppState(state: string): void {
+    this.foreground = state === 'active';
+    if (this.foreground) this.waiting.forEach(resume => resume());
+  }
+
+  // Mobile AppState cannot prove a transport was suspended. Leave live I/O
+  // alone and hold the next effect inside the existing Pi timeout/abort scope.
+  async waitForForeground(signal?: AbortSignal): Promise<void> {
+    while (!this.foreground && !signal?.aborted) {
+      await new Promise<void>(resolve => {
+        const resume = () => {
+          this.waiting.delete(resume);
+          signal?.removeEventListener('abort', resume);
+          resolve();
+        };
+        this.waiting.add(resume);
+        signal?.addEventListener('abort', resume, { once: true });
+      });
     }
+    if (signal?.aborted) throw abortError();
   }
 }
 

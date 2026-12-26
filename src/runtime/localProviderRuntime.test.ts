@@ -429,7 +429,7 @@ describe('LocalProviderRuntime Responses Agent client reuse', () => {  it('reuse
 });
 
 describe('LocalProviderRuntime rejected provider streams', () => {
-  it('does not persist partial assistant text when a provider stream fails late', async () => {
+  it('persists interrupted text only for display when a provider stream fails late', async () => {
     const { runtime, repository } = await createConfiguredRuntime({
       clientFactory: () => ({
         cancelActiveRun: jest.fn(),
@@ -453,9 +453,9 @@ describe('LocalProviderRuntime rejected provider streams', () => {
     })()).rejects.toMatchObject({ code: 'INVALID_PROVIDER_EVENT' });
 
     expect(seen).toEqual([{ type: 'text-delta', delta: 'partial' }]);
-    await expect(repository.getMessages(session.id)).resolves.toEqual([
-      expect.objectContaining({ role: 'user', content: 'hello' }),
-    ]);
+    const [user, reply] = await repository.getMessages(session.id);
+    expect(user.localTurn).toEqual({ attemptId: reply.id, outcome: 'interrupted' });
+    expect(reply).toMatchObject({ role: 'assistant', content: 'partial', localReplyTo: user.id, localIncomplete: true });
   });
 
   it('does not execute a pending Agent tool call when the provider stream fails before completion', async () => {
