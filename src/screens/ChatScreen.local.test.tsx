@@ -58,11 +58,15 @@ jest.mock('react-native-permissions', () => ({
   PERMISSIONS: { IOS: { CAMERA: 'camera' }, ANDROID: { CAMERA: 'camera' } },
 }));
 const mockFiles = new Map<string, string>();
+let mockBeforeImageWrite: (() => Promise<void>) | undefined;
 jest.mock('react-native-blob-util', () => ({
   __esModule: true, default: { fs: {
     dirs: { DocumentDir: '/fixture' },
     mkdir: async () => undefined,
-    writeFile: async (path: string, data: string) => { mockFiles.set(path, data); },
+    writeFile: async (path: string, data: string) => {
+      await mockBeforeImageWrite?.();
+      mockFiles.set(path, data);
+    },
     readFile: async (path: string) => {
       if (!mockFiles.has(path)) throw new Error('Missing fixture');
       return mockFiles.get(path);
@@ -343,8 +347,9 @@ async function addAttachment(item: ChatAttachment) {
   expect(composer().attachments.length).toBe(before + 1);
 }
 
-async function retry(twice = false) {
-  let button = tree.root.findAllByType(Text).find(node => node.props.children === '点击重试');
+async function retry(twice = false, originalText?: string) {
+  const scope = originalText === undefined ? tree.root : rows().find(row => row.props.item.content === originalText)!;
+  let button = scope.findAllByType(Text).find(node => node.props.children === '点击重试');
   while (button && !button.props.onPress) button = button.parent ?? undefined;
   expect(button).toBeDefined();
   await act(async () => {
@@ -729,6 +734,142 @@ it('does not offer replay or claim the tool stopped when a cancelled Pi call is 
     expect(calls).toBe(1);
     expect(consolidate).not.toHaveBeenCalled();
   } finally {
+    await leave();
+    await server.close();
+  }
+});
+
+
+it('keeps the original A history when an earlier failed X succeeds later', async () => {
+  const requests: WireMessage[][] = [];
+  const server = await startEndpoint((response, body) => {
+    requests.push(body.messages!);
+    if (requests.length <= 2) response.writeHead(503).end();
+    else response.end(reply(protocol, requests.length === 3 ? 'answer-X' : 'answer-A'));
+  });
+  try {
+    const { runtime, config, store } = await createEndpointRuntime(server.baseUrl, protocol, false);
+    mockRuntime = runtime;
+    const session = await runtime.createSession('fixture', config.id);
+    await open(session.id);
+    await send('X');
+    await until(() => requests.length === 1 && !composer().running);
+    await send('A');
+    await until(() => requests.length === 2 && !composer().running);
+    await retry(false, 'X');
+    await until(() => requests.length === 3 && !composer().running);
+    await leave();
+    mockRuntime = (await createEndpointRuntime(server.baseUrl, protocol, false, { store })).runtime;
+    await open(session.id);
+    await retry(false, 'A');
+    await until(() => requests.length === 4 && !composer().running);
+    const context = (messages: WireMessage[]) => messages.filter(message => message.role !== 'system');
+    expect(context(requests[3])).toEqual(context(requests[1]));
+    await send('new');
+    await until(() => requests.length === 5 && !composer().running);
+    expect(context(requests[4]).map(message => message.content)).toEqual(['X', 'answer-X', 'A', 'answer-A', 'new']);
+    expect((await store.get('mira.local-provider.sessions.v1'))?.includes('historyMessageIds')).toBe(false);
+  } finally {
+    await leave();
+    await server.close();
+  }
+});
+
+it('keeps the possible tool effect warning after a retry fails before any tool', async () => {
+  let requests = 0;
+  const server = await startEndpoint(response => {
+    requests++;
+    if (requests === 1) response.end(sse({ choices: [{ delta: { tool_calls: [{
+      index: 0, id: 'c', type: 'function', function: { name: 'fixture', arguments: '{}' },
+    }] }, finish_reason: 'tool_calls' }] }));
+    else response.writeHead(503).end();
+  });
+  const callTool = jest.fn(async () => ({ content: 'ok' }));
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation((_title, _message, actions) => {
+    actions?.at(-1)?.onPress?.();
+  });
+  try {
+    const { runtime, config } = await createEndpointRuntime(server.baseUrl, protocol, true, {
+      toolGateway: {
+        listTools: async () => [{ name: 'fixture', description: 'fixture', parameters: { type: 'object' } }],
+        callTool,
+      },
+    });
+    mockRuntime = runtime;
+    const session = await runtime.createSession('fixture', config.id);
+    await open(session.id);
+    await send('A');
+    await until(() => requests === 2 && !composer().running);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(rows()[0].props.item.localTurn.toolActivity).toBe(true);
+    await retry();
+    await until(() => requests === 3 && !composer().running);
+    expect(alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('上次操作可能已经生效'), expect.any(Array), expect.any(Object));
+    alert.mockClear();
+    alert.mockImplementation((_title, _message, actions) => actions?.[0]?.onPress?.());
+    await retry();
+    await until(() => !composer().running);
+    expect(alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('上次操作可能已经生效'), expect.any(Array), expect.any(Object));
+    expect(requests).toBe(3);
+    expect(callTool).toHaveBeenCalledTimes(1);
+    expect(rows()[0].props.item.localTurn.toolActivity).toBe(true);
+  } finally {
+    alert.mockRestore();
+    await leave();
+    await server.close();
+  }
+});
+
+it('does not let delayed image preparation from A interrupt a newer Pi run in B', async () => {
+  let preparingImage = false;
+  let releaseImage!: () => void;
+  const imageGate = new Promise<void>(resolve => { releaseImage = resolve; });
+  mockBeforeImageWrite = async () => {
+    preparingImage = true;
+    await imageGate;
+  };
+  const responses: ServerResponse[] = [];
+  const server = await startEndpoint(response => {
+    responses.push(response);
+    if (responses.length === 1) response.write(sse({ choices: [{ delta: { content: 'B-half' } }] }));
+    else response.end(reply(protocol, 'late A'));
+  });
+  try {
+    const { runtime, config, aborted } = await createEndpointRuntime(server.baseUrl, protocol, true);
+    mockRuntime = runtime;
+    const a = await runtime.createSession('first', config.id);
+    const b = await runtime.createSession('second', config.id);
+    await open(a.id);
+    await addAttachment(red);
+    await send('A');
+    await until(() => preparingImage && composer().running);
+    await press('返回');
+    await leave();
+    await open(b.id);
+    await send('B');
+    await until(() => streaming() === 'B-half');
+    await act(async () => releaseImage());
+    // Wait until the delayed turn settles, keeping B's transport in flight.
+    let aSettled = false;
+    const deadline = Date.now() + 2000;
+    while (!aSettled && Date.now() < deadline) {
+      await act(async () => {
+        aSettled = Boolean((await runtime.getMessages(a.id))[0]?.localTurn?.outcome &&
+          (await runtime.getMessages(a.id))[0]?.localTurn?.outcome !== 'unknown');
+        if (!aSettled) await new Promise<void>(resolve => setTimeout(resolve, 10));
+      });
+    }
+    expect(aSettled).toBe(true);
+    expect(aborted).not.toHaveBeenCalled();
+    expect(responses).toHaveLength(1);
+    expect(streaming()).toBe('B-half');
+    expect((await runtime.getMessages(a.id))[0].localTurn?.outcome).toBe('interrupted');
+    await act(async () => { responses[0].end(reply(protocol, '-done')); });
+    await until(() => !composer().running);
+    expect(rows()[1].props.item.content).toBe('B-half-done');
+  } finally {
+    mockBeforeImageWrite = undefined;
+    releaseImage();
     await leave();
     await server.close();
   }

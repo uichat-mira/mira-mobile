@@ -87,6 +87,13 @@ const attachmentContentParts = (
     };
   });
 
+export function isLocalRequestMessage(message: ChatMessage, current?: ChatMessage): boolean {
+  return !message.localIncomplete &&
+    !(message.role === 'assistant' && hasLocalSensitiveData(message)) &&
+    !(message !== current && message.role === 'user' &&
+      (!message.content.trim() || (message.localTurn && message.localTurn.outcome !== 'completed')));
+}
+
 /**
  * Compile the canonical history plus the Local-only Personalization and Local
  * Memory system contexts into one Provider request payload.
@@ -107,10 +114,7 @@ export async function assembleLocalRequestContext(
     throw new Error('Attachments require their original user message');
   }
   const messages = canonicalMessages
-    .filter(message => !message.localIncomplete &&
-      !(message.role === 'assistant' && hasLocalSensitiveData(message)) &&
-      !(message !== current && message.role === 'user' &&
-        (!message.content.trim() || (message.localTurn && message.localTurn.outcome !== 'completed'))))
+    .filter(message => isLocalRequestMessage(message, current))
     .map<OpenAiMessage>(message => ({
       role: message.role,
       content: message.content,

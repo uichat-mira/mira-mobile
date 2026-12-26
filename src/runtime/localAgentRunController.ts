@@ -39,6 +39,7 @@ export interface LocalAgentRunInput {
   selectionText?: string;
   previousAssistantText?: string;
   attemptId?: string;
+  sendOrder?: number;
   onSuperseded?: () => void;
   waitForForeground?: (signal?: AbortSignal) => Promise<void>;
   shouldPause?: () => boolean;
@@ -81,7 +82,10 @@ export class LocalAgentExecutionStrengthUnavailableError extends Error {
   }
 }
 
+export class LocalAgentRunSupersededError extends Error {}
+
 export class LocalAgentRunController {
+  private latestSendOrder = 0;
   private activeAbortController: AbortController | null = null;
   private activeRunToken: symbol | null = null;
   private attemptId?: string;
@@ -95,6 +99,12 @@ export class LocalAgentRunController {
   }
 
   async beginRun(input: LocalAgentRunInput): Promise<LocalAgentRun> {
+    // Request order belongs to the original send, not the time its async
+    // attachment persistence/context assembly happened to finish.
+    if (input.sendOrder !== undefined) {
+      if (input.sendOrder < this.latestSendOrder) throw new LocalAgentRunSupersededError();
+      this.latestSendOrder = input.sendOrder;
+    }
     this.supersedeActiveRun('A newer local Agent run replaced the previous run');
     const abortController = new AbortController();
     const runToken = Symbol('local-agent-run');

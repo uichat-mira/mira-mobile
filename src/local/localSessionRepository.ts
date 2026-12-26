@@ -400,7 +400,8 @@ export class LocalSessionRepository {
         if (user.localTurn && user.localTurn.attemptId !== existing.localTurn?.attemptId) {
           throw new LocalRetryError('这条消息已有更新，请查看最新结果。');
         }
-        existing.localTurn = { attemptId };
+        // A later failed attempt cannot erase tool effects from the original turn.
+        existing.localTurn = { attemptId, ...(existing.localTurn?.toolActivity ? { toolActivity: true } : {}) };
       } else {
         if (user.localTurn) throw new LocalRetryError('原消息已不存在。');
         session.messages.push({
@@ -442,8 +443,14 @@ export class LocalSessionRepository {
       const user = session.messages[index];
       if (!user?.localTurn || user.localTurn.attemptId !== turn.attemptId ||
           user.localTurn.outcome !== undefined) return false;
-      user.localTurn = turn;
-      if (user.localRequest && memoryVersion) user.localRequest.memoryVersion ??= memoryVersion;
+      user.localTurn = { ...turn, ...(user.localTurn.toolActivity ? { toolActivity: true } : {}) };
+      if (user.localRequest) {
+        if (memoryVersion) user.localRequest.memoryVersion ??= memoryVersion;
+        // These IDs are only needed while a retry is possible.
+        if (turn.outcome === 'completed' || turn.outcome === 'tool-uncertain') {
+          delete user.localRequest.historyMessageIds;
+        }
+      }
       if (content.trim()) {
         let insert = index + 1;
         while (session.messages[insert]?.localReplyTo === userId) insert += 1;

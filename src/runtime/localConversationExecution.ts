@@ -16,12 +16,12 @@ import { isUncertainToolExecution } from './piAgentErrors';
 import type { LocalMemoryService } from '../memory';
 import type { LocalProviderConfig } from '../provider/providerConfigStore';
 import type { RuntimeEvent } from './conversationRuntime';
-import type { LocalAgentRunController, LocalAgentRun } from './localAgentRunController';
+import { LocalAgentRunSupersededError, type LocalAgentRunController, type LocalAgentRun } from './localAgentRunController';
 import type {
   LocalProviderExecutionController,
   LocalProviderExecutor,
 } from './localProviderExecution';
-import type { LocalRequestContext } from './localRequestContext';
+import { isLocalRequestMessage, type LocalRequestContext } from './localRequestContext';
 import { consolidateLocalTurn } from './localTurnConsolidation';
 import type { AgentExecutionStrengthId } from '../settings/agentExecutionStrength';
 
@@ -72,6 +72,7 @@ export interface LocalConversationExecutionDependencies {
   config: LocalProviderConfig;
   verifyRetryTarget?: (origin: LocalRequestOrigin) => Promise<void>;
   signal?: AbortSignal;
+  sendOrder?: number;
   interruption?: () => 'app-suspended' | 'cancelled' | undefined;
 }
 
@@ -122,11 +123,15 @@ export async function executeLocalConversationTurn(
     if (turn.localRetry) throw new LocalRetryError('原消息已不存在，本轮尚未发送。');
     userMessage.localRequest = {
       ...originalTarget(config),
+      historyMessageIds: previous.filter(message => isLocalRequestMessage(message)).map(message => message.id),
       attachments: await saveLocalAttachmentRefs(threadId, messageId, attachments),
     };
   }
   await repository.beginTurn(threadId, userMessage, attemptId, attachments);
-  const canonicalMessages = existing < 0 ? [...previous, userMessage] : previous.slice(0, existing + 1);
+  const originalHistory = userMessage.localRequest?.historyMessageIds;
+  const originalIds = originalHistory && new Set(originalHistory);
+  const canonicalMessages = existing < 0 ? [...previous, userMessage] :
+    previous.slice(0, existing + 1).filter(message => message === userMessage || !originalIds || originalIds.has(message.id));
 
   return (async function* () {
     let superseded = false;
@@ -152,7 +157,7 @@ export async function executeLocalConversationTurn(
       if (dependencies.interruption?.()) return;
       let stream: AsyncIterable<RuntimeEvent>;
       if (useAgent && agentRun) {
-        const previousReply = canonicalMessages.at(-2);
+        const previousReply = previous[(existing < 0 ? previous.length : existing) - 1];
         agentRunHandle = await agentRun.beginRun({
           executor,
           strength,
@@ -160,9 +165,11 @@ export async function executeLocalConversationTurn(
           approvalRecipient: `${config.name.slice(0, 80)} (${new URL(config.baseUrl).hostname}) · ${config.model.slice(0, 80)}`,
           threadId,
           selectionText: userMessage.content,
-          previousAssistantText: previousReply?.role === 'assistant' && !previousReply.localIncomplete && !hasLocalSensitiveData(previousReply)
+          previousAssistantText: previousReply?.role === 'assistant' && !previousReply.localIncomplete && !hasLocalSensitiveData(previousReply) &&
+            (!originalIds || originalIds.has(previousReply.id))
             ? previousReply.content : undefined,
           attemptId,
+          sendOrder: dependencies.sendOrder,
           onSuperseded: () => {
             superseded = true;
             executor.client.cancelActiveRun();
@@ -189,6 +196,11 @@ export async function executeLocalConversationTurn(
       }
       outcome ??= dependencies.interruption?.() ?? localFinishOutcome(content, finishReason);
     } catch (error) {
+      if (error instanceof LocalAgentRunSupersededError) {
+        outcome = 'interrupted';
+        yield { type: 'run-paused', reason: 'interrupted' };
+        return;
+      }
       outcome = isUncertainToolExecution(error)
         ? 'tool-uncertain'
         : dependencies.interruption?.() ?? failureOutcome(error, Boolean(content));

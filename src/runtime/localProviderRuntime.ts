@@ -176,6 +176,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   private readonly pendingProviderSends = new Set<ActiveProviderSend>();
   private readonly sessionOperationQueues = new Map<string, Promise<void>>();
   private currentProviderSend: ActiveProviderSend | null = null;
+  private sendOrder = 0;
 
   constructor(options: LocalProviderRuntimeOptions = {}) {
     this.configStore = options.configStore ?? new ProviderConfigStore();
@@ -611,14 +612,16 @@ export class LocalProviderRuntime implements ConversationRuntime {
     input: string,
     options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>> {
+    const sendOrder = ++this.sendOrder;
     return this.enqueueSessionOperation(sessionId, () =>
-      this.prepareMessageSend(sessionId, input, options),
+      this.prepareMessageSend(sessionId, input, sendOrder, options),
     );
   }
 
   private async prepareMessageSend(
     sessionId: string,
     input: string,
+    sendOrder: number,
     options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>> {
     const providerId = await this.sessionRepository.getProviderId(sessionId);
@@ -725,6 +728,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
             providerExecution: runtime.providerExecution,
             interruption: () => activeSend.interruption,
             signal: activeSend.controller.signal,
+            sendOrder,
             verifyRetryTarget: async origin => {
               const current = (await runtime.configStore.load()).find(item => item.id === providerId);
               if (!current || current.requiresStandardProtocolReview || !matchesTarget(origin, current) ||

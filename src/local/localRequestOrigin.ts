@@ -16,6 +16,8 @@ export interface LocalRequestOrigin {
   endpoint: string;
   attachments: LocalAttachmentRef[];
   memoryVersion?: string;
+  /** Only IDs of history that was eligible on the original send, never content. */
+  historyMessageIds?: string[];
 }
 
 export function originalTarget(config: LocalProviderConfig) {
@@ -35,10 +37,12 @@ export function matchesTarget(original: LocalRequestOrigin, config: LocalProvide
 // Never round-trip unknown fields, credentials, data URLs or document bodies.
 export function parseLocalRequest(value: unknown): LocalRequestOrigin | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { providerId, model, endpoint, attachments, memoryVersion } = value as Record<string, unknown>;
+  const { providerId, model, endpoint, attachments, memoryVersion, historyMessageIds } = value as Record<string, unknown>;
   if (typeof providerId !== 'string' || !providerId || typeof model !== 'string' || !model ||
       typeof endpoint !== 'string' || !/^https?:\/\/[^/?#@]+\/v1\/(?:chat\/completions|responses)$/u.test(endpoint) ||
-      !Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS_PER_MESSAGE) return undefined;
+      !Array.isArray(attachments) || attachments.length > MAX_ATTACHMENTS_PER_MESSAGE ||
+      (historyMessageIds !== undefined && (!Array.isArray(historyMessageIds) ||
+        !historyMessageIds.every(id => typeof id === 'string' && id.length > 0)))) return undefined;
   const refs: LocalAttachmentRef[] = [];
   for (const item of attachments) {
     if (!item || typeof item !== 'object') return undefined;
@@ -55,6 +59,7 @@ export function parseLocalRequest(value: unknown): LocalRequestOrigin | undefine
   return {
     providerId, model, endpoint, attachments: refs,
     ...(typeof memoryVersion === 'string' ? { memoryVersion } : {}),
+    ...(Array.isArray(historyMessageIds) ? { historyMessageIds: historyMessageIds as string[] } : {}),
   };
 }
 
