@@ -317,6 +317,22 @@ protocol, identity and disclosure boundaries.
   network/memory/cancel acceptance remains T4, and MOB-132 does not claim live
   provider or device acceptance.
 
+### Local Provider image requests and refusals
+
+The picker adds one item per selection to the existing composer. The entire
+selection is sent in order in one user turn. Chat Completions uses one
+`image_url.url` per image and Responses uses one `input_image` with a string
+`image_url` per image. Pi preserves the same list through its user message.
+A failed request is never split, silently reduced, or automatically retried.
+
+Only the HTTP status and a recognized machine-readable error category reach
+the transcript. A generic 400 or 422 establishes rejection without a specific
+cause. A 413 establishes a payload limit. Transport and timeout failures remain
+separate. The Jest loopback HTTP matrix in
+`openAiStandardClient.multimodal.test.ts` checks decoded PNG bytes at the
+receiver and simulates independent count and size limits. It does not exercise
+a native radio, a production gateway, or model vision.
+
 ### Host discovery and Provider compatibility
 
 - `mira_desktop_hosts` is a discovery entry, not an unconditional grant to

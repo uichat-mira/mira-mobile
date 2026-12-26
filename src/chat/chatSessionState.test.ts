@@ -205,3 +205,20 @@ describe('chatSessionState', () => {
     expect(message).toBe('本地对话暂时无法连接所需服务，请稍后重试');
   });
 });
+
+describe('Local provider rejections', () => {
+  it.each([400, 422, 418])('reports HTTP %d without attributing the rejection to a specific limit', status => {
+    const copy = getChatSendErrorMessage(new RemoteHostError('PROVIDER_REQUEST_FAILED', 'UNTRUSTED', status), 'local-provider');
+    expect(copy).toContain(String(status));
+    expect(copy).not.toMatch(/UNTRUSTED|过大|只支持一张|无法连接/);
+  });
+
+  it('reports explicit payload limits separately from a reasonless error event', () => {
+    const copy = (status?: number) => getChatSendErrorMessage(
+      new RemoteHostError('PROVIDER_REQUEST_FAILED', 'UNTRUSTED', status), 'local-provider',
+    );
+    expect(copy(413)).toMatch(/过大/);
+    expect(copy()).toContain('未说明');
+    expect(copy()).not.toMatch(/UNTRUSTED|过大|无法连接/);
+  });
+});

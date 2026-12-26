@@ -1,3 +1,4 @@
+import { readProviderRejection } from '../provider/providerRejection';
 import type { MiraHostApi } from '../api/miraHost';
 import { RemoteHostError } from '../api/remoteHttp';
 import { ToolGatewayError } from '../tools/toolGatewayClient';
@@ -174,6 +175,26 @@ export const getChatSendErrorMessage = (
     if (error.status === 401 || error.status === 403) return 'Provider 拒绝了 API Key，请检查配置';
     if (error.status === 404) return 'Provider 地址或模型不可用，请检查配置';
     if (error.status === 429) return 'Provider 请求过于频繁，请稍后重试';
+    if (error.code === 'PROVIDER_REQUEST_FAILED') {
+      const status = error.status ? `（HTTP ${error.status}）` : '';
+      if (error.status === 413) return '请求体过大（HTTP 413），请压缩图片、减少附件或缩短内容。';
+      if (error.status === 408 || error.status === 504) return `服务请求超时${status}，请稍后重试。`;
+      switch (readProviderRejection(error.details)) {
+        case 'too_many_images': return `图片数量超过服务限制${status}，请减少图片或检查模型支持的数量。`;
+        case 'image_too_large': return `图片过大${status}，请压缩图片后重试。`;
+        case 'request_too_large': return `请求体过大${status}，请减小附件或缩短内容。`;
+        case 'unsupported_image_media_type':
+        case 'invalid_image_format':
+        case 'invalid_image': return `服务无法处理图片${status}，请检查文件和图片格式。`;
+        case 'context_length_exceeded': return `内容超过模型的上下文限制${status}，请缩短内容或新建会话。`;
+      }
+      if (error.status === 400 || error.status === 422) {
+        return `服务拒绝了请求${status}，请检查输入内容、所选模型能力和协议。`;
+      }
+      if (error.status === undefined || error.status < 500) {
+        return `服务未接受请求${status}，未说明具体原因。请检查所选模型和服务配置。`;
+      }
+    }
     if (error.status !== undefined && error.status >= 500) return 'Provider 服务暂时不可用，请稍后重试';
     // Any remaining Host-side failure stays user-appropriate and code-free:
     // raw error codes belong in logging/telemetry, not in chat UI copy.
@@ -254,7 +275,7 @@ export function localTurnMessage(turn?: import('../local/localTurn').LocalTurn):
     case 'network': return '无法连接 Provider，请检查网络。';
     case 'invalid-response': return 'Provider 响应不完整或格式不兼容，请检查模型和协议。';
     case 'provider-error':
-      return getChatSendErrorMessage(new RemoteHostError('PROVIDER_REQUEST_FAILED', '', turn.httpStatus), 'local-provider');
+      return getChatSendErrorMessage(new RemoteHostError('PROVIDER_REQUEST_FAILED', '', turn.httpStatus, turn.rejection), 'local-provider');
     case 'failed': return '本地对话发送失败，请检查配置后重试。';
   }
 }

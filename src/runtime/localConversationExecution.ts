@@ -7,6 +7,7 @@ import {
   LocalSessionRepository,
 } from '../local/localSessionRepository';
 import { localFinishOutcome, type LocalTurn, type LocalTurnOutcome } from '../local/localTurn';
+import { readProviderRejection } from '../provider/providerRejection';
 import { RemoteHostError } from '../api/remoteHttp';
 import { ToolGatewayError } from '../tools/toolGatewayClient';
 import { isUncertainToolExecution } from './piAgentErrors';
@@ -151,6 +152,7 @@ export async function executeLocalConversationTurn(
     let finishReason: string | null = null;
     let outcome: LocalTurnOutcome | undefined;
     let httpStatus: number | undefined;
+    let rejection: LocalTurn['rejection'];
     let persisted = false;
     try {
       if (turn.session.title === DEFAULT_LOCAL_SESSION_TITLE) {
@@ -197,6 +199,7 @@ export async function executeLocalConversationTurn(
         : dependencies.interruption?.() ?? failureOutcome(error, Boolean(content));
       if (error instanceof RemoteHostError && error.code === 'PROVIDER_REQUEST_FAILED') {
         httpStatus = error.status;
+        rejection = readProviderRejection(error.details);
       }
       throw error;
     } finally {
@@ -206,6 +209,7 @@ export async function executeLocalConversationTurn(
       const result: LocalTurn = {
         attemptId,
         outcome: outcome ?? dependencies.interruption?.() ?? 'interrupted',
+        ...(rejection ? { rejection } : {}),
         ...(httpStatus ? { httpStatus } : {}),
         ...(toolActivity ? { toolActivity: true } : {}),
       };

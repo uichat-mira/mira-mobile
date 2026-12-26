@@ -1,3 +1,5 @@
+import { readProviderRejection, type ProviderRejection } from '../provider/providerRejection';
+
 // Only stable, non-sensitive facts cross the transcript boundary. An attempt
 // uses the id reserved for its assistant reply, even if no text ever arrives.
 const outcomes = [
@@ -12,6 +14,7 @@ export interface LocalTurn {
   attemptId: string;
   outcome: LocalTurnOutcome;
   httpStatus?: number;
+  rejection?: ProviderRejection;
   toolActivity?: true;
 }
 
@@ -21,11 +24,13 @@ export type StoredLocalTurn = Omit<LocalTurn, 'outcome'> & { outcome?: LocalTurn
 
 export function parseLocalTurn(value: unknown): StoredLocalTurn | undefined {
   if (!value || typeof value !== 'object') return undefined;
-  const { attemptId, outcome, httpStatus, toolActivity } = value as Record<string, unknown>;
+  const { attemptId, outcome, httpStatus, toolActivity, rejection: code } = value as Record<string, unknown>;
   if (typeof attemptId !== 'string' || !attemptId) return undefined;
+  const rejection = readProviderRejection(code);
   const known = outcomes.find(item => item === outcome);
   return {
     attemptId,
+    ...(rejection ? { rejection } : {}),
     ...(known ? { outcome: known } : {}),
     ...(typeof httpStatus === 'number' && Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599
       ? { httpStatus } : {}),

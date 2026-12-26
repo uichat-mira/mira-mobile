@@ -1,3 +1,4 @@
+import { providerFailure, providerHttpFailure } from './providerRejection';
 import { RemoteHostError } from '../api/remoteHttp';
 import type { RuntimeEvent } from '../runtime/conversationRuntime';
 import {
@@ -215,7 +216,7 @@ const parseChatCompletionsFrame = (
   }
 
   const value = parseJsonObject(data, 'Chat Completions');
-  if (value.error) throw new RemoteHostError('PROVIDER_REQUEST_FAILED', 'Chat Completions returned an error event');
+  if (value.error) throw providerFailure(value);
   const choices = value.choices;
   if (!Array.isArray(choices) || !choices[0] || typeof choices[0] !== 'object') {
     return { events: [], done: false };
@@ -574,21 +575,7 @@ const parseResponsesFrame = (
 
   if (type === 'response.failed' || type === 'error') {
     state.terminalSeen = true;
-    const response = value.response;
-    const responseError =
-      response && typeof response === 'object' && !Array.isArray(response)
-        ? (response as Record<string, unknown>).error
-        : null;
-    const message =
-      responseError &&
-      typeof responseError === 'object' &&
-      !Array.isArray(responseError) &&
-      typeof (responseError as Record<string, unknown>).message === 'string'
-        ? String((responseError as Record<string, unknown>).message)
-        : typeof value.message === 'string'
-          ? value.message
-          : 'Responses API request failed';
-    throw new RemoteHostError('PROVIDER_REQUEST_FAILED', message);
+    throw providerFailure(value.response ?? value);
   }
 
   return { events: [], done: false };
@@ -1081,14 +1068,7 @@ export class OpenAiStandardClient {
     xhr.onload = () => {
       if (settled) return;
       if (xhr.status < 200 || xhr.status >= 300) {
-        fail(
-          new RemoteHostError(
-            'PROVIDER_REQUEST_FAILED',
-            xhr.responseText?.slice(0, 512) ||
-              `Provider request failed with HTTP ${xhr.status}`,
-            xhr.status,
-          ),
-        );
+        fail(providerHttpFailure(xhr.status, xhr.responseText));
         return;
       }
       try {
@@ -1099,7 +1079,9 @@ export class OpenAiStandardClient {
       }
     };
     xhr.onerror = () =>
-      fail(new RemoteHostError('NETWORK_ERROR', 'Unable to reach Provider'));
+      fail(xhr.status >= 400
+        ? providerHttpFailure(xhr.status, xhr.responseText)
+        : new RemoteHostError('NETWORK_ERROR', 'Unable to reach Provider'));
     xhr.ontimeout = () =>
       fail(new RemoteHostError('PROVIDER_TIMEOUT', 'Provider request timed out'));
     xhr.onabort = () => {
