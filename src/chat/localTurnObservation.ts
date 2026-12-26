@@ -10,6 +10,7 @@ export interface ObservedLocalTurn {
   readonly messageId: string;
   readonly attemptId: string;
   readonly agentEnabled: boolean;
+  readonly retrying: boolean;
   readonly orchestrator: ConversationOrchestrator;
 }
 
@@ -76,7 +77,10 @@ function publish(state: Observation, event: ConversationLifecycleEvent) {
 export async function dispatchLocalTurn(
   runtime: ConversationRuntime,
   sessionId: string,
-  input: DispatchConversationTurnOptions & { messageId: string },
+  input: DispatchConversationTurnOptions & {
+    messageId: string;
+    localRetry?: import('../runtime/localTurnRetry').LocalRetryInteraction;
+  },
   createMessageId: () => string,
 ) {
   const state = channel(runtime, sessionId);
@@ -95,9 +99,13 @@ export async function dispatchLocalTurn(
       messageId: turn.messageId,
       localAttemptId: attemptId,
       attachments: turn.attachments,
+      localRetry: input.localRetry,
     }),
   );
-  const active = { messageId: input.messageId, attemptId, orchestrator, agentEnabled: Boolean(input.agentEnabled) };
+  const active = {
+    messageId: input.messageId, attemptId, orchestrator,
+    agentEnabled: Boolean(input.agentEnabled), retrying: Boolean(input.localRetry),
+  };
   state.active = active;
   try {
     for (const observer of state.observers) observer.onChange(active);

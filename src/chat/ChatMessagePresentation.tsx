@@ -73,7 +73,9 @@ export function ChatMessageRow({
               </>
             ) : <AssistantMarkdown content={item.content} />
           )}
-          {showAttachments ? <MessageAttachments threadId={threadId} parts={item.parts} /> : null}
+          {showAttachments ? (
+            <MessageAttachments threadId={threadId} parts={item.parts} localDocuments={Boolean(item.localRequest)} />
+          ) : null}
           {isUser ? (
             <TransientMessageAttachments
               attachments={item.transientAttachments}
@@ -89,6 +91,8 @@ export function ChatMessageRow({
             </Text>
             {item.localTurn?.outcome !== 'tool-uncertain' ? (
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="点击重试"
                 style={({ pressed }) => [
                   styles.retryBtn,
                   pressed && { opacity: 0.6 },

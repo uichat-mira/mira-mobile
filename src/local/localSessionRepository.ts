@@ -2,7 +2,9 @@ import { parseLocalTurn, type LocalTurn, type StoredLocalTurn } from './localTur
 import type { ChatMessage, Session } from '../types';
 import type { RemoteMessagePart } from '../protocol/remoteHostV1';
 import { localKeyValueStore, type LocalKeyValueStore } from '../storage/localKeyValueStore';
-import { deleteSessionAttachments } from './localAttachmentStore';
+import { deleteSessionAttachments, LocalRetryError } from './localAttachmentStore';
+import { MAX_ATTACHMENTS_PER_MESSAGE, type ChatAttachment } from '../chat/chatAttachment';
+import { localAttachmentParts, parseLocalRequest, type LocalRequestOrigin } from './localRequestOrigin';
 import { LOCAL_SENSITIVE_DATA_METADATA_KEY, localSensitiveDataMetadata } from './localDataProtection';
 import {
   isAgentExecutionStrengthId,
@@ -27,6 +29,7 @@ interface StoredLocalSession {
     content: string;
     timestamp: string;
     localTurn?: StoredLocalTurn;
+    localRequest?: LocalRequestOrigin;
     localReplyTo?: string;
     /** This answer may be shown locally but must not enter later model context. */
     sensitiveData?: true;
@@ -58,7 +61,7 @@ const parseStoredMessageParts = (value: unknown): RemoteMessagePart[] => {
     if (
       part.type === 'image' &&
       typeof part.image === 'string' &&
-      part.image.length > 0
+      part.image.startsWith('file://')
     ) {
       parts.push({
         type: 'image',
@@ -76,7 +79,7 @@ const parseStoredMessageParts = (value: unknown): RemoteMessagePart[] => {
     ) {
       parts.push({
         type: 'file',
-        data: part.data,
+        data: '',
         filename: part.filename,
         mimeType: part.mimeType,
       });
@@ -89,9 +92,7 @@ const parseStoredMessageParts = (value: unknown): RemoteMessagePart[] => {
 const storedMessageParts = (
   message: ChatMessage,
 ): { parts?: RemoteMessagePart[] } => {
-  const parts = (message.parts ?? []).filter(
-    part => part.type === 'image' || part.type === 'file',
-  );
+  const parts = parseStoredMessageParts(message.parts);
   return parts.length > 0 ? { parts } : {};
 };
 
@@ -136,9 +137,13 @@ const toMessage = (value: StoredLocalSession['messages'][number]): ChatMessage =
   timestamp: new Date(value.timestamp),
   ...(value.localTurn ? { localTurn: { ...value.localTurn, outcome: value.localTurn.outcome ?? 'unknown' } } : {}),
   ...(value.localReplyTo ? { localReplyTo: value.localReplyTo } : {}),
-  ...(value.parts && value.parts.length > 0
-    ? { parts: parseStoredMessageParts(value.parts) }
-    : {}),
+  ...(value.localRequest
+    ? {
+        localRequest: value.localRequest,
+        ...(value.localRequest.attachments.length
+          ? { parts: localAttachmentParts(value.localRequest.attachments) } : {}),
+      }
+    : value.parts?.length ? { parts: parseStoredMessageParts(value.parts) } : {}),
   ...(value.sensitiveData === true || value.mailPrivate === true
     ? { metadata: localSensitiveDataMetadata() }
     : {}),
@@ -176,7 +181,10 @@ const parseStored = (value: unknown): StoredLocalSession => {
       role: item.role as ChatMessage['role'],
       content: item.content,
       timestamp: item.timestamp,
-      ...(item.role === 'user' ? { localTurn: parseLocalTurn(item.localTurn) } : {}),
+      ...(item.role === 'user' ? {
+        localTurn: parseLocalTurn(item.localTurn),
+        localRequest: parseLocalRequest(item.localRequest),
+      } : {}),
       ...(item.role === 'assistant' && typeof item.localReplyTo === 'string' && item.localReplyTo
         ? { localReplyTo: item.localReplyTo } : {}),
       ...(Array.isArray(item.parts) ? { parts: parseStoredMessageParts(item.parts) } : {}),
@@ -217,6 +225,27 @@ const parseStored = (value: unknown): StoredLocalSession => {
 
 export class LocalSessionRepository {
   constructor(private readonly store: LocalKeyValueStore = localKeyValueStore) {}
+
+  // Only recent failed documents survive screen navigation. Nothing from
+  // this bounded, process-local set enters the transcript or share payload.
+  private readonly retryFiles = new Map<string, { sessionId: string; messageId: string; file: ChatAttachment }>();
+
+  getRetryFiles(sessionId: string, messageId: string): ChatAttachment[] {
+    return [...this.retryFiles.values()]
+      .filter(item => item.sessionId === sessionId && item.messageId === messageId)
+      .map(item => item.file);
+  }
+
+  private forgetFiles(sessionId: string, messageId?: string) {
+    for (const [key, item] of this.retryFiles) {
+      if (item.sessionId === sessionId && (!messageId || messageId === item.messageId)) this.retryFiles.delete(key);
+    }
+  }
+
+  private async removeAttachments(sessionId: string) {
+    this.forgetFiles(sessionId);
+    await deleteSessionAttachments(sessionId);
+  }
 
   private async loadStored(): Promise<StoredLocalSession[]> {
     const value = await this.store.get(STORAGE_KEY);
@@ -355,7 +384,10 @@ export class LocalSessionRepository {
   }
 
   /** Reserve the attempt on the original user, without adding retry bubbles. */
-  beginTurn(sessionId: string, user: ChatMessage, attemptId: string): Promise<void> {
+  beginTurn(
+    sessionId: string, user: ChatMessage, attemptId: string,
+    attachments: readonly ChatAttachment[] = [],
+  ): Promise<void> {
     return this.enqueueWrite(async () => {
       const values = await this.loadStored();
       const session = values.find(item => item.id === sessionId);
@@ -365,16 +397,31 @@ export class LocalSessionRepository {
         if (existing.role !== 'user' || existing.localTurn?.outcome === 'completed') {
           throw new Error('Local message cannot be retried');
         }
+        if (user.localTurn && user.localTurn.attemptId !== existing.localTurn?.attemptId) {
+          throw new LocalRetryError('这条消息已有更新，请查看最新结果。');
+        }
         existing.localTurn = { attemptId };
       } else {
+        if (user.localTurn) throw new LocalRetryError('原消息已不存在。');
         session.messages.push({
           id: user.id, role: 'user', content: user.content,
-          timestamp: user.timestamp.toISOString(), ...storedMessageParts(user),
+          timestamp: user.timestamp.toISOString(),
+          ...(user.localRequest ? { localRequest: parseLocalRequest(user.localRequest) } : storedMessageParts(user)),
           localTurn: { attemptId },
         });
       }
       session.updatedAt = new Date().toISOString();
       await this.saveStored(values);
+      for (const file of attachments) {
+        if (file.kind !== 'file') continue;
+        const key = JSON.stringify([sessionId, user.id, file.id]);
+        this.retryFiles.delete(key);
+        if (this.retryFiles.size >= MAX_ATTACHMENTS_PER_MESSAGE) {
+          const oldest = this.retryFiles.keys().next().value;
+          if (oldest !== undefined) this.retryFiles.delete(oldest);
+        }
+        this.retryFiles.set(key, { sessionId, messageId: user.id, file });
+      }
     });
   }
 
@@ -385,6 +432,7 @@ export class LocalSessionRepository {
     turn: LocalTurn,
     content: string,
     sensitive = false,
+    memoryVersion?: string,
   ): Promise<boolean> {
     return this.enqueueWrite(async () => {
       const values = await this.loadStored();
@@ -395,6 +443,7 @@ export class LocalSessionRepository {
       if (!user?.localTurn || user.localTurn.attemptId !== turn.attemptId ||
           user.localTurn.outcome !== undefined) return false;
       user.localTurn = turn;
+      if (user.localRequest && memoryVersion) user.localRequest.memoryVersion ??= memoryVersion;
       if (content.trim()) {
         let insert = index + 1;
         while (session.messages[insert]?.localReplyTo === userId) insert += 1;
@@ -406,6 +455,7 @@ export class LocalSessionRepository {
       }
       session.updatedAt = new Date().toISOString();
       await this.saveStored(values);
+      if (turn.outcome === 'completed' || turn.outcome === 'tool-uncertain') this.forgetFiles(sessionId, userId);
       return true;
     });
   }
@@ -450,7 +500,7 @@ export class LocalSessionRepository {
         ...values.slice(index + 1),
       ]);
       // The transcript record is gone, so its attachment files have no owner.
-      await deleteSessionAttachments(sessionId);
+      await this.removeAttachments(sessionId);
     });
   }
 
@@ -496,11 +546,18 @@ export class LocalSessionRepository {
         throw error;
       }
 
+      // Only after verified persistence. Rollback must retain the files too.
+      for (const id of deletedSessionIds) await this.removeAttachments(id);
       return deletedSessionIds;
     });
   }
 
   clear(): Promise<void> {
-    return this.enqueueWrite(() => this.store.remove(STORAGE_KEY));
+    return this.enqueueWrite(async () => {
+      const sessions = await this.loadStored().catch(() => []);
+      await this.store.remove(STORAGE_KEY);
+      this.retryFiles.clear();
+      for (const session of sessions) await deleteSessionAttachments(session.id);
+    });
   }
 }

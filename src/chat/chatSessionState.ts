@@ -1,3 +1,4 @@
+import { LocalRetryError } from '../local/localAttachmentStore';
 import { readProviderRejection } from '../provider/providerRejection';
 import type { MiraHostApi } from '../api/miraHost';
 import { RemoteHostError } from '../api/remoteHttp';
@@ -118,6 +119,7 @@ export const getChatSendErrorMessage = (
       : '发送失败，请重试';
   }
 
+  if (error instanceof LocalRetryError) return error.message;
   if (error instanceof RemoteHostError) {
     if (error.code === 'REMOTE_SCOPE_REQUIRED') {
       return '当前配对设备没有工具权限，请重新配对或升级权限';

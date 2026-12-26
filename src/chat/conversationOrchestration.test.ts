@@ -447,6 +447,10 @@ describe('ConversationOrchestrator', () => {
   it('drives the local Agent phases and activities for tool events', async () => {
     const harness = buildHarness({
       runtime: runtimeFor('local-provider', { supportsAgent: true }),
+      canonical: async () => [
+        { ...message('u1', 'user', 'hi'), localTurn: { attemptId: 'generated', outcome: 'completed' } },
+        { ...message('generated', 'assistant', 'final'), localReplyTo: 'u1' },
+      ],
       send: async () =>
         streamOf([
           { type: 'tool-call', callId: 'c1', name: 'search', arguments: '{}' },
@@ -665,4 +669,22 @@ describe('Local turn ownership (#497)', () => {
       expect(outcome.failed).toBe(true);
     },
   );
+});
+
+it.each(['missing', 'earlier', 'empty'])('does not announce a local retry success with %s commit evidence', async state => {
+  const id = state === 'earlier' ? 'old' : 'attempt';
+  const harness = buildHarness({
+    runtime: runtimeFor('local-provider', { supportsAgent: true }),
+    canonical: async () => state === 'missing' ? null : [
+      { ...message('u1', 'user', 'A'), localTurn: { attemptId: id, outcome: 'completed' } },
+      { ...message(id, 'assistant', state === 'empty' ? '' : 'other'), localReplyTo: 'u1' },
+    ],
+  });
+  await harness.orchestrator.dispatchTurn(
+    { content: 'A', messageId: 'u1', agentEnabled: true, userTimestamp: 0 },
+    harness.emit,
+    () => 'attempt',
+  );
+  expect(reduceAgentState(harness.events).phase).toBe('incomplete');
+  expect(failureEvent(harness.events)).toMatchObject({ messageId: 'u1' });
 });

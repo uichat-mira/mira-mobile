@@ -89,6 +89,7 @@ export type ConversationLifecycleEvent =
   | {
       type: 'failure';
       kind: ConversationStreamErrorKind;
+      beforeRetry?: true;
       messageId: string;
       message: string;
     };
@@ -344,10 +345,14 @@ export class ConversationOrchestrator {
       if (!agentPaused && !this.abortRequested) {
         if (localAttemptId) {
           const recorded = canonicalMessages?.find(message => message.id === messageId)?.localTurn;
+          const terminal = localFinishOutcome(replyText, finishReason);
           const turn = recorded?.attemptId === localAttemptId
             ? recorded
-            : { attemptId: localAttemptId, outcome: localFinishOutcome(replyText, finishReason) };
-          const message = localTurnMessage(turn);
+            : { attemptId: localAttemptId, outcome: terminal };
+          const confirmed = hasCurrentTurnAssistant(canonicalMessages, messageId, userTimestamp, localAttemptId);
+          const message = turn.outcome === 'completed' && !confirmed
+            ? localTurnMessage({ attemptId: localAttemptId, outcome: 'unknown' })
+            : localTurnMessage(turn);
           if (message) {
             if (useLocalAgent) sink.emit({ type: 'phase', phase: 'incomplete' });
             sink.emit({ type: 'failure', kind: 'provider-or-host', messageId, message });
@@ -366,21 +371,24 @@ export class ConversationOrchestrator {
       if (canonicalMessages) {
         sink.emit({ type: 'canonical-reload', messages: canonicalMessages });
       }
+      const recorded = canonicalMessages?.find(message => message.id === messageId)?.localTurn;
+      const uncertain = recorded?.attemptId === localAttemptId && recorded?.outcome === 'tool-uncertain';
       if (
-        !this.abortRequested &&
+        (!this.abortRequested || uncertain) &&
         !hasCurrentTurnAssistant(canonicalMessages, messageId, userTimestamp, localAttemptId)
       ) {
+        const beforeRetry = localAttemptId && recorded && recorded.attemptId !== localAttemptId;
         const kind = classifyConversationSendError(error, this.options.runtime.kind);
         if (useLocalAgent) {
           sink.emit({ type: 'clear-approval' });
-          sink.emit({ type: 'phase', phase: 'error' });
+          sink.emit({ type: 'phase', phase: beforeRetry ? 'idle' : 'error' });
         }
-        const recorded = canonicalMessages?.find(message => message.id === messageId)?.localTurn;
         const durable = localAttemptId && recorded?.attemptId === localAttemptId
           ? localTurnMessage(recorded) : undefined;
         sink.emit({
           type: 'failure',
           kind,
+          ...(beforeRetry ? { beforeRetry: true } : {}),
           messageId,
           message: durable ?? getChatSendErrorMessage(error, this.options.runtime.kind),
         });

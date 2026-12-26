@@ -95,6 +95,23 @@ matching committed attempt and no private-result marker is eligible for
 successful-turn Memory consolidation. No tool payload or error body is stored
 as a turn outcome.
 
+MOB-135 records the selected provider ID, standard endpoint and model on
+the original user message. Retry slices the canonical history through that
+message. A later Memory revision, other drafts, subsequent replies and
+earlier attachments do not enter that request. Original images stay in the
+existing per-session directory. Ordered references include names, MIME
+types, sizes and checksums. At most five recent document bodies are held in
+process for retries and released on success, deletion or eviction. Missing
+originals require explicit reselection. No document body, inline image,
+credential or credential derivative enters the session index.
+
+A changed service, protocol or model blocks submission. Attachment retries
+ask for confirmation of the recipient and current credential before the first
+request. The runtime rechecks the selected target and credential after that
+decision. A previous tool action or unknown outcome requires an explicit
+decision, and an uncertain tool execution has no retry action. A new attempt
+does not replay stored tool calls or decisions.
+
 MOB-115 catalog refresh validates ownership, sensitive-result policies and
 disclosure availability before atomically replacing manifests, service
 descriptors, revision and derived service context. Pi's next round uses the

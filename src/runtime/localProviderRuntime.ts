@@ -1,5 +1,6 @@
 import type { ChatMessage, Session } from '../types';
-import type { ChatAttachment } from '../chat/chatAttachment';
+import { LocalRetryError } from '../local/localAttachmentStore';
+import { matchesTarget } from '../local/localRequestOrigin';
 import { OpenAiStandardClient } from '../provider/openAiStandardClient';
 import {
   ProviderConfigStore,
@@ -19,7 +20,7 @@ import {
   type PersonalizationSettings,
 } from '../settings/personalizationSettings';
 import { loadGeneralSettings } from '../settings/generalSettings';
-import type { ConversationRuntime, RuntimeEvent } from './conversationRuntime';
+import type { ConversationRuntime, ConversationSendOptions, RuntimeEvent } from './conversationRuntime';
 import { getLocalMemoryService, type LocalMemoryService } from '../memory';
 import { assembleLocalRequestContext } from './localRequestContext';
 import {
@@ -116,6 +117,7 @@ interface ActiveProviderSend {
   providerId: string;
   sessionId: string;
   attemptId: string;
+  messageId?: string;
   interruption?: 'app-suspended' | 'cancelled';
   controller: AbortController;
   cancelProviderRun: (() => void) | null;
@@ -320,8 +322,16 @@ export class LocalProviderRuntime implements ConversationRuntime {
     providerId: string,
     sessionId: string,
     attemptId: string,
+    messageId?: string,
   ): ActiveProviderSend {
+    for (const current of [...this.pendingProviderSends, ...this.activeProviderSends]) {
+      if (current.attemptId === attemptId ||
+          (messageId && current.sessionId === sessionId && current.messageId === messageId)) {
+        throw new LocalRetryError('这条消息正在发送，请勿重复提交。');
+      }
+    }
     const send: ActiveProviderSend = {
+      messageId,
       providerId: this.requireProviderId(providerId),
       sessionId,
       attemptId,
@@ -599,7 +609,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; localAttemptId?: string; attachments?: readonly ChatAttachment[] },
+    options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>> {
     return this.enqueueSessionOperation(sessionId, () =>
       this.prepareMessageSend(sessionId, input, options),
@@ -609,7 +619,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   private async prepareMessageSend(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; localAttemptId?: string; attachments?: readonly ChatAttachment[] },
+    options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>> {
     const providerId = await this.sessionRepository.getProviderId(sessionId);
     if (this.deletingProviderIds.has(providerId)) {
@@ -635,7 +645,9 @@ export class LocalProviderRuntime implements ConversationRuntime {
     }
 
     const runtime = this;
-    const preparedSend = this.prepareProviderSend(providerId, sessionId, options?.localAttemptId ?? createMessageId());
+    const preparedSend = this.prepareProviderSend(
+      providerId, sessionId, options?.localAttemptId ?? createMessageId(), options?.messageId?.trim(),
+    );
     let generator: AsyncGenerator<RuntimeEvent, void, unknown>;
 
     generator = (async function* () {
@@ -704,6 +716,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
             input,
             messageId: options?.messageId,
             localAttemptId: activeSend.attemptId,
+            localRetry: options?.localRetry,
             attachments: options?.attachments,
           },
           {
@@ -712,6 +725,14 @@ export class LocalProviderRuntime implements ConversationRuntime {
             providerExecution: runtime.providerExecution,
             interruption: () => activeSend.interruption,
             signal: activeSend.controller.signal,
+            verifyRetryTarget: async origin => {
+              const current = (await runtime.configStore.load()).find(item => item.id === providerId);
+              if (!current || current.requiresStandardProtocolReview || !matchesTarget(origin, current) ||
+                  await runtime.sessionRepository.getProviderId(sessionId) !== providerId ||
+                  await runtime.credentialStore.load(providerId) !== apiKey) {
+                throw new LocalRetryError('确认期间原服务、模型或凭据已变化，请核对后再重试。');
+              }
+            },
             agentRun: runtime.agentRun,
             resolveAgentStrength: (targetSessionId) =>
               runtime.getEffectiveAgentStrength(targetSessionId),

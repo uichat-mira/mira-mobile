@@ -1,5 +1,7 @@
 import {
   deleteSessionAttachments,
+  saveLocalAttachmentRefs,
+  restoreLocalAttachments,
   persistMessageAttachments,
   toPendingImageAttachment,
 } from '../local/localAttachmentStore';
@@ -45,7 +47,7 @@ describe('local attachment store', () => {
     jest.clearAllMocks();
     fs.mkdir.mockResolvedValue(undefined);
     fs.writeFile.mockResolvedValue(1);
-    fs.exists.mockResolvedValue([true, true]);
+    fs.exists.mockResolvedValue(true);
     fs.unlink.mockResolvedValue(undefined);
   });
 
@@ -119,7 +121,7 @@ describe('local attachment store', () => {
     await deleteSessionAttachments('local-1');
     expect(fs.unlink).toHaveBeenCalledWith('/docs/mira-attachments/local-1');
 
-    fs.exists.mockResolvedValueOnce([false, false]);
+    fs.exists.mockResolvedValueOnce(false);
     await deleteSessionAttachments('local-2');
     expect(fs.unlink).toHaveBeenCalledTimes(1);
   });
@@ -128,4 +130,17 @@ describe('local attachment store', () => {
     fs.unlink.mockRejectedValueOnce(new Error('EPERM'));
     await expect(deleteSessionAttachments('local-1')).resolves.toBeUndefined();
   });
+});
+
+it('keeps a missing slot identifiable even if its initial disk write failed', async () => {
+  fs.writeFile.mockRejectedValueOnce(new Error('no space'));
+  const image = imageAttachment({ size: 3 });
+  const refs = await saveLocalAttachmentRefs('local-1', 'msg-1', [image]);
+  expect(refs.length).toBe(1);
+  expect(refs[0].uri).toBeUndefined();
+  const wrong = { ...image, dataUrl: 'data:image/png;base64,QUJE' };
+  await expect(restoreLocalAttachments('local-1', 'msg-1', refs, [], async () => wrong))
+    .rejects.toThrow('shot.png');
+  const restored = await restoreLocalAttachments('local-1', 'msg-1', refs, [], async () => image);
+  expect(restored[0].dataUrl === image.dataUrl).toBe(true);
 });

@@ -1,7 +1,9 @@
 import type { ChatMessage, Session } from '../types';
 import type { ChatAttachment } from '../chat/chatAttachment';
-import { persistMessageAttachments } from '../local/localAttachmentStore';
-import type { RemoteMessagePart } from '../protocol/remoteHostV1';
+import { LocalRetryError, saveLocalAttachmentRefs } from '../local/localAttachmentStore';
+import { originalTarget, type LocalRequestOrigin } from '../local/localRequestOrigin';
+import { hasLocalSensitiveData } from '../local/localDataProtection';
+import { prepareLocalRetry, type LocalRetryInteraction } from './localTurnRetry';
 import {
   DEFAULT_LOCAL_SESSION_TITLE,
   LocalSessionRepository,
@@ -38,31 +40,6 @@ export const createMessageId = () => {
 
 const MAX_SESSION_TITLE_LENGTH = 30;
 
-/**
- * Persist this turn's images and project them into read-only message parts.
- * A storage failure degrades to "text-only transcript" rather than failing the
- * send, because the Provider request already carries the attachments.
- */
-const attachmentsAsMessageParts = async (
-  sessionId: string,
-  messageId: string,
-  attachments: readonly ChatAttachment[],
-): Promise<RemoteMessagePart[]> => {
-  if (attachments.length === 0) return [];
-  let persisted: Awaited<ReturnType<typeof persistMessageAttachments>>;
-  try {
-    persisted = await persistMessageAttachments(sessionId, messageId, attachments);
-  } catch {
-    return [];
-  }
-  return persisted.map(attachment => ({
-    type: 'image',
-    image: attachment.uri,
-    filename: attachment.name,
-    mediaType: attachment.mimeType,
-  }));
-};
-
 const deriveSessionTitle = (input: string): string => {
   const normalized = input.replace(/\s+/gu, ' ').trim();
   if (!normalized) return DEFAULT_LOCAL_SESSION_TITLE;
@@ -76,7 +53,7 @@ export interface LocalConversationTurnInput {
   input: string;
   messageId?: string;
   localAttemptId?: string;
-  /** Attachments chosen for this turn; not persisted as transcript records. */
+  localRetry?: LocalRetryInteraction;
   attachments?: readonly ChatAttachment[];
 }
 
@@ -93,6 +70,7 @@ export interface LocalConversationExecutionDependencies {
   ): Promise<LocalRequestContext>;
   memoryService: LocalMemoryService;
   config: LocalProviderConfig;
+  verifyRetryTarget?: (origin: LocalRequestOrigin) => Promise<void>;
   signal?: AbortSignal;
   interruption?: () => 'app-suspended' | 'cancelled' | undefined;
 }
@@ -126,21 +104,28 @@ export async function executeLocalConversationTurn(
     config,
   } = dependencies;
 
-  const userMessage: ChatMessage = {
-    id: turn.messageId?.trim() || createMessageId(),
-    role: 'user',
-    content: turn.input,
-    timestamp: new Date(),
-  };
   const threadId = turn.session.id;
   const attemptId = turn.localAttemptId ?? createMessageId();
+  const messageId = turn.messageId?.trim() || createMessageId();
   const previous = await repository.getMessages(threadId);
-  const existing = previous.findIndex(message => message.id === userMessage.id);
-  if (existing < 0) {
-    const parts = await attachmentsAsMessageParts(threadId, userMessage.id, turn.attachments ?? []);
-    if (parts.length) userMessage.parts = parts;
+  const existing = previous.findIndex(message => message.id === messageId);
+  const userMessage: ChatMessage = previous[existing] ?? {
+    id: messageId, role: 'user', content: turn.input, timestamp: new Date(),
+  };
+  let attachments = turn.attachments ?? [];
+  if (existing >= 0) {
+    attachments = await prepareLocalRetry(
+      threadId, userMessage, config, repository, turn.localRetry, dependencies.signal,
+    );
+    if (userMessage.localRequest) await dependencies.verifyRetryTarget?.(userMessage.localRequest);
+  } else {
+    if (turn.localRetry) throw new LocalRetryError('原消息已不存在，本轮尚未发送。');
+    userMessage.localRequest = {
+      ...originalTarget(config),
+      attachments: await saveLocalAttachmentRefs(threadId, messageId, attachments),
+    };
   }
-  await repository.beginTurn(threadId, userMessage, attemptId);
+  await repository.beginTurn(threadId, userMessage, attemptId, attachments);
   const canonicalMessages = existing < 0 ? [...previous, userMessage] : previous.slice(0, existing + 1);
 
   return (async function* () {
@@ -154,12 +139,14 @@ export async function executeLocalConversationTurn(
     let httpStatus: number | undefined;
     let rejection: LocalTurn['rejection'];
     let persisted = false;
+    let memoryVersion: string | undefined;
     try {
       if (turn.session.title === DEFAULT_LOCAL_SESSION_TITLE) {
         const first = canonicalMessages.find(message => message.role === 'user' && message.content.trim());
         if (first) await repository.rename(threadId, deriveSessionTitle(first.content));
       }
-      const request = await assembleRequest(canonicalMessages, turn.attachments ?? []);
+      const request = await assembleRequest(canonicalMessages, attachments);
+      memoryVersion = request.memoryVersion;
       const strength = await resolveAgentStrength(threadId);
       const useAgent = Boolean(agentRun && strength !== 'plain');
       if (dependencies.interruption?.()) return;
@@ -172,8 +159,8 @@ export async function executeLocalConversationTurn(
           initialMessages: request.messages,
           approvalRecipient: `${config.name.slice(0, 80)} (${new URL(config.baseUrl).hostname}) · ${config.model.slice(0, 80)}`,
           threadId,
-          selectionText: turn.input,
-          previousAssistantText: previousReply?.role === 'assistant' && !previousReply.localIncomplete
+          selectionText: userMessage.content,
+          previousAssistantText: previousReply?.role === 'assistant' && !previousReply.localIncomplete && !hasLocalSensitiveData(previousReply)
             ? previousReply.content : undefined,
           attemptId,
           onSuperseded: () => {
@@ -220,7 +207,7 @@ export async function executeLocalConversationTurn(
         ...(httpStatus ? { httpStatus } : {}),
         ...(toolActivity ? { toolActivity: true } : {}),
       };
-      persisted = await repository.finishTurn(threadId, userMessage.id, result, content, usedPrivateData);
+      persisted = await repository.finishTurn(threadId, userMessage.id, result, content, usedPrivateData, memoryVersion);
     }
 
     // Best-effort Memory must not start a background model request or queue

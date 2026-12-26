@@ -97,6 +97,13 @@ export interface RuntimeUploadedAttachment {
   createdAt: string;
 }
 
+export interface ConversationSendOptions {
+  messageId?: string;
+  localAttemptId?: string;
+  localRetry?: import('./localTurnRetry').LocalRetryInteraction;
+  attachments?: readonly ChatAttachment[];
+}
+
 export interface ConversationRuntime {
   readonly kind: RuntimeKind;
   /** True only when the runtime has a confirmed tool gateway implementation. */
@@ -111,7 +118,7 @@ export interface ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; localAttemptId?: string; attachments?: readonly ChatAttachment[] },
+    options?: ConversationSendOptions,
   ): Promise<AsyncIterable<RuntimeEvent>>;
   cancelActiveRun(localAttemptId?: string): void;
   /** Local Provider thread-level execution-strength APIs. */

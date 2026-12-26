@@ -198,3 +198,26 @@ describe('#227 assembleLocalRequestContext', () => {
     );
   });
 });
+
+describe('original local request context', () => {
+  it('does not fall back to attaching to a different user if the current message is absent', async () => {
+    await expect(assembleLocalRequestContext(history, {
+      loadPersonalization: async () => personalization(),
+      memoryService: memoryService(snapshot('memory')),
+    }, [{ id: 'i', kind: 'image', name: 'a.png', mimeType: 'image/png', size: 3, dataUrl: 'data:image/png;base64,AAAA' }]))
+      .rejects.toThrow('original user');
+  });
+
+  it.each(['original', 'later'])('uses only the original Memory revision during an older retry: %s', async version => {
+    const user: ChatMessage = {
+      ...history[0], localTurn: { attemptId: 'a', outcome: 'failed' },
+      localRequest: { providerId: 'provider', model: 'model', endpoint: 'https://test/v1/responses',
+        attachments: [], memoryVersion: 'original' },
+    };
+    const result = await assembleLocalRequestContext([user], {
+      loadPersonalization: async () => personalization(),
+      memoryService: memoryService({ content: 'memory', recordCount: 1, updatedAt: version }),
+    });
+    expect(Boolean(result.memoryContext)).toBe(version === 'original');
+  });
+});

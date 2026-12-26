@@ -38,6 +38,7 @@ export interface ChatMessage {
   content: string;
   timestamp: Date;
   /** Local Provider only. Never projected into Host metadata or model requests. */
+  localRequest?: import('../local/localRequestOrigin').LocalRequestOrigin;
   localTurn?: import('../local/localTurn').LocalTurn;
   localReplyTo?: string;
   localIncomplete?: true;

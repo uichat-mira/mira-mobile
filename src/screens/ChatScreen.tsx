@@ -50,6 +50,7 @@ import { removeLastOpenedSession } from '../session/lastOpenedSession';
 import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
+import { localRetryInteraction } from '../chat/localRetryInteraction';
 import { ChatComposer } from '../chat/ChatComposer';
 import type { ChatAttachment } from '../chat/chatAttachment';
 import type { ComposerAttachmentUpload } from '../chat/attachmentUpload';
@@ -759,7 +760,7 @@ function ChatSession({ params, hostMessages }: {
             next.delete(event.messageId);
             return next;
           });
-          setInputText('');
+          if (!isLocalProvider) setInputText('');
           setIsLoading(true);
           setPreparingSend(false);
           setStreamingText('');
@@ -817,6 +818,15 @@ function ChatSession({ params, hostMessages }: {
           if (isLocalProvider) {
             historyRead.current++;
             setHistoryError(null);
+            const optimistic = lastOptimisticMessage.current;
+            if (optimistic && event.messages.some(message => message.id === optimistic.id)) {
+              lastOptimisticMessage.current = null;
+            } else if (optimistic) {
+              // Preflight failed before a canonical user turn existed. Keep
+              // every unsent part in the composer, including text documents.
+              setInputText(optimistic.content);
+              setPendingAttachments([...(optimistic.transientAttachments ?? [])]);
+            }
             markThreadRead(sessionId, event.messages, event.messages.length).catch(() => undefined);
             refreshSessionTitle().catch(() => undefined);
           }
@@ -826,6 +836,18 @@ function ChatSession({ params, hostMessages }: {
         case 'failure':
           // A user cancel is never reported as an ordinary failure.
           if (event.kind !== 'cancelled') {
+            if (event.beforeRetry) {
+              // No new attempt was recorded. A declined picker or a changed
+              // target must not overwrite the original durable outcome.
+              setComposerError(event.message);
+              break;
+            }
+            if (isLocalProvider && lastOptimisticMessage.current?.id === event.messageId) {
+              lastOptimisticMessage.current = null;
+              setComposerError(event.message);
+              if (agentEnabled) setAgentError(event.message);
+              break;
+            }
             setFailedMessages((prev) =>
               new Map(prev).set(event.messageId, event.message),
             );
@@ -846,6 +868,7 @@ function ChatSession({ params, hostMessages }: {
               );
             }
             if (supportsLocalAgent && agentEnabled) {
+              setAgentPauseReason(null);
               setAgentError(event.message);
             }
           }
@@ -908,10 +931,12 @@ function ChatSession({ params, hostMessages }: {
       userTimestamp: number,
       useLocalAgent: boolean,
       attachments: readonly ChatAttachment[],
+      retryAttemptId?: string,
     ) => {
       if (isLocalProvider) {
         return dispatchLocalTurn(runtime, sessionId, {
           content, messageId, userTimestamp, agentEnabled: useLocalAgent, attachments,
+          localRetry: retryAttemptId ? localRetryInteraction(retryAttemptId) : undefined,
         }, createLocalMessageId);
       }
       const orchestrator = getOrchestrator();
@@ -949,7 +974,7 @@ function ChatSession({ params, hostMessages }: {
         : pendingAttachments;
       const content = (text ?? existingMessage?.content ?? inputText).trim();
       if (
-        (!content && attachments.length === 0) ||
+        (!content && attachments.length === 0 && !(isLocalProvider && existingMessage?.localTurn)) ||
         sendingRef.current ||
         isLoading ||
         (isCloudHost && (!cloudAuthorityActive || !cloudCanSend)) ||
@@ -988,6 +1013,7 @@ function ChatSession({ params, hostMessages }: {
 
       sendingRef.current = true;
       setPreparingSend(true);
+      setComposerError(null);
       setModelNotice(null);
       try {
         let effectiveStrength: AgentExecutionStrengthId = 'plain';
@@ -1028,9 +1054,11 @@ function ChatSession({ params, hostMessages }: {
             ? { transientAttachments: attachments }
             : {}),
         };
-        lastOptimisticMessage.current = existingMessage ? null : userMsg;
+        lastOptimisticMessage.current = existingMessage ? null :
+          isLocalProvider ? { ...userMsg, transientAttachments: attachments } : userMsg;
         if (!existingMessage) {
           setMessages((prev) => [...prev, userMsg]);
+          if (isLocalProvider) setInputText('');
           setPendingAttachments([]);
           for (const attachment of attachments) {
             clearUpload(attachment.id);
@@ -1049,6 +1077,7 @@ function ChatSession({ params, hostMessages }: {
           userMsg.timestamp.getTime(),
           useLocalAgent,
           attachments,
+          existingMessage?.localTurn?.attemptId,
         );
       } finally {
         sendingRef.current = false;
@@ -1224,7 +1253,8 @@ function ChatSession({ params, hostMessages }: {
         colors={colors}
         threadId={sessionId}
         showAttachments={!isCloudHost && !isCloudPi}
-        failureMessage={item.role === 'user' && item.id !== observedTurn?.messageId
+        failureMessage={item.role === 'user' && item.id !== observedTurn?.messageId &&
+          item.localTurn?.outcome !== 'completed'
           ? failedMessages.get(item.id) ?? localTurnMessage(item.localTurn)
           : undefined}
         searchFocused={item.id === searchFocusMessageId}
@@ -1441,7 +1471,8 @@ function ChatSession({ params, hostMessages }: {
             if (composerError) setComposerError(null);
           }}
           placeholder={isCloudHost && !cloudCanSend ? '当前 Cloud Host 尚未授予消息发送权限' : '给 Mira 发消息...'}
-          editable={cloudAuthorityActive && (!isCloudHost || cloudCanSend) && !isLoading}
+          editable={cloudAuthorityActive && (!isCloudHost || cloudCanSend) &&
+            (!isLoading || observedTurn?.retrying === true)}
           running={isLoading}
           onSend={() => void sendMessage()}
           onStop={handleStop}
