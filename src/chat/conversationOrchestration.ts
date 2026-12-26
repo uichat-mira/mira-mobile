@@ -40,6 +40,7 @@ export interface ConversationStreamApproval {
 }
 
 export type ConversationStreamPauseReason =
+  | 'interrupted'
   | 'app-suspended'
   | 'timeout'
   | 'cancelled'
@@ -83,6 +84,7 @@ export type ConversationLifecycleEvent =
         | 'mcp-service-degraded';
     }
   | { type: 'pause'; reason: ConversationStreamPauseReason }
+  | { type: 'canonical-read-failed'; error: unknown }
   | { type: 'canonical-reload'; messages: ChatMessage[] }
   | {
       type: 'failure';
@@ -186,6 +188,7 @@ export interface ConversationTurnOutcome {
 
 export class ConversationOrchestrator {
   private abortRequested = false;
+  private localAttemptId?: string;
 
   constructor(
     private readonly options: ConversationLifecycleOptions,
@@ -233,6 +236,9 @@ export class ConversationOrchestrator {
           ? { attachments: input.attachments }
           : {}),
       });
+      this.localAttemptId = localAttemptId;
+      // Stop may have arrived while the local credential preflight was pending.
+      if (this.abortRequested && localAttemptId) this.options.runtime.cancelActiveRun(localAttemptId);
       for await (const event of stream) {
         if (this.abortRequested && !localAttemptId) break;
         if (event.type === 'finish') finishReason = event.reason;
@@ -383,12 +389,18 @@ export class ConversationOrchestrator {
       return { messageId, cancelled: this.abortRequested, failed: false };
     } finally {
       textUpdates.dispose();
+      this.localAttemptId = undefined;
     }
   }
 
   cancel(): void {
+    if (this.abortRequested) return;
     this.abortRequested = true;
-    this.options.runtime.cancelActiveRun();
+    if (this.options.runtime.kind === 'local-provider') {
+      if (this.localAttemptId) this.options.runtime.cancelActiveRun(this.localAttemptId);
+    } else {
+      this.options.runtime.cancelActiveRun();
+    }
   }
 }
 

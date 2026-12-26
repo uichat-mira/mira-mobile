@@ -61,7 +61,7 @@ export type RuntimeEvent =
     }
   | {
       type: 'run-paused';
-      reason: 'app-suspended' | 'timeout' | 'cancelled' | 'approval-rejected' | 'approval-expired' | 'budget-exhausted';
+      reason: 'interrupted' | 'app-suspended' | 'timeout' | 'cancelled' | 'approval-rejected' | 'approval-expired' | 'budget-exhausted';
     }
   /**
    * Non-error, user-visible signal that does not stop the turn. Emitted, for
@@ -113,7 +113,7 @@ export interface ConversationRuntime {
     input: string,
     options?: { messageId?: string; localAttemptId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>>;
-  cancelActiveRun(): void;
+  cancelActiveRun(localAttemptId?: string): void;
   /** Local Provider thread-level execution-strength APIs. */
   getAgentStrengthOverride?(
     sessionId: string,
@@ -164,6 +164,7 @@ export interface ConversationRuntime {
   resolveToolApproval?(
     invocationId: string,
     decision: ToolApprovalDecision,
+    localAttemptId?: string,
   ): void;
   setExecutionSuspended?(suspended: boolean): void;
 }

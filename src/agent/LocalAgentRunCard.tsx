@@ -36,6 +36,7 @@ export type LocalAgentRunPhase =
   | 'error';
 
 export type LocalAgentPauseReason =
+  | 'interrupted'
   | 'app-suspended'
   | 'timeout'
   | 'cancelled'
@@ -111,7 +112,8 @@ export const getLocalAgentActivityLabel = (
     : activityLabel[status];
 
 const pauseLabel: Record<LocalAgentPauseReason, string> = {
-  'app-suspended': 'App 已进入后台。本轮不会伪装成继续运行，可重新发送后再执行。',
+  interrupted: '本轮已中断，请检查已收到的结果。',
+  'app-suspended': '系统挂起中断了本轮，请检查已收到的结果。',
   timeout: '本轮运行已超时，可重新发送。',
   cancelled: '你已停止本轮运行。',
   'approval-rejected': '该工具调用已拒绝，本轮已停止。',

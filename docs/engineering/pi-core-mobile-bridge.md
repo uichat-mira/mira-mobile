@@ -64,6 +64,19 @@ are closed and never enter Pi; stale request cleanup cannot cancel the next
 request or overwrite its Responses continuation. The provider's own request
 timeout remains distinct from the overall Agent deadline.
 
+MOB-133 keeps one local stream consumer per active thread. Screen focus
+attaches an observer to the current attempt, including its latest text and any
+pending approval. Blur detaches that observer only. Neither navigation nor
+AppState sends a remote thread-end request. Inactive and background events
+leave the current transport open. The next discovery, model request or tool
+dispatch waits for the foreground within the same cancellable Pi budget.
+Resuming never submits a second turn or approves a tool. An explicit stop
+targets the observed attempt and a confirmed suspension retains its original
+cause across a fast resume. A disconnected stream keeps displayable partial
+text and requires a user decision. A turn settled in the background is saved
+without scheduling a Memory model call. No background service or process-death
+recovery of a live run is provided.
+
 Chat Completions accepts a recognized finish_reason or an explicit [DONE]
 sentinel for text-only compatibility. EOF alone is not a successful finish,
 and [DONE] without tool_calls confirmation never authorizes a pending call.

@@ -41,7 +41,7 @@ describe('MOB-042 local Agent Loop UI contract', () => {
   });
 
   it('makes pause and failure states explicit in text, not color alone', () => {
-    expect(cardSource).toContain('App 已进入后台');
+    expect(cardSource).toContain('系统挂起中断了本轮');
     expect(cardSource).toContain('本轮运行已超时');
     expect(cardSource).toContain('你已停止本轮运行');
     expect(cardSource).toContain('该工具调用已拒绝');

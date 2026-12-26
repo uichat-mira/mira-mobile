@@ -38,6 +38,9 @@ export interface LocalAgentRunInput {
   /** Current user turn used only to bind an explicitly named Cloud Host. */
   selectionText?: string;
   previousAssistantText?: string;
+  attemptId?: string;
+  onSuperseded?: () => void;
+  waitForForeground?: (signal?: AbortSignal) => Promise<void>;
   shouldPause?: () => boolean;
 }
 
@@ -81,6 +84,8 @@ export class LocalAgentExecutionStrengthUnavailableError extends Error {
 export class LocalAgentRunController {
   private activeAbortController: AbortController | null = null;
   private activeRunToken: symbol | null = null;
+  private attemptId?: string;
+  private onSuperseded?: () => void;
   private pendingApproval: PendingApproval | null = null;
 
   constructor(private readonly toolGateway: LocalAgentToolGatewaySource) {}
@@ -95,6 +100,8 @@ export class LocalAgentRunController {
     const runToken = Symbol('local-agent-run');
     this.activeAbortController = abortController;
     this.activeRunToken = runToken;
+    this.attemptId = input.attemptId;
+    this.onSuperseded = input.onSuperseded;
 
     try {
       // A source factory supplies a fresh gateway for each run so Cloud account
@@ -118,6 +125,7 @@ export class LocalAgentRunController {
               ? undefined
               : strength.maxDurationMinutes * 60_000,
           shouldPause: input.shouldPause,
+          waitForForeground: input.waitForForeground,
           approvalRecipient: input.approvalRecipient,
           signal: abortController.signal,
           // A Local turn must stay answerable when the approved remote tool
@@ -148,30 +156,26 @@ export class LocalAgentRunController {
     );
   }
 
-  resolveToolApproval(invocationId: string, decision: ToolApprovalDecision): void {
+  resolveToolApproval(invocationId: string, decision: ToolApprovalDecision, attemptId?: string): void {
+    if (attemptId !== undefined && this.attemptId !== attemptId) return;
     const pending = this.pendingApproval;
     if (!pending || pending.invocationId !== invocationId) return;
     this.pendingApproval = null;
     pending.resolve(decision);
   }
 
-  cancelActiveRun(): void {
+  cancelActiveRun(attemptId?: string): void {
+    if (attemptId !== undefined && this.attemptId !== attemptId) return;
     this.activeAbortController?.abort();
-    this.activeAbortController = null;
-    this.activeRunToken = null;
     this.rejectPendingApproval(new Error('Local Agent run was cancelled'));
-  }
-
-  interruptForSuspension(): void {
-    this.activeAbortController?.abort();
-    this.rejectPendingApproval(new Error('Local Agent run was suspended'));
+    this.releaseRun(this.activeAbortController, this.activeRunToken);
   }
 
   private supersedeActiveRun(reason: string): void {
     this.activeAbortController?.abort();
+    this.onSuperseded?.();
     this.rejectPendingApproval(new Error(reason));
-    this.activeAbortController = null;
-    this.activeRunToken = null;
+    this.releaseRun(this.activeAbortController, this.activeRunToken);
   }
 
   private releaseRun(
@@ -183,6 +187,8 @@ export class LocalAgentRunController {
     }
     if (this.activeRunToken === runToken) {
       this.activeRunToken = null;
+      this.attemptId = undefined;
+      this.onSuperseded = undefined;
     }
   }
 

@@ -17,7 +17,6 @@ import type { RuntimeEvent } from './conversationRuntime';
 import type { LocalAgentRunController, LocalAgentRun } from './localAgentRunController';
 import type {
   LocalProviderExecutionController,
-  LocalProviderExecutionRun,
   LocalProviderExecutor,
 } from './localProviderExecution';
 import type { LocalRequestContext } from './localRequestContext';
@@ -32,7 +31,7 @@ import type { AgentExecutionStrengthId } from '../settings/agentExecutionStrengt
 // resolves session/provider/credential facts and delegates here.
 
 let localMessageIdSequence = 0;
-const createMessageId = () => {
+export const createMessageId = () => {
   localMessageIdSequence += 1;
   return `local-message-${Date.now()}-${localMessageIdSequence.toString(36)}`;
 };
@@ -94,6 +93,7 @@ export interface LocalConversationExecutionDependencies {
   ): Promise<LocalRequestContext>;
   memoryService: LocalMemoryService;
   config: LocalProviderConfig;
+  signal?: AbortSignal;
   interruption?: () => 'app-suspended' | 'cancelled' | undefined;
 }
 
@@ -144,7 +144,7 @@ export async function executeLocalConversationTurn(
   const canonicalMessages = existing < 0 ? [...previous, userMessage] : previous.slice(0, existing + 1);
 
   return (async function* () {
-    let providerRun: LocalProviderExecutionRun | undefined;
+    let superseded = false;
     let agentRunHandle: LocalAgentRun | undefined;
     let content = '';
     let usedPrivateData = false;
@@ -163,8 +163,6 @@ export async function executeLocalConversationTurn(
       const strength = await resolveAgentStrength(threadId);
       const useAgent = Boolean(agentRun && strength !== 'plain');
       if (dependencies.interruption?.()) return;
-      if (useAgent && agentRun?.active) providerExecution.cancelActiveRun();
-      providerRun = providerExecution.beginRun(executor);
       let stream: AsyncIterable<RuntimeEvent>;
       if (useAgent && agentRun) {
         const previousReply = canonicalMessages.at(-2);
@@ -177,13 +175,23 @@ export async function executeLocalConversationTurn(
           selectionText: turn.input,
           previousAssistantText: previousReply?.role === 'assistant' && !previousReply.localIncomplete
             ? previousReply.content : undefined,
-          shouldPause: () => providerExecution.executionSuspended,
+          attemptId,
+          onSuperseded: () => {
+            superseded = true;
+            executor.client.cancelActiveRun();
+          },
+          shouldPause: () => dependencies.interruption?.() === 'app-suspended' ||
+            providerExecution.executionSuspended,
+          waitForForeground: signal => providerExecution.waitForForeground(signal),
         });
         stream = agentRunHandle.stream;
       } else {
+        await providerExecution.waitForForeground(dependencies.signal);
         stream = await executor.streamMessages(request.messages);
       }
-      for await (const event of stream) {
+      for await (const received of stream) {
+        const event: RuntimeEvent = superseded && received.type === 'run-paused' && received.reason === 'cancelled'
+          ? { type: 'run-paused', reason: 'interrupted' } : received;
         if (event.type === 'text-delta') content += event.delta;
         if (event.type === 'error') outcome = 'failed';
         if (event.type === 'tool-running' || event.type === 'tool-result') toolActivity = true;
@@ -204,7 +212,6 @@ export async function executeLocalConversationTurn(
       throw error;
     } finally {
       if (agentRun && agentRunHandle) agentRun.finishRun(agentRunHandle);
-      if (providerRun) providerExecution.finishRun(providerRun);
       // Iterator.return(), including a user stop mid-delta, must settle too.
       const result: LocalTurn = {
         attemptId,
@@ -216,7 +223,9 @@ export async function executeLocalConversationTurn(
       persisted = await repository.finishTurn(threadId, userMessage.id, result, content, usedPrivateData);
     }
 
-    if (persisted && outcome === 'completed' && !usedPrivateData) {
+    // Best-effort Memory must not start a background model request or queue
+    // one for the next AppState transition.
+    if (persisted && outcome === 'completed' && !usedPrivateData && providerExecution.canStartRequest) {
       consolidateLocalTurn(
         {
           threadId,

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
-  AppState,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -34,6 +33,7 @@ import {
   ConversationOrchestrator,
   type ConversationLifecycleEvent,
 } from '../chat/conversationOrchestration';
+import { dispatchLocalTurn, observeLocalTurn, type ObservedLocalTurn } from '../chat/localTurnObservation';
 import { miraHostClient } from '../api/miraHostClient';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
 import { RemoteHostError } from '../api/remoteHttp';
@@ -93,10 +93,19 @@ const createLocalMessageId = () =>
   `mobile-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
 export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = {}) {
+  const { params } = useRoute<RouteProp<RootStackParamList, 'Chat'>>();
+  // React Navigation may reuse the route for a different thread. Keep async
+  // UI callbacks, draft refs and the stop control bound to their own screen.
+  return <ChatSession key={params.source + '/' + params.sessionId} params={params} hostMessages={hostMessages} />;
+}
+
+function ChatSession({ params, hostMessages }: {
+  params: RootStackParamList['Chat'];
+  hostMessages?: ChatMessage[];
+}) {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const route = useRoute<RouteProp<RootStackParamList, 'Chat'>>();
-  const { sessionId, title: routeTitle, source, providerName, providerModel, cloudAccountId } = route.params;
+  const { sessionId, title: routeTitle, source, providerName, providerModel, cloudAccountId } = params;
   const activeCloudAccountId = useCloudAccountStore(state => state.account?.id);
   const cloudAccountStatus = useCloudAccountStore(state => state.status);
   const { colors } = useTheme();
@@ -119,6 +128,8 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   const uploadControllers = useRef(new Map<string, AbortController>());
   const lastOptimisticMessage = useRef<ChatMessage | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const [observedTurn, setObservedTurn] = useState<ObservedLocalTurn | null>(null);
+  const historyRead = useRef(0);
   const [preparingSend, setPreparingSend] = useState(false);
   const sendingRef = useRef(false);
   const [streamingText, setStreamingText] = useState('');
@@ -385,31 +396,6 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     setIsEndingThread(false);
   }, [runtime, sessionId]);
 
-  useEffect(() => {
-    if (!isLocalProvider || !runtime.setExecutionSuspended) return undefined;
-
-    const syncExecutionState = (state: string) => {
-      runtime.setExecutionSuspended?.(state !== 'active');
-    };
-    syncExecutionState(AppState.currentState);
-    const subscription = AppState.addEventListener('change', syncExecutionState);
-    return () => {
-      subscription.remove();
-    };
-  }, [isLocalProvider, runtime]);
-
-  useFocusEffect(
-    useCallback(() => {
-      if (!isLocalProvider || !runtime.setExecutionSuspended) {
-        return undefined;
-      }
-      runtime.setExecutionSuspended(AppState.currentState !== 'active');
-      return () => {
-        runtime.setExecutionSuspended?.(true);
-      };
-    }, [isLocalProvider, runtime]),
-  );
-
   const refreshSessionTitle = useCallback(async () => {
     if (isLocalProvider || isCloudPi) {
       const localTitle = await readLocalSessionTitle(runtime, sessionId);
@@ -444,6 +430,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   }, [isLocalProvider, sessionId]);
 
   const loadMessages = useCallback(async (): Promise<ChatMessage[] | null> => {
+    const read = ++historyRead.current;
     setHistoryError(null);
     try {
       if (!cloudAuthorityActive) {
@@ -451,6 +438,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
           '当前云账号已发生变化，请重新选择会话');
       }
       const canonicalMessages = await runtime.getMessages(sessionId);
+      if (isLocalProvider && read !== historyRead.current) return null;
       setMessages(canonicalMessages);
       assistantHapticsRef.current?.observe(canonicalMessages);
       try {
@@ -465,6 +453,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       }
       return canonicalMessages;
     } catch (error) {
+      if (isLocalProvider && read !== historyRead.current) return null;
       if (error instanceof RemoteHostError && error.status === 404) {
         void clearThreadRead(sessionId).catch(() => undefined);
       }
@@ -475,7 +464,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       );
       return null;
     }
-  }, [clearThreadRead, cloudAuthorityActive, isCloudPi, markThreadRead, runtime, sessionId]);
+  }, [clearThreadRead, cloudAuthorityActive, isCloudPi, isLocalProvider, markThreadRead, runtime, sessionId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -490,6 +479,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       });
       return () => {
         active = false;
+        historyRead.current++;
       };
     }, [loadMessages, refreshDesktopThreadBinding, refreshSessionTitle]),
   );
@@ -728,12 +718,13 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     [],
   );
 
-  const agentEnabled = agentStrength !== 'plain';
+  const agentEnabled = observedTurn?.agentEnabled ?? (agentStrength !== 'plain');
 
   const handleAgentApproval = useCallback(
     (decision: ToolApprovalDecision) => {
       if (
         !pendingAgentApproval ||
+        (isLocalProvider && !observedTurn) ||
         approvalAction ||
         !runtime.resolveToolApproval
       ) {
@@ -743,9 +734,10 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       runtime.resolveToolApproval(
         pendingAgentApproval.invocationId,
         decision,
+        observedTurn?.attemptId,
       );
     },
-    [approvalAction, pendingAgentApproval, runtime],
+    [approvalAction, isLocalProvider, observedTurn, pendingAgentApproval, runtime],
   );
 
   const focusSearchMatch = useCallback((match: ConversationMatch) => {
@@ -818,7 +810,16 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         case 'pause':
           setAgentPauseReason(event.reason);
           break;
+        case 'canonical-read-failed':
+          setHistoryError(getChatHistoryErrorMessage(event.error));
+          break;
         case 'canonical-reload':
+          if (isLocalProvider) {
+            historyRead.current++;
+            setHistoryError(null);
+            markThreadRead(sessionId, event.messages, event.messages.length).catch(() => undefined);
+            refreshSessionTitle().catch(() => undefined);
+          }
           setMessages(event.messages);
           assistantHapticsRef.current?.observe(event.messages);
           break;
@@ -855,10 +856,30 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
     },
     [
       agentEnabled,
+      isLocalProvider,
+      markThreadRead,
+      refreshSessionTitle,
+      sessionId,
       scrollToBottom,
       supportsLocalAgent,
       upsertAgentActivity,
     ],
+  );
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!isLocalProvider) return;
+      handleLifecycleEvent({ type: 'agent-reset' });
+      setAgentPhase('idle');
+      return observeLocalTurn(runtime, sessionId, {
+        emit: handleLifecycleEvent,
+        onChange: turn => {
+          setObservedTurn(turn);
+          setIsLoading(Boolean(turn));
+          if (!turn) setStreamingText('');
+        },
+      });
+    }, [handleLifecycleEvent, isLocalProvider, runtime, sessionId]),
   );
 
   const getOrchestrator = useCallback(
@@ -874,7 +895,6 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         (input) =>
           runtime.sendMessage(sessionId, input.content, {
             messageId: input.messageId,
-            ...(input.localAttemptId ? { localAttemptId: input.localAttemptId } : {}),
             ...(input.attachments ? { attachments: input.attachments } : {}),
           }),
       ),
@@ -889,6 +909,11 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       useLocalAgent: boolean,
       attachments: readonly ChatAttachment[],
     ) => {
+      if (isLocalProvider) {
+        return dispatchLocalTurn(runtime, sessionId, {
+          content, messageId, userTimestamp, agentEnabled: useLocalAgent, attachments,
+        }, createLocalMessageId);
+      }
       const orchestrator = getOrchestrator();
       orchestratorRef.current = orchestrator;
       try {
@@ -909,7 +934,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         setIsLoading(false);
       }
     },
-    [getOrchestrator, handleLifecycleEvent],
+    [getOrchestrator, handleLifecycleEvent, isLocalProvider, runtime, sessionId],
   );
 
   const sendMessage = useCallback(
@@ -1053,7 +1078,8 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
   );
 
   const handleStop = useCallback(() => {
-    const orchestrator = orchestratorRef.current;
+    const orchestrator = isLocalProvider ? observedTurn?.orchestrator : orchestratorRef.current;
+    if (isLocalProvider && !orchestrator) return;
     if (orchestrator) {
       orchestrator.cancel();
     } else {
@@ -1065,7 +1091,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
       setAgentPauseReason('cancelled');
       setAgentPhase('paused');
     }
-  }, [agentEnabled, runtime, supportsLocalAgent]);
+  }, [agentEnabled, isLocalProvider, observedTurn, runtime, supportsLocalAgent]);
 
   const showDesktopThreadWorkspace = useCallback(() => {
     if (!isLocalProvider || isLoadingThreadWorkspace) return;
@@ -1198,14 +1224,14 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         colors={colors}
         threadId={sessionId}
         showAttachments={!isCloudHost && !isCloudPi}
-        failureMessage={item.role === 'user'
+        failureMessage={item.role === 'user' && item.id !== observedTurn?.messageId
           ? failedMessages.get(item.id) ?? localTurnMessage(item.localTurn)
           : undefined}
         searchFocused={item.id === searchFocusMessageId}
         onRetry={handleRetry}
       />
     ),
-    [colors, failedMessages, handleRetry, isCloudHost, isCloudPi, searchFocusMessageId, sessionId],
+    [colors, failedMessages, handleRetry, isCloudHost, isCloudPi, observedTurn, searchFocusMessageId, sessionId],
   );
 
   const renderFooter = useCallback(() => {

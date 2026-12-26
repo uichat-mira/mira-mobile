@@ -15,10 +15,10 @@ import { subscribePushProviderRegistration } from '../push/providerToken';
  */
 export const useAppLifecycle = (): void => {
   useEffect(() => {
+    if (AppState.currentState) runtimeRegistry.local.setAppState(AppState.currentState);
     const controller = createAppLifecycleController(AppState.currentState, {
       invalidateAccountServices: () => accountServiceCatalogCache.invalidate(),
-      setLocalExecutionSuspended: (suspended) =>
-        runtimeRegistry.local.setExecutionSuspended(suspended),
+      setLocalAppState: state => runtimeRegistry.local.setAppState(state),
       connectionKey: demandedDesktopConnectionKey,
       getConnectionStatus: () => useDesktopConnectionStore.getState().mode === 'cloud'
         ? useDesktopConnectionStore.getState().cloudConnectionStatus
