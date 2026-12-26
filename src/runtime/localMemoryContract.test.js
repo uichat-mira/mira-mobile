@@ -35,7 +35,9 @@ describe('MOB-064 local memory boundary contract', () => {
     const conversationExecution = read(
       'src/runtime/localConversationExecution.ts',
     );
-    expect(conversationExecution).toContain('repository.appendMessages');
+    expect(conversationExecution).toContain('repository.beginTurn');
+    expect(conversationExecution).toContain('repository.finishTurn');
+    expect(conversationExecution).not.toContain('memoryContext');
     const localRuntime = read('src/runtime/localProviderRuntime.ts');
     expect(localRuntime).not.toContain('appendMessages');
   });

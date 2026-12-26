@@ -235,3 +235,26 @@ export const getChatSendErrorMessage = (
 
   return '本地对话发送失败，请重试';
 };
+
+/** Reconstruct safe, actionable copy from the durable outcome, never raw errors. */
+export function localTurnMessage(turn?: import('../local/localTurn').LocalTurn): string | undefined {
+  switch (turn?.outcome) {
+    case undefined:
+    case 'completed': return undefined;
+    case 'interrupted': return '回答已中断，已收到的内容不完整。';
+    case 'app-suspended': return '系统挂起中断了本轮，请检查结果后重试。';
+    case 'cancelled': return '你已停止本轮回答。';
+    case 'timeout': return '本轮响应超时，请检查网络后重试。';
+    case 'truncated': return '回答已截断或受限，内容可能不完整。';
+    case 'approval-rejected': return '你已拒绝工具调用，本轮已停止。';
+    case 'approval-expired': return '审批已过期，本轮已停止。';
+    case 'budget-exhausted': return '本轮执行预算已用尽，回答未完成。';
+    case 'tool-uncertain': return '工具或审批结果无法确认，操作可能已生效。请先核对实际结果。';
+    case 'unknown': return '无法确认本轮是否完成，请先核对结果。';
+    case 'network': return '无法连接 Provider，请检查网络。';
+    case 'invalid-response': return 'Provider 响应不完整或格式不兼容，请检查模型和协议。';
+    case 'provider-error':
+      return getChatSendErrorMessage(new RemoteHostError('PROVIDER_REQUEST_FAILED', '', turn.httpStatus), 'local-provider');
+    case 'failed': return '本地对话发送失败，请检查配置后重试。';
+  }
+}

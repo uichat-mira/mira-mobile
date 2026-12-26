@@ -32,6 +32,7 @@ export type LocalAgentRunPhase =
   | 'degraded'
   | 'completed'
   | 'paused'
+  | 'incomplete'
   | 'error';
 
 export type LocalAgentPauseReason =
@@ -79,6 +80,7 @@ const phaseLabel: Record<LocalAgentRunPhase, string> = {
   degraded: '未使用工具完成',
   completed: '本轮完成',
   paused: '本轮已暂停',
+  incomplete: '本轮未完成',
   error: '运行失败',
 };
 
@@ -103,7 +105,7 @@ export const getLocalAgentActivityLabel = (
   phase: LocalAgentRunPhase,
 ): string =>
   status === 'running' &&
-  (phase === 'error' || phase === 'paused' ||
+  (phase === 'error' || phase === 'paused' || phase === 'incomplete' ||
     phase === 'completed' || phase === 'degraded')
     ? '结果未确认'
     : activityLabel[status];

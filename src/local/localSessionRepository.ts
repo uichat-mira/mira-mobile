@@ -1,3 +1,4 @@
+import { parseLocalTurn, type LocalTurn, type StoredLocalTurn } from './localTurn';
 import type { ChatMessage, Session } from '../types';
 import type { RemoteMessagePart } from '../protocol/remoteHostV1';
 import { localKeyValueStore, type LocalKeyValueStore } from '../storage/localKeyValueStore';
@@ -25,6 +26,8 @@ interface StoredLocalSession {
     role: ChatMessage['role'];
     content: string;
     timestamp: string;
+    localTurn?: StoredLocalTurn;
+    localReplyTo?: string;
     /** This answer may be shown locally but must not enter later model context. */
     sensitiveData?: true;
     /** Legacy marker from the private-mail slice; never written, only migrated. */
@@ -131,6 +134,8 @@ const toMessage = (value: StoredLocalSession['messages'][number]): ChatMessage =
   role: value.role,
   content: value.content,
   timestamp: new Date(value.timestamp),
+  ...(value.localTurn ? { localTurn: { ...value.localTurn, outcome: value.localTurn.outcome ?? 'unknown' } } : {}),
+  ...(value.localReplyTo ? { localReplyTo: value.localReplyTo } : {}),
   ...(value.parts && value.parts.length > 0
     ? { parts: parseStoredMessageParts(value.parts) }
     : {}),
@@ -171,6 +176,9 @@ const parseStored = (value: unknown): StoredLocalSession => {
       role: item.role as ChatMessage['role'],
       content: item.content,
       timestamp: item.timestamp,
+      ...(item.role === 'user' ? { localTurn: parseLocalTurn(item.localTurn) } : {}),
+      ...(item.role === 'assistant' && typeof item.localReplyTo === 'string' && item.localReplyTo
+        ? { localReplyTo: item.localReplyTo } : {}),
       ...(Array.isArray(item.parts) ? { parts: parseStoredMessageParts(item.parts) } : {}),
       ...(item.sensitiveData === true || item.mailPrivate === true
         ? { sensitiveData: true as const }
@@ -329,7 +337,77 @@ export class LocalSessionRepository {
   async getMessages(sessionId: string): Promise<ChatMessage[]> {
     const value = (await this.loadStored()).find((item) => item.id === sessionId);
     if (!value) throw new Error('Local session was not found');
-    return value.messages.map(toMessage);
+    const messages = value.messages.map(toMessage);
+    const byId = new Map(messages.map(message => [message.id, message]));
+    for (const message of messages) {
+      const turn = message.localTurn;
+      if (turn?.outcome === 'completed') {
+        const reply = byId.get(turn.attemptId);
+        if (reply?.localReplyTo !== message.id || !reply.content.trim()) turn.outcome = 'unknown';
+      }
+    }
+    for (const reply of messages) {
+      if (!reply.localReplyTo) continue;
+      const turn = byId.get(reply.localReplyTo)?.localTurn;
+      if (turn?.attemptId !== reply.id || turn.outcome !== 'completed') reply.localIncomplete = true;
+    }
+    return messages;
+  }
+
+  /** Reserve the attempt on the original user, without adding retry bubbles. */
+  beginTurn(sessionId: string, user: ChatMessage, attemptId: string): Promise<void> {
+    return this.enqueueWrite(async () => {
+      const values = await this.loadStored();
+      const session = values.find(item => item.id === sessionId);
+      if (!session) throw new Error('Local session was not found');
+      const existing = session.messages.find(message => message.id === user.id);
+      if (existing) {
+        if (existing.role !== 'user' || existing.localTurn?.outcome === 'completed') {
+          throw new Error('Local message cannot be retried');
+        }
+        existing.localTurn = { attemptId };
+      } else {
+        session.messages.push({
+          id: user.id, role: 'user', content: user.content,
+          timestamp: user.timestamp.toISOString(), ...storedMessageParts(user),
+          localTurn: { attemptId },
+        });
+      }
+      session.updatedAt = new Date().toISOString();
+      await this.saveStored(values);
+    });
+  }
+
+  /** Commit the terminal fact and any displayable text in the same write. */
+  finishTurn(
+    sessionId: string,
+    userId: string,
+    turn: LocalTurn,
+    content: string,
+    sensitive = false,
+  ): Promise<boolean> {
+    return this.enqueueWrite(async () => {
+      const values = await this.loadStored();
+      const session = values.find(item => item.id === sessionId);
+      if (!session) return false;
+      const index = session.messages.findIndex(message => message.id === userId);
+      const user = session.messages[index];
+      if (!user?.localTurn || user.localTurn.attemptId !== turn.attemptId ||
+          user.localTurn.outcome !== undefined) return false;
+      user.localTurn = turn;
+      if (content.trim()) {
+        let insert = index + 1;
+        while (session.messages[insert]?.localReplyTo === userId) insert += 1;
+        session.messages.splice(insert, 0, {
+          id: turn.attemptId, role: 'assistant', localReplyTo: userId,
+          content, timestamp: new Date().toISOString(),
+          ...(sensitive ? { sensitiveData: true } : {}),
+        });
+      }
+      session.updatedAt = new Date().toISOString();
+      await this.saveStored(values);
+      return true;
+    });
   }
 
   appendMessages(sessionId: string, messages: readonly ChatMessage[]): Promise<void> {

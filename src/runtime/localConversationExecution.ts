@@ -6,7 +6,10 @@ import {
   DEFAULT_LOCAL_SESSION_TITLE,
   LocalSessionRepository,
 } from '../local/localSessionRepository';
-import { localSensitiveDataMetadata } from '../local/localDataProtection';
+import { localFinishOutcome, type LocalTurn, type LocalTurnOutcome } from '../local/localTurn';
+import { RemoteHostError } from '../api/remoteHttp';
+import { ToolGatewayError } from '../tools/toolGatewayClient';
+import { isUncertainToolExecution } from './piAgentErrors';
 import type { LocalMemoryService } from '../memory';
 import type { LocalProviderConfig } from '../provider/providerConfigStore';
 import type { RuntimeEvent } from './conversationRuntime';
@@ -17,7 +20,7 @@ import type {
   LocalProviderExecutor,
 } from './localProviderExecution';
 import type { LocalRequestContext } from './localRequestContext';
-import { consolidateLocalTurn, isCompletedTurn } from './localTurnConsolidation';
+import { consolidateLocalTurn } from './localTurnConsolidation';
 import type { AgentExecutionStrengthId } from '../settings/agentExecutionStrength';
 
 // Canonical Local conversation turn execution.
@@ -72,6 +75,7 @@ export interface LocalConversationTurnInput {
   session: Session;
   input: string;
   messageId?: string;
+  localAttemptId?: string;
   /** Attachments chosen for this turn; not persisted as transcript records. */
   attachments?: readonly ChatAttachment[];
 }
@@ -89,6 +93,21 @@ export interface LocalConversationExecutionDependencies {
   ): Promise<LocalRequestContext>;
   memoryService: LocalMemoryService;
   config: LocalProviderConfig;
+  interruption?: () => 'app-suspended' | 'cancelled' | undefined;
+}
+
+function failureOutcome(error: unknown, partial: boolean): LocalTurnOutcome {
+  if (error instanceof ToolGatewayError && error.code === 'TOOL_STREAM_INCOMPLETE') return 'interrupted';
+  if (error instanceof RemoteHostError) {
+    switch (error.code) {
+      case 'PROVIDER_TIMEOUT': return 'timeout';
+      case 'PROVIDER_REQUEST_FAILED': return 'provider-error';
+      case 'NETWORK_ERROR': return partial ? 'interrupted' : 'network';
+      case 'INVALID_PROVIDER_EVENT': return partial ? 'interrupted' : 'invalid-response';
+      case 'REQUEST_ABORTED': return 'interrupted';
+    }
+  }
+  return partial ? 'interrupted' : 'failed';
 }
 
 export async function executeLocalConversationTurn(
@@ -112,147 +131,94 @@ export async function executeLocalConversationTurn(
     content: turn.input,
     timestamp: new Date(),
   };
-  const previous = await repository.getMessages(turn.session.id);
-  const alreadyRecorded = previous.some((message) => message.id === userMessage.id);
-  if (!alreadyRecorded) {
-    // Attachments are written to disk and recorded as read-only `image` parts so
-    // the transcript can redraw them. They never enter later model context.
-    const parts = await attachmentsAsMessageParts(
-      turn.session.id,
-      userMessage.id,
-      turn.attachments ?? [],
-    );
-    await repository.appendMessages(turn.session.id, [
-      parts.length > 0 ? { ...userMessage, parts } : userMessage,
-    ]);
-  }
-  const canonicalMessages = alreadyRecorded ? previous : [...previous, userMessage];
-
-  if (turn.session.title === DEFAULT_LOCAL_SESSION_TITLE) {
-    const firstUserMessage = canonicalMessages.find(
-      (message) => message.role === 'user' && message.content.trim().length > 0,
-    );
-    if (firstUserMessage) {
-      await repository.rename(
-        turn.session.id,
-        deriveSessionTitle(firstUserMessage.content),
-      );
-    }
-  }
-
-  const request = await assembleRequest(
-    canonicalMessages,
-    turn.attachments ?? [],
-  );
-  // Snapshot the effective strength before any model request. The global
-  // setting and the thread override are read once for this run; later changes
-  // only affect the next send.
-  const strength = await resolveAgentStrength(turn.session.id);
-  const useAgent = Boolean(agentRun && strength !== 'plain');
-
-  // Preserve existing replacement semantics: a newer Agent turn supersedes the
-  // current Agent's Provider request before starting its own execution.
-  if (useAgent && agentRun?.active) {
-    providerExecution.cancelActiveRun();
-  }
-
-  const providerRun: LocalProviderExecutionRun =
-    providerExecution.beginRun(executor);
-  let agentRunHandle: LocalAgentRun | null = null;
-  let stream: AsyncIterable<RuntimeEvent>;
-
-  try {
-    if (useAgent && agentRun) {
-      agentRunHandle = await agentRun.beginRun({
-        executor,
-        strength,
-        initialMessages: request.messages,
-        approvalRecipient: `${config.name.slice(0, 80)} (${new URL(config.baseUrl).hostname}) · ${config.model.slice(0, 80)}`,
-        threadId: turn.session.id,
-        selectionText: turn.input,
-        previousAssistantText: previous[previous.length - 1]?.role === 'assistant'
-          ? previous[previous.length - 1].content : undefined,
-        shouldPause: () => providerExecution.executionSuspended,
-      });
-      stream = agentRunHandle.stream;
-    } else {
-      stream = await executor.streamMessages(request.messages);
-    }
-  } catch (error) {
-    providerExecution.finishRun(providerRun);
-    throw error;
-  }
-
-  const assistantId = createMessageId();
   const threadId = turn.session.id;
-  const canonicalUserMessageId = userMessage.id;
-  const userText = turn.input;
+  const attemptId = turn.localAttemptId ?? createMessageId();
+  const previous = await repository.getMessages(threadId);
+  const existing = previous.findIndex(message => message.id === userMessage.id);
+  if (existing < 0) {
+    const parts = await attachmentsAsMessageParts(threadId, userMessage.id, turn.attachments ?? []);
+    if (parts.length) userMessage.parts = parts;
+  }
+  await repository.beginTurn(threadId, userMessage, attemptId);
+  const canonicalMessages = existing < 0 ? [...previous, userMessage] : previous.slice(0, existing + 1);
 
   return (async function* () {
+    let providerRun: LocalProviderExecutionRun | undefined;
+    let agentRunHandle: LocalAgentRun | undefined;
     let content = '';
-    let sawError = false;
-    let paused = false;
-    let finished = false;
-    let finishReason: string | null = null;
     let usedPrivateData = false;
-    let completedTurn = false;
-
+    let toolActivity = false;
+    let finishReason: string | null = null;
+    let outcome: LocalTurnOutcome | undefined;
+    let httpStatus: number | undefined;
+    let persisted = false;
     try {
+      if (turn.session.title === DEFAULT_LOCAL_SESSION_TITLE) {
+        const first = canonicalMessages.find(message => message.role === 'user' && message.content.trim());
+        if (first) await repository.rename(threadId, deriveSessionTitle(first.content));
+      }
+      const request = await assembleRequest(canonicalMessages, turn.attachments ?? []);
+      const strength = await resolveAgentStrength(threadId);
+      const useAgent = Boolean(agentRun && strength !== 'plain');
+      if (dependencies.interruption?.()) return;
+      if (useAgent && agentRun?.active) providerExecution.cancelActiveRun();
+      providerRun = providerExecution.beginRun(executor);
+      let stream: AsyncIterable<RuntimeEvent>;
+      if (useAgent && agentRun) {
+        const previousReply = canonicalMessages.at(-2);
+        agentRunHandle = await agentRun.beginRun({
+          executor,
+          strength,
+          initialMessages: request.messages,
+          approvalRecipient: `${config.name.slice(0, 80)} (${new URL(config.baseUrl).hostname}) · ${config.model.slice(0, 80)}`,
+          threadId,
+          selectionText: turn.input,
+          previousAssistantText: previousReply?.role === 'assistant' && !previousReply.localIncomplete
+            ? previousReply.content : undefined,
+          shouldPause: () => providerExecution.executionSuspended,
+        });
+        stream = agentRunHandle.stream;
+      } else {
+        stream = await executor.streamMessages(request.messages);
+      }
       for await (const event of stream) {
         if (event.type === 'text-delta') content += event.delta;
-        if (event.type === 'error') sawError = true;
-        // A trusted gateway marks private results by service instance and
-        // canonical tool identity; the runtime never recognizes business names.
-        if (event.type === 'tool-result' && event.dataDisclosure) {
-          usedPrivateData = true;
-        }
-        if (event.type === 'run-paused') paused = true;
-        if (event.type === 'finish') {
-          finished = true;
-          finishReason = event.reason;
-        }
+        if (event.type === 'error') outcome = 'failed';
+        if (event.type === 'tool-running' || event.type === 'tool-result') toolActivity = true;
+        if (event.type === 'tool-result' && event.dataDisclosure) usedPrivateData = true;
+        if (event.type === 'run-paused') outcome = event.reason;
+        if (event.type === 'finish') finishReason = event.reason;
         yield event;
       }
-
-      if (content) {
-        await repository.appendMessages(threadId, [
-          {
-            id: assistantId,
-            role: 'assistant',
-            content,
-            timestamp: new Date(),
-            // Retain the answer for on-device viewing, never silently
-            // re-disclose it to a Provider in a later conversation turn.
-            ...(usedPrivateData
-              ? { metadata: localSensitiveDataMetadata() }
-              : {}),
-          },
-        ]);
+      outcome ??= dependencies.interruption?.() ?? localFinishOutcome(content, finishReason);
+    } catch (error) {
+      outcome = isUncertainToolExecution(error)
+        ? 'tool-uncertain'
+        : dependencies.interruption?.() ?? failureOutcome(error, Boolean(content));
+      if (error instanceof RemoteHostError && error.code === 'PROVIDER_REQUEST_FAILED') {
+        httpStatus = error.status;
       }
-
-      completedTurn = isCompletedTurn({
-        content,
-        sawError,
-        paused,
-        finished,
-        finishReason,
-      });
+      throw error;
     } finally {
-      if (agentRun && agentRunHandle) {
-        agentRun.finishRun(agentRunHandle);
-      }
-      providerExecution.finishRun(providerRun);
+      if (agentRun && agentRunHandle) agentRun.finishRun(agentRunHandle);
+      if (providerRun) providerExecution.finishRun(providerRun);
+      // Iterator.return(), including a user stop mid-delta, must settle too.
+      const result: LocalTurn = {
+        attemptId,
+        outcome: outcome ?? dependencies.interruption?.() ?? 'interrupted',
+        ...(httpStatus ? { httpStatus } : {}),
+        ...(toolActivity ? { toolActivity: true } : {}),
+      };
+      persisted = await repository.finishTurn(threadId, userMessage.id, result, content, usedPrivateData);
     }
 
-    // The explicit per-call model disclosure is not a grant to also store
-    // private service data in persistent memory summaries.
-    if (completedTurn && !usedPrivateData) {
+    if (persisted && outcome === 'completed' && !usedPrivateData) {
       consolidateLocalTurn(
         {
           threadId,
-          userMessageId: canonicalUserMessageId,
-          assistantMessageId: assistantId,
-          userText,
+          userMessageId: userMessage.id,
+          assistantMessageId: attemptId,
+          userText: userMessage.content,
           assistantText: content,
         },
         { service: memoryService, executor, config },

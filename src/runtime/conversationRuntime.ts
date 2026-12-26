@@ -111,7 +111,7 @@ export interface ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
+    options?: { messageId?: string; localAttemptId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>>;
   cancelActiveRun(): void;
   /** Local Provider thread-level execution-strength APIs. */

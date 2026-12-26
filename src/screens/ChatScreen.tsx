@@ -85,6 +85,7 @@ import {
   getChatHistoryErrorMessage,
   getCloudPiHistoryErrorMessage,
   readCanonicalSessionTitle,
+  localTurnMessage,
   readLocalSessionTitle,
 } from '../chat/chatSessionState';
 
@@ -873,6 +874,7 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         (input) =>
           runtime.sendMessage(sessionId, input.content, {
             messageId: input.messageId,
+            ...(input.localAttemptId ? { localAttemptId: input.localAttemptId } : {}),
             ...(input.attachments ? { attachments: input.attachments } : {}),
           }),
       ),
@@ -1196,7 +1198,9 @@ export function ChatScreen({ hostMessages }: { hostMessages?: ChatMessage[] } = 
         colors={colors}
         threadId={sessionId}
         showAttachments={!isCloudHost && !isCloudPi}
-        failureMessage={item.role === 'user' ? failedMessages.get(item.id) : undefined}
+        failureMessage={item.role === 'user'
+          ? failedMessages.get(item.id) ?? localTurnMessage(item.localTurn)
+          : undefined}
         searchFocused={item.id === searchFocusMessageId}
         onRetry={handleRetry}
       />

@@ -94,7 +94,7 @@ export async function assembleLocalRequestContext(
     // Per-call consent to disclose private service data expires after that
     // turn. Keep the derived answer visible in local history without silently
     // resending it to any Local Provider on later model requests.
-    .filter(message => !(message.role === 'assistant' && hasLocalSensitiveData(message)))
+    .filter(message => !message.localIncomplete && !(message.role === 'assistant' && hasLocalSensitiveData(message)))
     .map<OpenAiMessage>(message => ({
       role: message.role,
       content: message.content,

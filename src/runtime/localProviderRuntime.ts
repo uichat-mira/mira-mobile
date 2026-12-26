@@ -600,7 +600,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   sendMessage(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
+    options?: { messageId?: string; localAttemptId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>> {
     return this.enqueueSessionOperation(sessionId, () =>
       this.prepareMessageSend(sessionId, input, options),
@@ -610,7 +610,7 @@ export class LocalProviderRuntime implements ConversationRuntime {
   private async prepareMessageSend(
     sessionId: string,
     input: string,
-    options?: { messageId?: string; attachments?: readonly ChatAttachment[] },
+    options?: { messageId?: string; localAttemptId?: string; attachments?: readonly ChatAttachment[] },
   ): Promise<AsyncIterable<RuntimeEvent>> {
     const providerId = await this.sessionRepository.getProviderId(sessionId);
     if (this.deletingProviderIds.has(providerId)) {
@@ -704,12 +704,16 @@ export class LocalProviderRuntime implements ConversationRuntime {
             session,
             input,
             messageId: options?.messageId,
+            localAttemptId: options?.localAttemptId,
             attachments: options?.attachments,
           },
           {
             repository: runtime.sessionRepository,
             executor,
             providerExecution: runtime.providerExecution,
+            interruption: () => activeSend.cancelled
+              ? runtime.providerExecution.executionSuspended ? 'app-suspended' : 'cancelled'
+              : undefined,
             agentRun: runtime.agentRun,
             resolveAgentStrength: (targetSessionId) =>
               runtime.getEffectiveAgentStrength(targetSessionId),

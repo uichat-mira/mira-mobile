@@ -87,6 +87,17 @@ describe('#227 assembleLocalRequestContext', () => {
     expect(JSON.stringify(result.messages)).not.toContain('LEGACY PRIVATE MAIL DETAILS');
   });
 
+  it('keeps incomplete replies for display only', async () => {
+    const result = await assembleLocalRequestContext([
+      ...history, { ...history[1], id: 'partial', content: 'incomplete', localIncomplete: true },
+    ], {
+      loadPersonalization: async () => personalization(),
+      memoryService: memoryService(snapshot('memory')),
+    });
+    expect(result.messages.some(message => message.content === 'incomplete')).toBe(false);
+    expect(result.messages.at(-1)?.content).toBe(history[1].content);
+  });
+
   it('does not mutate the canonical history array', async () => {
     const before = history.map((message) => ({ ...message }));
     await assembleLocalRequestContext(history, {

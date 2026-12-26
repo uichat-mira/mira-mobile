@@ -51,6 +51,9 @@ export function ChatMessageRow({
             isUser && { backgroundColor: colors.text.ink },
           ]}
         >
+          {item.localIncomplete ? (
+            <Text style={[styles.activity, { color: colors.text.muted }]}>未完成的回答</Text>
+          ) : null}
           {isUser ? (
             <Text style={[styles.bubbleText, { color: colors.bg.elevated }]}>
               {item.content}
@@ -84,19 +87,21 @@ export function ChatMessageRow({
             >
               {failureMessage}
             </Text>
-            <Pressable
-              style={({ pressed }) => [
-                styles.retryBtn,
-                pressed && { opacity: 0.6 },
-              ]}
-              onPress={() => onRetry(item)}
-            >
-              <Text
-                style={[styles.retryText, { color: colors.status.error }]}
+            {item.localTurn?.outcome !== 'tool-uncertain' ? (
+              <Pressable
+                style={({ pressed }) => [
+                  styles.retryBtn,
+                  pressed && { opacity: 0.6 },
+                ]}
+                onPress={() => onRetry(item)}
               >
-                点击重试
-              </Text>
-            </Pressable>
+                <Text
+                  style={[styles.retryText, { color: colors.status.error }]}
+                >
+                  点击重试
+                </Text>
+              </Pressable>
+            ) : null}
           </>
         ) : null}
       </View>

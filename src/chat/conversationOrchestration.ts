@@ -1,6 +1,7 @@
 import type { ChatMessage } from '../types';
 import type { ChatAttachment } from './chatAttachment';
-import { getChatSendErrorMessage } from './chatSessionState';
+import { localFinishOutcome } from '../local/localTurn';
+import { getChatSendErrorMessage, localTurnMessage } from './chatSessionState';
 import type {
   ConversationRuntime,
   ApprovalDecisionRecord,
@@ -15,6 +16,7 @@ export type ConversationStreamPhase =
   | 'continuing'
   | 'waiting-approval'
   | 'paused'
+  | 'incomplete'
   | 'degraded'
   | 'completed'
   | 'error';
@@ -101,6 +103,7 @@ export interface ConversationLifecycleOptions {
 }
 
 export interface ConversationSendInput {
+  localAttemptId?: string;
   content: string;
   messageId: string;
   attachments?: readonly ChatAttachment[];
@@ -207,6 +210,8 @@ export class ConversationOrchestrator {
     }
 
     const userTimestamp = input.userTimestamp;
+    const localAttemptId = this.options.runtime.kind === 'local-provider' ? createMessageId() : undefined;
+    let finishReason: string | null = null;
 
     let replyText = '';
     const textUpdates = new TextUpdateThrottle(text =>
@@ -223,12 +228,14 @@ export class ConversationOrchestrator {
       const stream = await this.send({
         content: input.content,
         messageId,
+        ...(localAttemptId ? { localAttemptId } : {}),
         ...(input.attachments && input.attachments.length > 0
           ? { attachments: input.attachments }
           : {}),
       });
       for await (const event of stream) {
-        if (this.abortRequested) break;
+        if (this.abortRequested && !localAttemptId) break;
+        if (event.type === 'finish') finishReason = event.reason;
         if (event.type === 'text-delta') {
           replyText += event.delta;
           if (useLocalAgent && sawToolResult) {
@@ -308,14 +315,6 @@ export class ConversationOrchestrator {
               sink.emit({ type: 'pause', reason: event.reason });
               sink.emit({ type: 'phase', phase: 'paused' });
               break;
-            case 'finish':
-              if (event.reason !== 'tool_calls' && !agentPaused) {
-                sink.emit({
-                  type: 'phase',
-                  phase: agentDegraded ? 'degraded' : 'completed',
-                });
-              }
-              break;
             case 'error':
               sink.emit({ type: 'phase', phase: 'error' });
               throw new Error(event.message);
@@ -328,17 +327,30 @@ export class ConversationOrchestrator {
         textUpdates.push(replyText);
       }
       textUpdates.flush();
-      if (useLocalAgent && !agentPaused && !this.abortRequested) {
-        sink.emit({
-          type: 'phase',
-          phase: agentDegraded ? 'degraded' : 'completed',
-        });
-      }
-
       const canonicalMessages = await this.options.loadCanonicalMessages();
       this.options.refreshSessionTitle();
       if (canonicalMessages) {
         sink.emit({ type: 'canonical-reload', messages: canonicalMessages });
+      }
+
+      // A terminal event can still be followed by an error. Do not publish
+      // completion until the stream and its corresponding write have settled.
+      if (!agentPaused && !this.abortRequested) {
+        if (localAttemptId) {
+          const recorded = canonicalMessages?.find(message => message.id === messageId)?.localTurn;
+          const turn = recorded?.attemptId === localAttemptId
+            ? recorded
+            : { attemptId: localAttemptId, outcome: localFinishOutcome(replyText, finishReason) };
+          const message = localTurnMessage(turn);
+          if (message) {
+            if (useLocalAgent) sink.emit({ type: 'phase', phase: 'incomplete' });
+            sink.emit({ type: 'failure', kind: 'provider-or-host', messageId, message });
+            return { messageId, cancelled: false, failed: true };
+          }
+        }
+        if (useLocalAgent) {
+          sink.emit({ type: 'phase', phase: agentDegraded ? 'degraded' : 'completed' });
+        }
       }
       return { messageId, cancelled: this.abortRequested, failed: false };
     } catch (error) {
@@ -350,18 +362,21 @@ export class ConversationOrchestrator {
       }
       if (
         !this.abortRequested &&
-        !hasCurrentTurnAssistant(canonicalMessages, messageId, userTimestamp)
+        !hasCurrentTurnAssistant(canonicalMessages, messageId, userTimestamp, localAttemptId)
       ) {
         const kind = classifyConversationSendError(error, this.options.runtime.kind);
         if (useLocalAgent) {
           sink.emit({ type: 'clear-approval' });
           sink.emit({ type: 'phase', phase: 'error' });
         }
+        const recorded = canonicalMessages?.find(message => message.id === messageId)?.localTurn;
+        const durable = localAttemptId && recorded?.attemptId === localAttemptId
+          ? localTurnMessage(recorded) : undefined;
         sink.emit({
           type: 'failure',
           kind,
           messageId,
-          message: getChatSendErrorMessage(error, this.options.runtime.kind),
+          message: durable ?? getChatSendErrorMessage(error, this.options.runtime.kind),
         });
         return { messageId, cancelled: false, failed: true };
       }
@@ -395,22 +410,21 @@ const emitActivity = (
   });
 };
 
-/**
- * True only when the canonical state already contains an Assistant reply that
- * belongs to *this* turn. An Assistant reply from an earlier turn must not
- * suppress a real failure (otherwise the user would silently lose the error and
- * the retry affordance on every turn after the first).
- *
- * The canonical user message is located by `messageId`; the Assistant must sit
- * after it. When the canonical read does not yet contain this turn's user
- * message, fall back to the turn's user timestamp.
- */
+// Local replies require an exact match on both user and execution. Keep the
+// legacy Host reconciliation contract isolated to its existing path.
 const hasCurrentTurnAssistant = (
   messages: ChatMessage[] | null,
   messageId: string,
   userTimestamp: number,
+  localAttemptId?: string,
 ): boolean => {
   if (!messages) return false;
+  if (localAttemptId) {
+    const turn = messages.find(message => message.role === 'user' && message.id === messageId)?.localTurn;
+    return turn?.outcome === 'completed' && turn.attemptId === localAttemptId &&
+      messages.some(message => message.role === 'assistant' && message.id === localAttemptId &&
+        message.localReplyTo === messageId && !message.localIncomplete && Boolean(message.content.trim()));
+  }
   const userIndex = messages.findIndex((message) => message.id === messageId);
   if (userIndex >= 0) {
     return messages

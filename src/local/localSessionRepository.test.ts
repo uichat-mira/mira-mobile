@@ -421,3 +421,39 @@ describe('LocalSessionRepository', () => {
     });
   });
 });
+
+describe('LocalSessionRepository turn ownership', () => {
+  const user = { id: 'A', role: 'user' as const, content: 'first', timestamp: new Date(1) };
+
+  it('keeps legacy history neutral and an abandoned attempt unknown, never running', async () => {
+    const store = new MemoryLocalKeyValueStore();
+    const repo = new LocalSessionRepository(store);
+    const session = await repo.create('p');
+    await repo.appendMessages(session.id, [user]);
+    expect((await repo.getMessages(session.id))[0].localTurn).toBeUndefined();
+    await repo.beginTurn(session.id, user, 'attempt-1');
+    const [restored] = await new LocalSessionRepository(store).getMessages(session.id);
+    expect(restored.localTurn).toEqual({ attemptId: 'attempt-1', outcome: 'unknown' });
+  });
+
+  it('rejects a stale finish and inserts an older retry next to its own user', async () => {
+    const repo = new LocalSessionRepository(new MemoryLocalKeyValueStore());
+    const session = await repo.create('p');
+    await repo.beginTurn(session.id, user, 'a1');
+    await repo.beginTurn(session.id, { ...user, id: 'B', content: 'second' }, 'b1');
+    await repo.finishTurn(session.id, 'B', { attemptId: 'b1', outcome: 'completed' }, 'reply B');
+    await repo.beginTurn(session.id, user, 'a2');
+    expect(await repo.finishTurn(session.id, 'A', { attemptId: 'a1', outcome: 'completed' }, 'stale')).toBe(false);
+    expect(await repo.finishTurn(session.id, 'A', { attemptId: 'a2', outcome: 'truncated' }, 'partial')).toBe(true);
+    expect(await repo.finishTurn(session.id, 'A', { attemptId: 'a2', outcome: 'completed' }, 'late')).toBe(false);
+    const messages = await repo.getMessages(session.id);
+    expect(messages.map(m => m.id)).toEqual(['A', 'a2', 'B', 'b1']);
+    expect(messages[0].localTurn?.outcome).toBe('truncated');
+    expect(messages[1].localIncomplete).toBe(true);
+    expect(messages[2].localTurn?.outcome).toBe('completed');
+    expect(messages[3].localReplyTo).toBe('B');
+    await repo.delete(session.id);
+    expect(await repo.finishTurn(session.id, 'B', { attemptId: 'b1', outcome: 'completed' }, 'late')).toBe(false);
+    expect(await repo.list()).toEqual([]);
+  });
+});

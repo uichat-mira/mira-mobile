@@ -71,9 +71,16 @@ Responses requires its explicit terminal response event. Incomplete/filtered
 output remains non-successful (Pi length); invalid or unknown Chat finish
 reasons and missing terminals are protocol errors. Pi buffers tool calls
 until confirmed completion, and does not dispatch partial calls. Already
-received text is delivered before transport errors; failed streams retain the
-existing rule against persisting a partial assistant reply as normal history.
-Only explicit stop is eligible for successful-turn Memory consolidation.
+received text is delivered before transport errors. Each local user message
+identifies its latest attempt by the reserved assistant ID. The repository
+commits its outcome and any displayable reply together, including a reply to
+an older message retried after a later turn. Missing terminal evidence on
+reopen is unknown. Legacy messages without these fields remain unclassified.
+Incomplete answers are marked for display only and excluded from later model
+context. Only a non-empty reply with explicit stop, no error or pause, a
+matching committed attempt and no private-result marker is eligible for
+successful-turn Memory consolidation. No tool payload or error body is stored
+as a turn outcome.
 
 MOB-115 catalog refresh validates ownership, sensitive-result policies and
 disclosure availability before atomically replacing manifests, service
