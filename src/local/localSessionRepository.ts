@@ -400,8 +400,12 @@ export class LocalSessionRepository {
         if (user.localTurn && user.localTurn.attemptId !== existing.localTurn?.attemptId) {
           throw new LocalRetryError('这条消息已有更新，请查看最新结果。');
         }
-        // A later failed attempt cannot erase tool effects from the original turn.
-        existing.localTurn = { attemptId, ...(existing.localTurn?.toolActivity ? { toolActivity: true } : {}) };
+        // Losing the process before a terminal write leaves possible tool effects
+        // unknown. Later failed attempts cannot erase that uncertainty or earlier activity.
+        const prior = existing.localTurn;
+        const possibleToolActivity = prior && (prior.toolActivity ||
+          prior.outcome === undefined || prior.outcome === 'unknown');
+        existing.localTurn = { attemptId, ...(possibleToolActivity ? { toolActivity: true } : {}) };
       } else {
         if (user.localTurn) throw new LocalRetryError('原消息已不存在。');
         session.messages.push({

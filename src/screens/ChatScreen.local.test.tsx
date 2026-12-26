@@ -15,6 +15,7 @@ import { ToolApprovalRequiredError, ToolGatewayError, type ToolGatewayClient } f
 import { sse } from '../provider/openAiStandardClientTestSupport';
 import { createEndpointRuntime, reply, startEndpoint } from '../test/localProviderEndpoint';
 import type { LocalProviderRuntime } from '../runtime/localProviderRuntime';
+import { originalTarget } from '../local/localRequestOrigin';
 
 let mockRuntime: LocalProviderRuntime;
 const mockRoute = { params: { sessionId: '', title: 'fixture', source: 'local-provider' } };
@@ -870,6 +871,46 @@ it('does not let delayed image preparation from A interrupt a newer Pi run in B'
   } finally {
     mockBeforeImageWrite = undefined;
     releaseImage();
+    await leave();
+    await server.close();
+  }
+});
+
+
+it('keeps the unknown-outcome warning after a cold restart retry is rejected', async () => {
+  let requests = 0;
+  const server = await startEndpoint(response => {
+    requests++;
+    response.writeHead(503).end();
+  });
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation((_title, _message, actions) => {
+    actions?.at(-1)?.onPress?.();
+  });
+  try {
+    const { runtime, config, repository, store } = await createEndpointRuntime(server.baseUrl, protocol, true);
+    const session = await runtime.createSession('fixture', config.id);
+    // The exact durable state left by process death after reserving the turn
+    // and before recording its outcome. No tool execution is asserted.
+    await repository.beginTurn(session.id, {
+      id: 'cold-A', role: 'user', content: 'A', timestamp: new Date(),
+      localRequest: { ...originalTarget(config), attachments: [], historyMessageIds: [] },
+    }, 'unfinished-attempt');
+    mockRuntime = (await createEndpointRuntime(server.baseUrl, protocol, true, { store })).runtime;
+    await open(session.id);
+    await until(() => visible('点击重试'));
+    expect(rows()[0].props.item.localTurn.outcome).toBe('unknown');
+    expect(rows()[0].props.item.localTurn.toolActivity).toBeUndefined();
+    await retry();
+    await until(() => requests === 1 && !composer().running);
+    expect(alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('上次操作可能已经生效'), expect.any(Array), expect.any(Object));
+    alert.mockClear();
+    alert.mockImplementation((_title, _message, actions) => actions?.[0]?.onPress?.());
+    await retry();
+    await until(() => !composer().running);
+    expect(alert).toHaveBeenCalledWith(expect.any(String), expect.stringContaining('上次操作可能已经生效'), expect.any(Array), expect.any(Object));
+    expect(requests).toBe(1);
+  } finally {
+    alert.mockRestore();
     await leave();
     await server.close();
   }

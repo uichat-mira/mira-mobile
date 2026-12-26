@@ -15,6 +15,7 @@ export interface LocalTurn {
   outcome: LocalTurnOutcome;
   httpStatus?: number;
   rejection?: ProviderRejection;
+  /** Prior/current tool activity may have had effects; not proof a tool executed. */
   toolActivity?: true;
 }
 

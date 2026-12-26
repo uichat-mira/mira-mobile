@@ -113,8 +113,9 @@ A changed service, protocol or model blocks submission. Attachment retries
 ask for confirmation of the recipient and current credential before the first
 request. The runtime rechecks the selected target and credential after that
 decision. A previous tool action or unknown outcome requires an explicit
-decision, and an uncertain tool execution has no retry action. Tool activity
-from an earlier attempt remains associated with the same original message.
+decision, and an uncertain tool execution has no retry action. Possible tool effects
+from an earlier attempt or unknown outcome remain associated with the same
+original message, without claiming that a tool executed.
 A new attempt does not replay stored tool calls or decisions.
 
 MOB-115 catalog refresh validates ownership, sensitive-result policies and
