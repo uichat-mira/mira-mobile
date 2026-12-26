@@ -51,7 +51,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
 import { localRetryInteraction } from '../chat/localRetryInteraction';
-import { ChatComposer } from '../chat/ChatComposer';
+import { ChatComposer, type HoldDraftSelection } from '../chat/ChatComposer';
 import type { ChatAttachment } from '../chat/chatAttachment';
 import type { ComposerAttachmentUpload } from '../chat/attachmentUpload';
 import {
@@ -133,6 +133,7 @@ function ChatSession({ params, hostMessages }: {
   const historyRead = useRef(0);
   const [preparingSend, setPreparingSend] = useState(false);
   const sendingRef = useRef(false);
+  const holdDraftSelection = useRef<HoldDraftSelection>(null);
   const [streamingText, setStreamingText] = useState('');
   const [cloudCanSend, setCloudCanSend] = useState(false);
   const [agentPhase, setAgentPhase] = useState<LocalAgentRunPhase>('idle');
@@ -936,7 +937,7 @@ function ChatSession({ params, hostMessages }: {
       if (isLocalProvider) {
         return dispatchLocalTurn(runtime, sessionId, {
           content, messageId, userTimestamp, agentEnabled: useLocalAgent, attachments,
-          localRetry: retryAttemptId ? localRetryInteraction(retryAttemptId) : undefined,
+          localRetry: retryAttemptId ? localRetryInteraction(retryAttemptId, holdDraftSelection.current) : undefined,
         }, createLocalMessageId);
       }
       const orchestrator = getOrchestrator();
@@ -1465,6 +1466,7 @@ function ChatSession({ params, hostMessages }: {
       >
         <ChatComposer
           key={sessionId}
+          holdDraftSelectionRef={isLocalProvider ? holdDraftSelection : undefined}
           value={inputText}
           onChangeText={text => {
             setInputText(text);

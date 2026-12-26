@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, AppState, Text, TextInput } from 'react-native';
+import { Alert, AppState, DeviceEventEmitter, Text, TextInput } from 'react-native';
 import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { launchImageLibrary } from 'react-native-image-picker';
 import { pick } from '@react-native-documents/picker';
@@ -413,6 +413,67 @@ describe('local attachment retry through the composer', () => {
       await server.close();
     }
   });
+
+  it.each(['confirm', 'dismiss', 'unmount', 'unfocused', 'background'])(
+    'keeps the native draft selection across a retry prompt (%s)', async mode => {
+      let calls = 0;
+      const server = await startEndpoint(response => {
+        if (++calls === 1) response.writeHead(413).end();
+        else response.end(reply(protocol));
+      });
+      try {
+        const { runtime, config } = await createEndpointRuntime(server.baseUrl, protocol, true);
+        mockRuntime = runtime;
+        const session = await runtime.createSession('fixture', config.id);
+        await open(session.id);
+        await addAttachment(red);
+        await send('');
+        await until(() => !composer().running && visible('点击重试'));
+        await typeText('draft-C');
+        const input = tree.root.findByType(TextInput);
+        const native = input.instance as TextInput;
+        native.isFocused = jest.fn(() => mode !== 'unfocused');
+        native.focus = jest.fn();
+        native.blur = jest.fn();
+        native.setSelection = jest.fn();
+        await act(async () => {
+          if (mode !== 'unfocused') input.props.onFocus();
+          input.props.onSelectionChange?.({ nativeEvent: { selection: { start: 2, end: 4 } } });
+        });
+        let dismiss: (() => void) | undefined;
+        jest.mocked(Alert.alert).mockImplementationOnce((_title, _detail, actions) => {
+          // A system alert hides the keyboard even though the user did not
+          // finish editing the next message. No model reply has arrived yet.
+          DeviceEventEmitter.emit('keyboardDidHide', {
+            endCoordinates: { screenX: 0, screenY: 800, width: 360, height: 0 },
+            duration: 0, easing: 'keyboard',
+          });
+          dismiss = () => actions?.at(mode === 'confirm' ? -1 : 0)?.onPress?.();
+        });
+        await retry();
+        await until(() => Boolean(dismiss));
+        if (mode === 'unmount') await leave();
+        if (mode === 'background') {
+          Object.defineProperty(AppState, 'currentState', { value: 'background', configurable: true });
+        }
+        await act(async () => { dismiss?.(); });
+        if (mounted) await until(() => !composer().running);
+        if (mode === 'confirm' || mode === 'dismiss') {
+          expect(native.blur).not.toHaveBeenCalled();
+          expect(native.focus).toHaveBeenCalledTimes(1);
+          expect(native.setSelection).toHaveBeenCalledWith(2, 4);
+          expect(composer().value).toBe('draft-C');
+        } else {
+          expect(native.focus).not.toHaveBeenCalled();
+          expect(native.setSelection).not.toHaveBeenCalled();
+        }
+        expect(calls).toBe(mode === 'confirm' ? 2 : 1);
+      } finally {
+        await leave();
+        await server.close();
+      }
+    },
+  );
 
   it('preserves the cursor host and draft across a plain local retry', async () => {
     let calls = 0;
