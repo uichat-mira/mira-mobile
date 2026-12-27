@@ -38,14 +38,14 @@ describe('projectCloudAgentEntry', () => {
     });
   });
 
-  it('maps legacy Cloud Pi manifest names to 烤派 and falls back when name or icon is missing', () => {
+  it('retains legacy manifest names and falls back when name or icon is missing', () => {
     expect(projectCloudAgentEntry(entry({ appName: 'Mira Cloud Pi' }))).toEqual({
       appId: 'app-cloud-pi-6260381',
-      title: CLOUD_APP_ENTRY_FALLBACK_NAME,
+      title: 'Mira Cloud Pi',
       iconUrl: 'https://app.example/icon.png',
     });
     expect(projectCloudAgentEntry(entry({ appName: '云 Pi' }))).toMatchObject({
-      title: CLOUD_APP_ENTRY_FALLBACK_NAME,
+      title: '云 Pi',
     });
     expect(
       projectCloudAgentEntry(entry({ appName: null, appIconUrl: null })),

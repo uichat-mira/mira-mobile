@@ -61,6 +61,20 @@ describe('local startup preparation', () => {
     expect(deps.listLocalSessions).not.toHaveBeenCalled();
   });
 
+  it('defers a scoped cloud thread until account and selection checks, without consulting Desktop', async () => {
+    const cloud = { ...remoteTarget, source: 'cloud-pi' as const, cloudAccountId: 'account-a' };
+    const deps = localDeps({ loadGeneralSettings: async () => lastSession, loadLastOpenedSession: async () => cloud });
+    const result = await runAppBootstrap(deps);
+    expect(result.restoreTarget).toBeNull();
+    expect(result.pendingRemoteRestore).toBeNull();
+    expect(result.pendingCloudAgentRestore).toEqual(cloud);
+    expect(deps.listLocalSessions).not.toHaveBeenCalled();
+    const legacy = await runAppBootstrap({
+      ...deps, loadLastOpenedSession: async () => ({ ...remoteTarget, source: 'cloud-pi' }),
+    });
+    expect(legacy.pendingCloudAgentRestore).toBeUndefined();
+  });
+
   it('retains the existing Direct-only remote restore boundary', async () => {
     const result = await runAppBootstrap(localDeps({
       loadGeneralSettings: async () => lastSession,

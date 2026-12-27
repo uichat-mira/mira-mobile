@@ -2,7 +2,13 @@ import React from 'react';
 import { AppState } from 'react-native';
 import renderer, { act, type ReactTestRenderer } from 'react-test-renderer';
 import { AgentChatScreen } from './AgentChatScreen';
+import { ChatScreen } from './ChatScreen';
+import { saveLastOpenedSession } from '../session/lastOpenedSession';
 
+const mockRefreshDirectory = jest.fn(async () => undefined);
+const mockBindings = new Set<() => void>();
+const mockApp = { mobileAdapter: { models: false, memory: false, attachments: false } };
+let mockBinding: typeof mockApp | null = mockApp;
 const mockRoute = {
   params: {
     sessionId: 'thread-1', title: 'Cloud Agent',
@@ -54,6 +60,7 @@ const mockHostRunClient = {
 
 jest.mock('@react-navigation/native', () => ({
   useRoute: () => mockRoute,
+  useNavigation: () => ({ goBack: jest.fn() }),
   useFocusEffect: (effect: () => (() => void) | undefined) => {
     const ReactActual = jest.requireActual('react') as typeof import('react');
     ReactActual.useEffect(effect, [effect]);
@@ -67,10 +74,21 @@ jest.mock('../cloud/cloudHostAgentRunClient', () => ({
   CloudHostAgentRunClient: jest.fn().mockImplementation(() => mockHostRunClient),
 }));
 jest.mock('../runtime/runtimeRegistry', () => ({
-  runtimeRegistry: { get cloud() { return mockCloudClient; } },
+  runtimeRegistry: {
+    get cloud() { return mockCloudClient; },
+    runtimeForSession: () => mockBinding,
+    get refreshCloudPiAgents() { return mockRefreshDirectory; },
+    subscribeCloudPiBinding: (listener: () => void) => {
+      mockBindings.add(listener);
+      return () => { mockBindings.delete(listener); };
+    },
+  },
 }));
 jest.mock('../api/miraHostClient', () => ({
   get miraHostClient() { return mockPairedClient; },
+}));
+jest.mock('../theme/ThemeContext', () => ({
+  useTheme: () => ({ colors: { bg: { canvas: '#fff' }, text: { ink: '#000' }, primary: '#000' } }),
 }));
 jest.mock('./ChatScreen', () => ({
   ChatScreen: () => null,
@@ -93,8 +111,52 @@ describe('AgentChatScreen Cloud source routing', () => {
   afterEach(async () => {
     if (tree) await act(async () => tree?.unmount());
     tree = undefined;
+    mockRoute.params.source = 'cloud-host';
+    mockBinding = mockApp;
     mockCloudState = { status: 'signed_in', account: { id: 'account-a' } };
     jest.clearAllMocks();
+  });
+
+  it('revalidates the directory once on foreground without reading optional services', async () => {
+    mockRoute.params.source = 'cloud-pi';
+    await act(async () => { tree = renderer.create(<AgentChatScreen />); });
+    const change = jest.mocked(AppState.addEventListener).mock.calls[0][1] as (state: string) => void;
+    await act(async () => {
+      change('background');
+      change('active');
+      change('active');
+    });
+    expect(mockRefreshDirectory).toHaveBeenCalledTimes(1);
+    expect(mockRefreshDirectory).toHaveBeenCalledWith(true);
+  });
+
+  it('drops a cloud agent composer on revocation and does not attach its state to another runtime', async () => {
+    mockRoute.params.source = 'cloud-pi';
+    await act(async () => { tree = renderer.create(<AgentChatScreen />); });
+    expect(tree!.root.findAllByType(ChatScreen)).toHaveLength(1);
+    expect(saveLastOpenedSession).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'cloud-pi', sessionId: 'thread-1', cloudAccountId: 'account-a',
+    }));
+    await act(async () => {
+      mockBinding = null;
+      mockBindings.forEach(listener => listener());
+    });
+    expect(tree!.root.findAllByType(ChatScreen)).toHaveLength(0);
+    await act(async () => {
+      mockBinding = { ...mockApp };
+      mockBindings.forEach(listener => listener());
+    });
+    expect(tree!.root.findAllByType(ChatScreen)).toHaveLength(0);
+    expect(mockCloudClient.getMessages).not.toHaveBeenCalled();
+    expect(mockPairedClient.getMessages).not.toHaveBeenCalled();
+  });
+
+  it('never mounts or saves another account’s cloud agent thread', async () => {
+    mockRoute.params.source = 'cloud-pi';
+    mockCloudState = { status: 'signed_in', account: { id: 'account-b' } };
+    await act(async () => { tree = renderer.create(<AgentChatScreen />); });
+    expect(tree!.root.findAllByType(ChatScreen)).toHaveLength(0);
+    expect(saveLastOpenedSession).not.toHaveBeenCalled();
   });
 
   it('uses Cloud canonical history and Cloud Agent Run instead of paired tokens', async () => {

@@ -11,7 +11,7 @@ import type {
   CloudPiSseTransport,
   CloudPiRuntimeOptions,
 } from './cloudPiRuntime';
-import { CloudPiRuntime, parseCloudPiSseEvent } from './cloudPiRuntime';
+import { CloudPiRuntime, encodeCloudPiSessionId, parseCloudPiSseEvent } from './cloudPiRuntime';
 
 const RUN_ID = 'r-20261210T124501-a1b2c3';
 const CONVERSATION_ID = 'c-20261210T124500-a1b2c3';
@@ -19,6 +19,13 @@ const MEMORY_ID = 'm-20261210T124500-a1b2c3';
 const TOKEN = 'instance-ticket';
 const NOW = Date.parse('2026-12-10T12:45:00Z');
 const BASE = 'https://pi.test/v1';
+const binding = { accountId: 'account-a', appId: 'test-app', serviceId: 'ask' };
+const scopedId = (conversationId: string) =>
+  encodeCloudPiSessionId({ ...binding, baseUrl: BASE, conversationId });
+const SESSION_ID = scopedId(CONVERSATION_ID);
+const adapter = {
+  models: true, memory: true, attachments: true, maxImages: 4, maxFileBytes: 16 * 1024 * 1024,
+};
 
 const jsonResponse = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
@@ -69,6 +76,8 @@ const createRuntime = (
 ): CloudPiRuntime =>
   new CloudPiRuntime({
     baseUrl: BASE,
+    binding,
+    mobileAdapter: adapter,
     credentials: credentials(),
     now: () => NOW,
     delay: jest.fn(async () => undefined),
@@ -175,14 +184,14 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     const sessions = await runtime.listSessions();
 
     expect(created).toMatchObject({
-      id: CONVERSATION_ID,
+      id: SESSION_ID,
       title: '新会话',
       source: 'cloud-pi',
     });
     expect(sessions.map(session => [session.id, session.title, session.source]))
       .toEqual([
-        [CONVERSATION_ID, '多轮会话', 'cloud-pi'],
-        ['c-20261210T124400-a1b2c3', '更早的会话', 'cloud-pi'],
+        [SESSION_ID, '多轮会话', 'cloud-pi'],
+        [scopedId('c-20261210T124400-a1b2c3'), '更早的会话', 'cloud-pi'],
       ]);
     const [url, init] = fetchMock.mock.calls[0] as [
       string,
@@ -226,7 +235,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
       fetch: fetchMock as unknown as typeof fetch,
     });
 
-    const messages = await runtime.getMessages(CONVERSATION_ID);
+    const messages = await runtime.getMessages(SESSION_ID);
 
     expect(messages.map(message => [message.id, message.role, message.content]))
       .toEqual([
@@ -260,7 +269,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     const events = await collect(
-      await runtime.sendMessage(CONVERSATION_ID, '第二轮', { messageId: 'm-2' }),
+      await runtime.sendMessage(SESSION_ID, '第二轮', { messageId: 'm-2' }),
     );
 
     expect(events).toEqual([
@@ -297,10 +306,10 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     await expect(
-      runtime.sendMessage(CONVERSATION_ID, '再来一次'),
+      runtime.sendMessage(SESSION_ID, '再来一次'),
     ).rejects.toMatchObject({
       code: 'CONFLICT',
-      message: '这个烤派会话正在回答，请先停止或等待完成。',
+      message: '这个会话正在回答，请先停止或等待完成。',
       status: 409,
     });
   });
@@ -341,7 +350,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     expect(
-      await collect(await rateLimited.sendMessage(CONVERSATION_ID, '你好')),
+      await collect(await rateLimited.sendMessage(SESSION_ID, '你好')),
     ).toEqual([
       {
         type: 'error',
@@ -349,7 +358,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
       },
     ]);
     expect(
-      await collect(await cancelled.sendMessage(CONVERSATION_ID, '你好')),
+      await collect(await cancelled.sendMessage(SESSION_ID, '你好')),
     ).toEqual([{ type: 'run-paused', reason: 'cancelled' }]);
   });
 
@@ -392,7 +401,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
       fetch: fetchMock as unknown as typeof fetch,
     });
 
-    const stream = await runtime.sendMessage(CONVERSATION_ID, '你好');
+    const stream = await runtime.sendMessage(SESSION_ID, '你好');
     const iterator = stream[Symbol.asyncIterator]();
     const pending = iterator.next();
     await Promise.resolve();
@@ -435,7 +444,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     const events = await collect(
-      await runtime.sendMessage(CONVERSATION_ID, '你好'),
+      await runtime.sendMessage(SESSION_ID, '你好'),
     );
 
     expect(events).toEqual([
@@ -484,7 +493,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     const events = await collect(
-      await runtime.sendMessage(CONVERSATION_ID, '你好'),
+      await runtime.sendMessage(SESSION_ID, '你好'),
     );
 
     expect(events).toEqual([
@@ -544,7 +553,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
       },
     ]);
     await expect(runtime.deleteMemory(MEMORY_ID)).resolves.toBeUndefined();
-    await expect(runtime.deleteSession(CONVERSATION_ID)).resolves.toBeUndefined();
+    await expect(runtime.deleteSession(SESSION_ID)).resolves.toBeUndefined();
   });
 
   it('routes a rejected ticket through the Pi authorization error and invalidates catalog state', async () => {
@@ -562,7 +571,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     await expect(runtime.listSessions()).rejects.toMatchObject({
       code: 'UNAUTHENTICATED',
       status: 401,
-      message: '烤派授权已失效，请重新授权。',
+      message: '云端应用授权已失效，请重新授权。',
     });
     expect(credentialSource.invalidate).toHaveBeenCalled();
   });
@@ -618,7 +627,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     await expect(
-      runtime.listConversationModels(CONVERSATION_ID),
+      runtime.listConversationModels(SESSION_ID),
     ).resolves.toEqual([
       {
         id: 'vision-model',
@@ -636,7 +645,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
       },
     ]);
 
-    await runtime.selectConversationModel(CONVERSATION_ID, 'vision-model');
+    await runtime.selectConversationModel(SESSION_ID, 'vision-model');
     const patch = fetchMock.mock.calls.find(
       ([url, init]) =>
         String(url) === `${BASE}/conversations/${CONVERSATION_ID}` &&
@@ -659,7 +668,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     await expect(
-      runtime.selectConversationModel(CONVERSATION_ID, 'retired-model'),
+      runtime.selectConversationModel(SESSION_ID, 'retired-model'),
     ).rejects.toMatchObject({
       code: 'CLOUD_PI_MODEL_SELECTION_FAILED',
       message: '所选模型已被停用，请选择其他可用模型。',
@@ -692,7 +701,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     const progress: number[] = [];
     const runtime = createRuntime({ upload });
     const uploaded = await runtime.uploadAttachment(
-      CONVERSATION_ID,
+      SESSION_ID,
       {
         id: 'local-1',
         kind: 'file',
@@ -746,18 +755,18 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     };
 
     await expect(
-      tooLarge.uploadAttachment(CONVERSATION_ID, attachment),
+      tooLarge.uploadAttachment(SESSION_ID, attachment),
     ).rejects.toMatchObject({
       status: 413,
       message:
-        '附件超过烤派大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。',
+        '附件超过云端应用大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。',
     });
     await expect(
-      unsupported.uploadAttachment(CONVERSATION_ID, attachment),
+      unsupported.uploadAttachment(SESSION_ID, attachment),
     ).rejects.toMatchObject({
       status: 415,
       message:
-        '烤派不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。',
+        '云端应用不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。',
     });
   });
 
@@ -817,7 +826,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     await collect(
-      await runtime.sendMessage(CONVERSATION_ID, '请总结', {
+      await runtime.sendMessage(SESSION_ID, '请总结', {
         attachments: [
           {
             id: 'local-1',
@@ -839,7 +848,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
       attachmentIds: [attachmentId],
     });
 
-    const history = await runtime.getMessages(CONVERSATION_ID);
+    const history = await runtime.getMessages(SESSION_ID);
     expect(history[0].transientAttachments).toEqual([
       expect.objectContaining({
         id: 'local-1',
@@ -870,7 +879,7 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     await collect(
-      await runtime.sendMessage(CONVERSATION_ID, '继续', {
+      await runtime.sendMessage(SESSION_ID, '继续', {
         attachments: [
           {
             id: 'local-1',
@@ -907,7 +916,93 @@ describe('CloudPiRuntime conversation + memory v1', () => {
     });
 
     await expect(
-      collect(await runtime.sendMessage(CONVERSATION_ID, '你好')),
+      collect(await runtime.sendMessage(SESSION_ID, '你好')),
     ).rejects.toMatchObject({ code: 'CLOUD_PI_STREAM_INCOMPLETE' });
+  });
+});
+
+
+describe('Mira ID mobile conversation capabilities', () => {
+  const image = {
+    id: 'local-image', kind: 'image' as const, name: 'photo.png',
+    mimeType: 'image/png', size: 3, dataUrl: 'data:image/png;base64,QUJD',
+    remoteId: 'att-20261210T124500-a1b2c3',
+  };
+
+  it('rejects disabled options before signing, including pre-uploaded attachments', async () => {
+    const source = credentials();
+    const fetchMock = jest.fn();
+    const upload = jest.fn();
+    const runtime = createRuntime({
+      credentials: source, fetch: fetchMock, upload,
+      mobileAdapter: { models: false, memory: false, attachments: false, maxImages: 0, maxFileBytes: 0 },
+    });
+    for (const run of [
+      () => runtime.listModels(),
+      () => runtime.listConversationModels(SESSION_ID),
+      () => runtime.selectConversationModel(SESSION_ID, 'test'),
+      () => runtime.listMemory(),
+      () => runtime.deleteMemory(MEMORY_ID),
+      () => runtime.uploadAttachment(SESSION_ID, image),
+      () => runtime.sendMessage(SESSION_ID, 'hello', { attachments: [image] }),
+    ]) {
+      await expect(run()).rejects.toMatchObject({ code: 'CLOUD_PI_UNSUPPORTED' });
+    }
+    expect(source.acquire).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(upload).not.toHaveBeenCalled();
+  });
+
+  it('checks the declared image budget before uploading or committing a message', async () => {
+    const source = credentials();
+    const runtime = createRuntime({
+      credentials: source, mobileAdapter: { ...adapter, maxImages: 1, maxFileBytes: 3 },
+    });
+    for (const attachments of [[image, image], [{ ...image, size: 4 }]]) {
+      await expect(runtime.sendMessage(SESSION_ID, 'hello', { attachments }))
+        .rejects.toMatchObject({ code: 'CLOUD_PI_INVALID_REQUEST' });
+    }
+    expect(source.acquire).not.toHaveBeenCalled();
+  });
+
+  it('does not deliver a late ticket to a service after a binding switch', async () => {
+    const source = credentials();
+    const fetchMock = jest.fn();
+    const runtime = createRuntime({ credentials: source, fetch: fetchMock });
+    const pending = runtime.listSessions();
+    runtime.dispose();
+    await expect(pending).rejects.toMatchObject({ code: 'REQUEST_ABORTED' });
+    await expect(runtime.createSession()).rejects.toMatchObject({ code: 'REQUEST_ABORTED' });
+    expect(source.acquire).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('stops a pending first ticket before an old thread can append a message', async () => {
+    const source = credentials();
+    const fetchMock = jest.fn();
+    const runtime = createRuntime({ credentials: source, fetch: fetchMock });
+    const pending = runtime.sendMessage(SESSION_ID, 'hello');
+    runtime.cancelActiveRun();
+    await expect(pending).rejects.toMatchObject({ code: 'REQUEST_ABORTED' });
+    expect(source.acquire).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('disposes a stream locally without issuing a cancellation to a revoked service', async () => {
+    const source = credentials();
+    const fetchMock = jest.fn(async () => appendResponse());
+    const sse = sseFrom([{ type: 'delta', seq: 1, text: 'a' }, { type: 'delta', seq: 2, text: 'b' }]);
+    const { openSse } = createOpenSse([sse]);
+    const runtime = createRuntime({
+      credentials: source, fetch: fetchMock as unknown as typeof fetch, openSse,
+    });
+    const stream = await runtime.sendMessage(SESSION_ID, 'hello');
+    const iterator = stream[Symbol.asyncIterator]();
+    await expect(iterator.next()).resolves.toMatchObject({ done: false });
+    runtime.dispose();
+    expect(sse.abort).toHaveBeenCalled();
+    await expect(iterator.next()).resolves.toMatchObject({ done: true });
+    expect(source.acquire).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

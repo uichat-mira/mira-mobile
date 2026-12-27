@@ -24,6 +24,7 @@ export function useComposerControls(
       !!runtime.listLocalProviderModels &&
       !!runtime.selectLocalProviderModel) ||
     (cloudPi &&
+      runtime.mobileAdapter?.models === true &&
       !!runtime.listConversationModels &&
       !!runtime.selectConversationModel);
   const [strength, setStrength] = useState<AgentExecutionStrengthId>('plain');
@@ -53,7 +54,7 @@ export function useComposerControls(
             runtime.getAgentStrengthOverride(sessionId),
           ])
         : Promise.resolve(null),
-      supportsModels && runtime.listLocalProviderModels
+      local && supportsModels && runtime.listLocalProviderModels
         ? runtime.listLocalProviderModels(sessionId)
         : supportsModels && runtime.listConversationModels
           ? runtime.listConversationModels(sessionId)
@@ -66,12 +67,12 @@ export function useComposerControls(
       setStrength(s.value[0]);
       setOverride(s.value[1]);
     }
-    setModelsReady(m.status === 'fulfilled');
+    setModelsReady(supportsModels && m.status === 'fulfilled');
     setModels(m.status === 'fulfilled' ? m.value : []);
     if (s.status === 'rejected' || m.status === 'rejected')
       setError('暂时无法读取对话设置');
     setLoading(false);
-  }, [runtime, sessionId, supportsStrength, supportsModels]);
+  }, [local, runtime, sessionId, supportsStrength, supportsModels]);
 
   useEffect(() => {
     mutation.current = false;
@@ -95,7 +96,7 @@ export function useComposerControls(
     setError(null);
     try {
       await operation();
-      return true;
+      return generation.current === version;
     } catch (cause) {
       if (generation.current === version)
         setError(cause instanceof Error ? cause.message : '无法保存对话设置');

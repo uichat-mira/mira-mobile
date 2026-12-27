@@ -1,4 +1,5 @@
 import type { ChatMessage, Session } from '../types';
+import type { MobileAgentAdapter } from '../cloud/mobileAgentAdapter';
 import type { ToolApprovalDecision, ToolSensitiveResultPolicy } from '../tools/toolGatewayClient';
 import type { ChatAttachment } from '../chat/chatAttachment';
 import type { LocalProviderModelOption } from './localProviderModelSelection';
@@ -106,6 +107,7 @@ export interface ConversationSendOptions {
 
 export interface ConversationRuntime {
   readonly kind: RuntimeKind;
+  readonly mobileAdapter?: MobileAgentAdapter;
   /** True only when the runtime has a confirmed tool gateway implementation. */
   readonly supportsAgent?: boolean;
   listSessions(): Promise<Session[]>;

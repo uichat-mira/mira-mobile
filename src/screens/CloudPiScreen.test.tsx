@@ -14,7 +14,15 @@ const mockListMemory = jest.fn();
 const mockDeleteSession = jest.fn();
 const mockDeleteMemory = jest.fn();
 const mockCreateSession = jest.fn();
-let mockRouteParams: { appId?: string } = {};
+const routeFor = (appId: string) => ({
+  accountId: 'account-a',
+  bindingKey: JSON.stringify([appId, 'conversation', 'https://pi.example/v1']),
+});
+let mockRouteParams = routeFor('app-cloud-pi-0001');
+
+jest.mock('../cloud/cloudAccountStore', () => ({
+  useCloudAccountStore: () => 'account-a',
+}));
 
 jest.mock('@react-navigation/native', () => {
   const ReactModule = require('react');
@@ -28,11 +36,13 @@ jest.mock('@react-navigation/native', () => {
 });
 
 jest.mock('../cloud/cloudPiCredentials', () => ({
-  isCloudPiAccessError: () => false,
+  isCloudPiAccessError: (error: { code?: string; status?: number }) =>
+    error.code === 'CLOUD_PI_CATALOG_UNAVAILABLE' || error.status === 403,
 }));
 
 jest.mock('../runtime/runtimeRegistry', () => ({
   runtimeRegistry: {
+    subscribeCloudPiBinding: () => () => {},
     refreshCloudPiAgents: (...args: unknown[]) =>
       mockRefreshCloudPiAgents(...args),
     cloudPiRuntimeFor: (...args: unknown[]) => mockCloudPiRuntimeFor(...args),
@@ -139,6 +149,7 @@ const ready = (agents: unknown[]) => ({
 });
 
 const runtime = () => ({
+  mobileAdapter: { memory: true },
   listSessions: (...args: unknown[]) => mockListSessions(...args),
   listMemory: (...args: unknown[]) => mockListMemory(...args),
   deleteSession: (...args: unknown[]) => mockDeleteSession(...args),
@@ -161,7 +172,7 @@ describe('CloudPiScreen multi server cloud agents', () => {
     mockDeleteSession.mockReset();
     mockDeleteMemory.mockReset();
     mockCreateSession.mockReset();
-    mockRouteParams = {};
+    mockRouteParams = routeFor('app-cloud-pi-0001');
     mockListSessions.mockResolvedValue([]);
     mockListMemory.mockResolvedValue([]);
     mockCloudPiRuntimeFor.mockReturnValue(runtime());
@@ -196,17 +207,17 @@ describe('CloudPiScreen multi server cloud agents', () => {
     const tree = await renderScreen();
     const texts = collectText(tree);
 
-    expect(texts).toContain('尚未接入烤派');
+    expect(texts).toContain('尚未接入云端应用');
     expect(texts).not.toContain('尚未授权');
     expect(texts).not.toContain('去 Mira ID 授权烤派');
     expect(texts).not.toContain('云 Pi');
-    await pressByLabel(tree, '重新读取烤派');
+    await pressByLabel(tree, '重新读取云端应用');
     expect(mockRefreshCloudPiAgents).toHaveBeenLastCalledWith(true);
     await act(async () => tree.unmount());
   });
 
   it('opens the requested server among multiple connected cloud-pi agents', async () => {
-    mockRouteParams = { appId: 'app-cloud-pi-0002' };
+    mockRouteParams = routeFor('app-cloud-pi-0002');
     mockRefreshCloudPiAgents.mockResolvedValue(
       ready([
         agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi'),
@@ -223,15 +234,17 @@ describe('CloudPiScreen multi server cloud agents', () => {
 
     const tree = await renderScreen();
 
-    expect(mockCloudPiRuntimeFor).toHaveBeenCalledWith('app-cloud-pi-0002');
+    expect(mockCloudPiRuntimeFor).toHaveBeenCalledWith(mockRouteParams.bindingKey);
     const texts = collectText(tree);
-    expect(texts).toContain('烤派');
+    expect(texts).toContain('Mira Cloud Pi');
     expect(texts).not.toContain('尚未授权');
     expect(texts).not.toContain('云 Pi');
 
     await pressByLabel(tree, '新建对话');
-    expect(mockCreateSession).toHaveBeenCalledWith('app-cloud-pi-0002');
+    expect(mockCreateSession).toHaveBeenCalledWith(mockRouteParams.bindingKey);
     expect(mockNavigate).toHaveBeenCalledWith('Chat', {
+      cloudAccountId: 'account-a',
+      providerName: 'Mira Cloud Pi',
       sessionId: 'cloud-pi::app-cloud-pi-0002::x::c-20261212T031501-a1b2c3',
       title: '新会话',
       source: 'cloud-pi',
@@ -240,7 +253,7 @@ describe('CloudPiScreen multi server cloud agents', () => {
   });
 
   it('reports a missing server entry instead of reusing another connected server', async () => {
-    mockRouteParams = { appId: 'app-gone-0001' };
+    mockRouteParams = routeFor('app-gone-0001');
     mockRefreshCloudPiAgents.mockResolvedValue(
       ready([agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi')]),
     );
@@ -248,13 +261,13 @@ describe('CloudPiScreen multi server cloud agents', () => {
     const tree = await renderScreen();
     const texts = collectText(tree);
 
-    expect(texts).toContain('烤派不可用');
+    expect(texts).toContain('云端应用不可用');
     expect(collectText(tree).join(' ')).not.toContain('新建对话');
     await act(async () => tree.unmount());
   });
 
   it('shows catalog metadata, opens conversations and deletes memory for the selected server', async () => {
-    mockRouteParams = { appId: 'app-cloud-pi-0001' };
+    mockRouteParams = routeFor('app-cloud-pi-0001');
     mockRefreshCloudPiAgents.mockResolvedValue(
       ready([agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi')]),
     );
@@ -283,14 +296,16 @@ describe('CloudPiScreen multi server cloud agents', () => {
     const tree = await renderScreen();
 
     const texts = collectText(tree);
-    expect(texts).toContain('烤派');
-    expect(texts).not.toContain('Mira Cloud Pi');
+    expect(texts).toContain('Mira Cloud Pi');
+    expect(texts).not.toContain('烤派');
     expect(texts).toContain('多轮会话');
     expect(texts).toContain('用户偏好简洁回答');
     expect(texts).not.toContain('云 Pi');
 
     await pressByLabel(tree, '打开会话：多轮会话');
     expect(mockNavigate).toHaveBeenCalledWith('Chat', {
+      cloudAccountId: 'account-a',
+      providerName: 'Mira Cloud Pi',
       sessionId:
         'cloud-pi::app-cloud-pi-0001::https%3A%2F%2Fpi.example%2Fv1::c-20261212T031501-a1b2c3',
       title: '多轮会话',
@@ -300,7 +315,7 @@ describe('CloudPiScreen multi server cloud agents', () => {
     await pressByLabel(tree, '删除这条记忆');
     expect(alert).toHaveBeenCalledWith(
       '删除记忆？',
-      '删除后，后续 烤派 对话不再召回这条记忆；已有回答不会改写。',
+      '删除后，后续 Mira Cloud Pi 对话不再召回这条记忆；已有回答不会改写。',
       expect.any(Array),
     );
     const actions = alert.mock.calls[0][2] as Array<{
@@ -330,7 +345,7 @@ describe('CloudPiScreen multi server cloud agents', () => {
     mockRefreshCloudPiAgents.mockResolvedValueOnce({ status: 'empty' });
 
     const tree = await renderScreen();
-    expect(collectText(tree)).toContain('尚未接入烤派');
+    expect(collectText(tree)).toContain('尚未接入云端应用');
     expect(mockRefreshCloudPiAgents).toHaveBeenCalledTimes(1);
 
     mockRefreshCloudPiAgents.mockResolvedValue(
@@ -349,6 +364,20 @@ describe('CloudPiScreen multi server cloud agents', () => {
     await act(async () => tree.unmount());
   });
 
+  it('requires an explicit retry after the credential revision changed', async () => {
+    mockCloudPiRuntimeFor.mockReturnValue({ ...runtime(), mobileAdapter: { memory: false } });
+    mockRefreshCloudPiAgents.mockResolvedValue(ready([agentEntry('app-cloud-pi-0001', 'A')]));
+    mockListSessions.mockRejectedValueOnce(Object.assign(new Error('请重试'), {
+      code: 'CLOUD_PI_CATALOG_UNAVAILABLE',
+    }));
+    const tree = await renderScreen();
+    expect(mockListSessions).toHaveBeenCalledTimes(1);
+    await pressByLabel(tree, '重试读取云端应用');
+    expect(mockListSessions).toHaveBeenCalledTimes(2);
+    expect(collectText(tree)).toContain('新建对话');
+    await act(async () => tree.unmount());
+  });
+
   it('keeps directory failures explicit and retryable', async () => {
     mockRefreshCloudPiAgents.mockResolvedValue({
       status: 'unavailable',
@@ -357,15 +386,54 @@ describe('CloudPiScreen multi server cloud agents', () => {
     });
 
     const tree = await renderScreen();
-    expect(collectText(tree)).toContain('无法读取烤派');
+    expect(collectText(tree)).toContain('无法读取云端应用');
     expect(collectText(tree)).not.toContain('尚未授权');
-    await pressByLabel(tree, '重试读取烤派');
+    await pressByLabel(tree, '重试读取云端应用');
     expect(mockRefreshCloudPiAgents).toHaveBeenLastCalledWith(true);
     await act(async () => tree.unmount());
   });
 
-  it('falls back to the product name when catalog metadata is missing', async () => {
-    mockRouteParams = { appId: 'app-cloud-pi-0001' };
+  it('keeps threads usable when optional memory stalls or fails and retries memory alone', async () => {
+    mockRefreshCloudPiAgents.mockResolvedValue(ready([agentEntry('app-cloud-pi-0001', 'A')]));
+    mockListSessions.mockResolvedValue([{ id: 'c1', title: '已有会话', updatedAt: new Date() }]);
+    let fail!: (error: Error) => void;
+    mockListMemory.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const tree = await renderScreen();
+    expect(collectText(tree)).toContain('已有会话');
+    await act(async () => { fail(Object.assign(new Error('记忆不可用'), { status: 403 })); });
+    expect(collectText(tree)).toContain('已有会话');
+    expect(collectText(tree)).toContain('新建对话');
+    await pressByLabel(tree, '重试加载记忆');
+    expect(mockListMemory).toHaveBeenCalledTimes(2);
+    expect(mockListSessions).toHaveBeenCalledTimes(1);
+    await act(async () => tree.unmount());
+  });
+
+  it('skips memory on entry and resume for a conversation-only adapter', async () => {
+    mockCloudPiRuntimeFor.mockReturnValue({ ...runtime(), mobileAdapter: { memory: false } });
+    mockRefreshCloudPiAgents.mockResolvedValue(ready([agentEntry('app-cloud-pi-0001', 'A')]));
+    const tree = await renderScreen();
+    const change = appStateSpy.mock.calls[0][1];
+    await act(async () => {
+      change('background');
+      change('active');
+    });
+    expect(mockListSessions).toHaveBeenCalledTimes(2);
+    expect(mockListMemory).not.toHaveBeenCalled();
+    expect(collectText(tree)).not.toContain('跨会话记忆');
+    await act(async () => tree.unmount());
+  });
+
+  it('rejects another account route before calling the directory', async () => {
+    mockRouteParams.accountId = 'account-b';
+    const tree = await renderScreen();
+    expect(mockRefreshCloudPiAgents).not.toHaveBeenCalled();
+    expect(mockListSessions).not.toHaveBeenCalled();
+    await act(async () => tree.unmount());
+  });
+
+  it('falls back to a neutral name when catalog metadata is missing', async () => {
+    mockRouteParams = routeFor('app-cloud-pi-0001');
     mockRefreshCloudPiAgents.mockResolvedValue(
       ready([agentEntry('app-cloud-pi-0001', null)]),
     );

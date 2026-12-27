@@ -6,6 +6,7 @@ export interface LastOpenedSession {
   sessionId: string;
   title: string;
   source: SessionSource;
+  cloudAccountId?: string;
   providerName: string | null;
   providerModel: string | null;
 }
@@ -14,6 +15,7 @@ export interface LastOpenedSessionInput {
   sessionId: string;
   title?: string;
   source?: SessionSource;
+  cloudAccountId?: string;
   providerName?: string | null;
   providerModel?: string | null;
 }
@@ -41,10 +43,12 @@ export async function saveLastOpenedSession(
 
   const source: SessionSource =
     input.source ?? (sessionId.startsWith('local-') ? 'local-provider' : 'remote-host');
+  if (source === 'cloud-pi' && !input.cloudAccountId) return;
   const record: LastOpenedSession = {
     sessionId,
     title: input.title?.trim() || '会话',
     source,
+    ...(source === 'cloud-pi' ? { cloudAccountId: input.cloudAccountId } : {}),
     providerName: input.providerName ?? null,
     providerModel: input.providerModel ?? null,
   };
@@ -67,8 +71,12 @@ export async function loadLastOpenedSession(
     if (typeof candidate.sessionId !== 'string' || candidate.sessionId.trim().length === 0) {
       return null;
     }
+    // Older cloud pointers have no account scope. They require manual reselection.
+    const cloudAccountId = typeof candidate.cloudAccountId === 'string' ? candidate.cloudAccountId : null;
+    if (candidate.source === 'cloud-pi' && !cloudAccountId) return null;
     return {
       sessionId: candidate.sessionId,
+      ...(candidate.source === 'cloud-pi' && cloudAccountId ? { cloudAccountId } : {}),
       title: typeof candidate.title === 'string' && candidate.title.trim() ? candidate.title : '会话',
       source: candidate.source === 'local-provider' ? 'local-provider'
         : candidate.source === 'cloud-host' ? 'cloud-host'

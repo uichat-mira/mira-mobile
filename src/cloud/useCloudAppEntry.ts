@@ -1,71 +1,68 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
+import type { AccountServiceEntry } from '../mcp/accountServiceRegistry';
 import { useCloudAccountStore } from './cloudAccountStore';
-import {
-  projectCloudAgentEntry,
-  type CloudAppEntryProjection,
-} from './cloudAppEntry';
-import { cloudPiCredentialBroker } from './cloudPiCredentials';
+import { subscribeCloudAgentSelection } from './cloudAgentSelection';
+import { mobileAgentKey } from './mobileAgentAdapter';
+import { runtimeRegistry } from '../runtime/runtimeRegistry';
 
-interface LoadedCloudAgents {
+type Slot = {
   accountId: string;
-  entries: CloudAppEntryProjection[];
-}
+  entries: readonly AccountServiceEntry[];
+  selected: AccountServiceEntry | null;
+  problem?: 'unavailable' | 'incompatible';
+};
 
-/**
- * Discovers every cloud-pi server connected to Cloud Auth after Mira ID sign-in.
- * No independent authorization is required: zero agents hides the drawer entry,
- * one or more agents each produce one product entry above 远程连接.
- */
-export function useCloudAppEntries(): CloudAppEntryProjection[] {
-  const status = useCloudAccountStore(state => state.status);
-  const accountId = useCloudAccountStore(state => state.account?.id ?? null);
+export function useCloudAppEntry() {
+  const accountId = useCloudAccountStore(state =>
+    state.status === 'signed_in' ? state.account?.id : undefined,
+  );
   const expiresAt = useCloudAccountStore(state => state.expiresAt);
-  const [loaded, setLoaded] = useState<LoadedCloudAgents | null>(null);
-  const requestRef = useRef(0);
+  const [loaded, setLoaded] = useState<Slot | null>(null);
+  const requestRef = useRef<symbol | null>(null);
 
-  useEffect(() => {
-    const request = ++requestRef.current;
-    if (status !== 'signed_in' || !accountId) {
-      setLoaded(null);
-      return;
-    }
-
-    let active = true;
-    let previousState = AppState.currentState;
-    const refresh = async () => {
-      try {
-        const state = await cloudPiCredentialBroker.resolveAgents(true);
-        if (!active || request !== requestRef.current) return;
-        if (state.status === 'ready' && state.accountId === accountId) {
-          setLoaded({
-            accountId,
-            entries: state.agents.map(projectCloudAgentEntry),
-          });
-        } else {
-          setLoaded(null);
-        }
-      } catch {
-        if (!active || request !== requestRef.current) return;
+  const refresh = useCallback(async () => {
+    if (!accountId) return;
+    const request = Symbol();
+    requestRef.current = request;
+    const current = () => request === requestRef.current;
+    const empty = { accountId, entries: [], selected: null };
+    try {
+      const state = await runtimeRegistry.refreshCloudPiAgents(true);
+      if (!current()) return;
+      if (state.status === 'ready' && state.accountId === accountId) {
+        const selected = state.agents.find(entry => runtimeRegistry.cloudPiRuntimeFor(mobileAgentKey(entry))) ?? null;
+        setLoaded({ accountId, entries: state.agents, selected });
+      } else if (state.status === 'unavailable' || state.status === 'incompatible') {
+        setLoaded({ ...empty, problem: state.status });
+      } else {
         setLoaded(null);
       }
-    };
+    } catch {
+      if (current()) setLoaded({ ...empty, problem: 'unavailable' });
+    }
+  }, [accountId]);
 
+  useEffect(() => {
+    setLoaded(null);
+    if (!accountId) return;
+    let previous = AppState.currentState;
     void refresh();
-    const subscription = AppState.addEventListener('change', nextState => {
-      const resumed = nextState === 'active' && previousState !== 'active';
-      previousState = nextState;
-      if (resumed) void refresh();
+    const subscription = AppState.addEventListener('change', next => {
+      if (next === 'active' && previous !== 'active') refresh();
+      previous = next;
     });
-
+    const unsubscribe = subscribeCloudAgentSelection(changed => {
+      if (changed !== accountId) return;
+      setLoaded(null);
+      refresh();
+    });
     return () => {
-      active = false;
+      requestRef.current = null;
       subscription.remove();
+      unsubscribe();
     };
-  }, [status, accountId, expiresAt]);
+  }, [accountId, expiresAt, refresh]);
 
-  if (status !== 'signed_in' || !accountId || loaded?.accountId !== accountId) {
-    return [];
-  }
-  return loaded.entries;
+  return { slot: loaded?.accountId === accountId ? loaded : null, refresh };
 }

@@ -10,11 +10,8 @@ import type {
 } from '../runtime/conversationRuntime';
 import type { ConversationModelOption } from '../runtime/conversationModelSelection';
 import type { ChatMessage, Session } from '../types';
-import {
-  CLOUD_PI_BASE_URL,
-  cloudPiCredentialBroker,
-  type CloudPiIssuedCredential,
-} from './cloudPiCredentials';
+import type { CloudPiIssuedCredential } from './cloudPiCredentials';
+import type { MobileAgentAdapter } from './mobileAgentAdapter';
 
 /**
  * cloud-pi publishes one public origin for conversations, memory and the
@@ -28,43 +25,34 @@ const CONVERSATION_ID_PATTERN = /^c-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const CLOUD_AGENT_SESSION_PREFIX = 'cloud-pi::';
 
 export interface CloudPiSessionScope {
+  accountId: string;
   appId: string;
+  serviceId: string;
   baseUrl: string;
   conversationId: string;
 }
 
-/**
- * Multi-server cloud-pi sessions embed their server scope in the session id so
- * chat navigation and cold restore can route to the owning runtime without a
- * separate persisted mapping.
- */
-export const encodeCloudPiSessionId = (
-  agentAppId: string | null | undefined,
-  baseUrl: string,
-  conversationId: string,
-): string =>
-  agentAppId
-    ? `${CLOUD_AGENT_SESSION_PREFIX}${encodeURIComponent(agentAppId)}::${encodeURIComponent(baseUrl)}::${conversationId}`
-    : conversationId;
+// A stored ID identifies an existing binding. Its resource is never used to
+// construct a runtime. Older IDs cannot prove account or service ownership.
+export const encodeCloudPiSessionId = (scope: CloudPiSessionScope): string =>
+  CLOUD_AGENT_SESSION_PREFIX + [
+    scope.accountId, scope.appId, scope.serviceId, scope.baseUrl, scope.conversationId,
+  ].map(encodeURIComponent).join('::');
 
-export const parseCloudPiSessionId = (
-  sessionId: string,
-): CloudPiSessionScope | null => {
+export const parseCloudPiSessionId = (sessionId: string): CloudPiSessionScope | null => {
   if (!sessionId.startsWith(CLOUD_AGENT_SESSION_PREFIX)) return null;
-  const parts = sessionId.split('::');
-  if (parts.length !== 4) return null;
+  const parts = sessionId.slice(CLOUD_AGENT_SESSION_PREFIX.length).split('::');
+  if (parts.length !== 5 || parts.some(part => !part)) return null;
   try {
-    const appId = decodeURIComponent(parts[1]);
-    const baseUrl = decodeURIComponent(parts[2]);
-    const conversationId = parts[3];
-    if (!appId || !baseUrl || !CONVERSATION_ID_PATTERN.test(conversationId)) {
-      return null;
-    }
-    return { appId, baseUrl, conversationId };
+    const [accountId, appId, serviceId, baseUrl, conversationId] = parts.map(decodeURIComponent);
+    if (!CONVERSATION_ID_PATTERN.test(conversationId)) return null;
+    const scope = { accountId, appId, serviceId, baseUrl, conversationId };
+    return encodeCloudPiSessionId(scope) === sessionId ? scope : null;
   } catch {
     return null;
   }
 };
+
 const MEMORY_ID_PATTERN = /^m-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const ATTACHMENT_ID_PATTERN = /^att-\d{8}T\d{6}-[a-z0-9]{6}$/u;
 const DEFAULT_RECONNECT_ATTEMPTS = 8;
@@ -207,10 +195,10 @@ export type CloudPiSseTransport = <T>(
 ) => PostSseSession<T>;
 
 export interface CloudPiRuntimeOptions {
-  baseUrl?: string;
-  /** Mira ID catalog appId of the connected cloud-pi server. */
-  agentAppId?: string;
-  credentials?: CloudPiCredentialSource;
+  baseUrl: string;
+  binding: Pick<CloudPiSessionScope, 'accountId' | 'appId' | 'serviceId'>;
+  mobileAdapter: MobileAgentAdapter;
+  credentials: CloudPiCredentialSource;
   /** Injected for tests; production uses the existing XHR SSE client. */
   openSse?: CloudPiSseTransport;
   /** Injected for tests; production uses the platform fetch. */
@@ -242,14 +230,14 @@ const normalizeBaseUrl = (value: string): string => {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error('Mira Cloud Pi address is not a valid URL');
+    throw new Error('Conversation service address is not a valid URL');
   }
   if (parsed.protocol !== 'https:') {
-    throw new Error('Mira Cloud Pi must use HTTPS');
+    throw new Error('Conversation service must use HTTPS');
   }
   if (parsed.username || parsed.password || parsed.search || parsed.hash) {
     throw new Error(
-      'Mira Cloud Pi URL must not contain credentials, query, or hash',
+      'Conversation service URL must not contain credentials, query, or hash',
     );
   }
   return trimmed;
@@ -271,12 +259,12 @@ const readErrorRecord = (
       message:
         typeof source.message === 'string' && source.message.trim().length > 0
           ? source.message
-          : 'Mira Cloud Pi request failed',
+          : 'Conversation service request failed',
     };
   }
   return {
     code: 'CLOUD_PI_REQUEST_FAILED',
-    message: 'Mira Cloud Pi request failed',
+    message: 'Conversation service request failed',
   };
 };
 
@@ -284,7 +272,7 @@ const unwrapEnvelope = (value: unknown): unknown => {
   if (!isRecord(value)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid response',
+      'Conversation service returned an invalid response',
     );
   }
   if (value.ok === true) return value.data;
@@ -304,7 +292,7 @@ const parseDate = (value: unknown, source: string): Date => {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      `Mira Cloud Pi returned an invalid ${source} timestamp`,
+      `Conversation service returned an invalid ${source} timestamp`,
     );
   }
   return new Date(value);
@@ -314,7 +302,7 @@ const parseRunId = (value: unknown, source: string): string => {
   if (typeof value !== 'string' || !RUN_ID_PATTERN.test(value)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      `Mira Cloud Pi returned an invalid ${source} run id`,
+      `Conversation service returned an invalid ${source} run id`,
     );
   }
   return value;
@@ -324,7 +312,7 @@ const parseConversationId = (value: unknown): string => {
   if (typeof value !== 'string' || !CONVERSATION_ID_PATTERN.test(value)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid conversation id',
+      'Conversation service returned an invalid conversation id',
     );
   }
   return value;
@@ -334,7 +322,7 @@ const parseMemoryId = (value: unknown): string => {
   if (typeof value !== 'string' || !MEMORY_ID_PATTERN.test(value)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid memory id',
+      'Conversation service returned an invalid memory id',
     );
   }
   return value;
@@ -344,7 +332,7 @@ const parseAskRun = (value: unknown): CloudPiAskRun => {
   if (!isRecord(value)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid run response',
+      'Conversation service returned an invalid run response',
     );
   }
   const runId = parseRunId(value.runId, 'terminal');
@@ -357,7 +345,7 @@ const parseAskRun = (value: unknown): CloudPiAskRun => {
   ) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an unsupported run status',
+      'Conversation service returned an unsupported run status',
     );
   }
   return {
@@ -379,7 +367,7 @@ const parseConversation = (value: unknown): CloudPiConversation => {
   if (!isRecord(value)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid conversation',
+      'Conversation service returned an invalid conversation',
     );
   }
   const lastRunId =
@@ -394,7 +382,7 @@ const parseConversation = (value: unknown): CloudPiConversation => {
     title:
       typeof value.title === 'string' && value.title.trim().length > 0
         ? value.title
-        : '烤派对话',
+        : '云端对话',
     modelId:
       typeof value.modelId === 'string' && value.modelId.trim().length > 0
         ? value.modelId
@@ -415,7 +403,7 @@ const parseConversationList = (value: unknown): CloudPiConversation[] => {
   if (!isRecord(value) || !Array.isArray(value.conversations)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid conversation list',
+      'Conversation service returned an invalid conversation list',
     );
   }
   return value.conversations.map(parseConversation);
@@ -425,7 +413,7 @@ const parseMessages = (value: unknown): ChatMessage[] => {
   if (!isRecord(value) || !Array.isArray(value.messages)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid message history',
+      'Conversation service returned an invalid message history',
     );
   }
   const messages: ChatMessage[] = [];
@@ -441,7 +429,7 @@ const parseMessages = (value: unknown): ChatMessage[] => {
     ) {
       throw new RemoteHostError(
         'INVALID_RESPONSE',
-        'Mira Cloud Pi returned an invalid message',
+        'Conversation service returned an invalid message',
       );
     }
     messages.push({
@@ -462,7 +450,7 @@ const parseAppendMessage = (value: unknown): CloudPiAppendMessageResult => {
   if (!isRecord(value)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid message response',
+      'Conversation service returned an invalid message response',
     );
   }
   const conversationId = parseConversationId(value.conversationId);
@@ -474,7 +462,7 @@ const parseAppendMessage = (value: unknown): CloudPiAppendMessageResult => {
   ) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid message id',
+      'Conversation service returned an invalid message id',
     );
   }
   const attachmentIds = optionalAttachmentIds(value.attachmentIds, 'attachmentIds');
@@ -505,7 +493,7 @@ const optionalAttachmentIds = (
   ) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      `Mira Cloud Pi returned invalid ${source}`,
+      `Conversation service returned invalid ${source}`,
     );
   }
   return [...value];
@@ -515,14 +503,14 @@ const parseModels = (value: unknown): CloudPiModelList => {
   if (!isRecord(value) || !Array.isArray(value.models)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid model list',
+      'Conversation service returned an invalid model list',
     );
   }
   const models = value.models.map((raw): CloudPiModel => {
     if (!isRecord(raw) || typeof raw.modelId !== 'string' || !raw.modelId.trim()) {
       throw new RemoteHostError(
         'INVALID_RESPONSE',
-        'Mira Cloud Pi returned an invalid model entry',
+        'Conversation service returned an invalid model entry',
       );
     }
     return {
@@ -563,7 +551,7 @@ const parseUploadedAttachment = (value: unknown): CloudPiUploadedAttachment => {
   if (!isRecord(data)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid attachment',
+      'Conversation service returned an invalid attachment',
     );
   }
   if (
@@ -582,7 +570,7 @@ const parseUploadedAttachment = (value: unknown): CloudPiUploadedAttachment => {
   ) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid attachment',
+      'Conversation service returned an invalid attachment',
     );
   }
   return {
@@ -600,7 +588,7 @@ const parseMemoryList = (value: unknown): CloudPiMemoryEntry[] => {
   if (!isRecord(value) || !Array.isArray(value.memory)) {
     throw new RemoteHostError(
       'INVALID_RESPONSE',
-      'Mira Cloud Pi returned an invalid memory list',
+      'Conversation service returned an invalid memory list',
     );
   }
   return value.memory.map((raw): CloudPiMemoryEntry => {
@@ -612,7 +600,7 @@ const parseMemoryList = (value: unknown): CloudPiMemoryEntry[] => {
     ) {
       throw new RemoteHostError(
         'INVALID_RESPONSE',
-        'Mira Cloud Pi returned an invalid memory entry',
+        'Conversation service returned an invalid memory entry',
       );
     }
     return {
@@ -658,7 +646,7 @@ export const parseCloudPiSseEvent = (
   if (!isRecord(value)) {
     throw new RemoteHostError(
       'INVALID_SSE_EVENT',
-      'Mira Cloud Pi returned an invalid SSE event',
+      'Conversation service returned an invalid SSE event',
     );
   }
   const headerSeq =
@@ -670,7 +658,7 @@ export const parseCloudPiSseEvent = (
   if (!Number.isSafeInteger(seq) || seq < 1) {
     throw new RemoteHostError(
       'INVALID_SSE_EVENT',
-      'Mira Cloud Pi returned an event without a valid sequence',
+      'Conversation service returned an event without a valid sequence',
     );
   }
 
@@ -702,7 +690,7 @@ export const parseCloudPiSseEvent = (
       if (typeof value.text !== 'string') {
         throw new RemoteHostError(
           'INVALID_SSE_EVENT',
-          'Mira Cloud Pi returned a delta without text',
+          'Conversation service returned a delta without text',
         );
       }
       return { type: 'delta', seq, text: value.text };
@@ -724,7 +712,7 @@ export const parseCloudPiSseEvent = (
         message:
           typeof value.message === 'string' && value.message.length > 0
             ? value.message
-            : 'Mira Cloud Pi stream failed',
+            : 'Conversation service stream failed',
         retryable: value.retryable === true,
         retryAfterMs:
           typeof value.retryAfterMs === 'number' &&
@@ -756,11 +744,11 @@ const messageForCloudPiError = (
       return '云端回答超时，请重试。';
     case 'UNAUTHENTICATED':
     case 'FORBIDDEN':
-      return '烤派授权已失效，请重新授权。';
+      return '云端应用授权已失效，请重新授权。';
     case 'NOT_FOUND':
-      return '这个烤派会话已不存在或无法访问，请返回烤派会话列表重新选择。';
+      return '这个会话已不存在或无法访问，请返回会话列表重新选择。';
     case 'CONFLICT':
-      return '这个烤派会话正在回答，请先停止或等待完成。';
+      return '这个会话正在回答，请先停止或等待完成。';
     case 'CANCELLED':
       return '本次云端回答已取消。';
     case 'EVENTS_EXPIRED':
@@ -850,7 +838,7 @@ const validateUploadMimeType = (attachment: ChatAttachment): string => {
     if (!SUPPORTED_UPLOAD_IMAGE_TYPES.has(mimeType)) {
       throw new RemoteHostError(
         'CLOUD_PI_ATTACHMENT_UNSUPPORTED',
-        '烤派不支持这种图片格式，请选择 PNG、JPEG 或 WebP 图片。',
+        '云端应用不支持这种图片格式，请选择 PNG、JPEG 或 WebP 图片。',
       );
     }
     return mimeType;
@@ -858,7 +846,7 @@ const validateUploadMimeType = (attachment: ChatAttachment): string => {
   if (!SUPPORTED_UPLOAD_TEXT_TYPES.has(mimeType)) {
     throw new RemoteHostError(
       'CLOUD_PI_ATTACHMENT_UNSUPPORTED',
-      '烤派目前只支持 TXT、Markdown、CSV 或 JSON 文本文件。',
+      '云端应用目前只支持 TXT、Markdown、CSV 或 JSON 文本文件。',
     );
   }
   return mimeType;
@@ -921,24 +909,24 @@ const validateAttachmentForUpload = (attachment: ChatAttachment): void => {
 
 const messageForUploadFailure = (status: number, code: string): string => {
   if (code === 'UNAUTHENTICATED' || status === 401) {
-    return '烤派授权已失效，请重新完成授权后重试上传。';
+    return '云端应用授权已失效，请重新完成授权后重试上传。';
   }
   if (status === 413 || code === 'PAYLOAD_TOO_LARGE') {
-    return '附件超过烤派大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。';
+    return '附件超过云端应用大小限制（图片 8 MB、文本 2 MB），请选择更小的文件。';
   }
   if (status === 415 || code === 'UNSUPPORTED_MEDIA_TYPE') {
-    return '烤派不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。';
+    return '云端应用不支持这种文件类型，只支持 PNG/JPEG/WebP 图片和 TXT/Markdown/CSV/JSON 文本。';
   }
   if (status === 404 || code === 'NOT_FOUND') {
-    return '这个烤派会话已不存在，请返回会话列表重新选择。';
+    return '这个会话已不存在，请返回会话列表重新选择。';
   }
   if (status === 403 || code === 'FORBIDDEN') {
-    return '当前账号没有上传附件的权限，请重新完成烤派授权。';
+    return '当前账号没有上传附件的权限，请重新完成云端应用授权。';
   }
   if (status === 429 || code === 'RATE_LIMITED') {
     return '上传过于频繁，请稍后重试。';
   }
-  if (status >= 500) return '烤派暂时无法接收附件，请稍后重试。';
+  if (status >= 500) return '云端应用暂时无法接收附件，请稍后重试。';
   return '附件上传请求无效，请重新选择文件后重试。';
 };
 
@@ -947,7 +935,7 @@ const messageForModelSelectionFailure = (
   code: string,
 ): string => {
   if (code === 'UNAUTHENTICATED' || status === 401) {
-    return '烤派授权已失效，请重新完成授权。';
+    return '云端应用授权已失效，请重新完成授权。';
   }
   if (status === 400 || code === 'INVALID_REQUEST') {
     return '所选模型不可用，请重新选择模型。';
@@ -956,9 +944,9 @@ const messageForModelSelectionFailure = (
     return '所选模型已被停用，请选择其他可用模型。';
   }
   if (status === 404 || code === 'NOT_FOUND') {
-    return '这个烤派会话已不存在，请返回会话列表重新选择。';
+    return '这个会话已不存在，请返回会话列表重新选择。';
   }
-  if (status >= 500) return '烤派暂时无法切换模型，请稍后重试。';
+  if (status >= 500) return '云端应用暂时无法切换模型，请稍后重试。';
   return '暂时无法切换模型，请稍后重试。';
 };
 
@@ -1035,7 +1023,9 @@ export class CloudPiRuntime implements ConversationRuntime {
   readonly supportsAgent = false;
 
   private readonly baseUrl: string;
-  private readonly agentAppId: string | null;
+  readonly mobileAdapter: MobileAgentAdapter;
+  private readonly binding: CloudPiRuntimeOptions['binding'];
+  private readonly lifetime = new AbortController();
   private readonly credentials: CloudPiCredentialSource;
   private readonly openSse: CloudPiSseTransport;
   private readonly fetchImpl: typeof fetch;
@@ -1054,10 +1044,11 @@ export class CloudPiRuntime implements ConversationRuntime {
    */
   private readonly transientAttachments = new Map<string, ChatAttachment[]>();
 
-  constructor(options: CloudPiRuntimeOptions = {}) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl ?? CLOUD_PI_BASE_URL);
-    this.agentAppId = options.agentAppId ?? null;
-    this.credentials = options.credentials ?? cloudPiCredentialBroker;
+  constructor(options: CloudPiRuntimeOptions) {
+    this.baseUrl = normalizeBaseUrl(options.baseUrl);
+    this.binding = options.binding;
+    this.mobileAdapter = options.mobileAdapter;
+    this.credentials = options.credentials;
     this.openSse = options.openSse ?? openPostSse;
     this.fetchImpl = options.fetch ?? fetch;
     this.uploadTransport = options.upload ?? defaultUploadTransport;
@@ -1076,7 +1067,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (trimmed && trimmed.length > 80) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_TITLE',
-        '烤派会话标题最多 80 个字符。',
+        '会话标题最多 80 个字符。',
       );
     }
     const credential = await this.acquireCredential();
@@ -1136,6 +1127,7 @@ export class CloudPiRuntime implements ConversationRuntime {
   }
 
   async listModels(): Promise<CloudPiModelList> {
+    this.requireCapability('models');
     const credential = await this.acquireCredential();
     return this.requestJson(
       '/models',
@@ -1147,6 +1139,7 @@ export class CloudPiRuntime implements ConversationRuntime {
   async listConversationModels(
     sessionId: string,
   ): Promise<ConversationModelOption[]> {
+    this.requireCapability('models');
     const conversationId = this.rawConversationId(sessionId);
     const credential = await this.acquireCredential();
     const [models, conversation] = await Promise.all([
@@ -1177,6 +1170,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     sessionId: string,
     modelId: string,
   ): Promise<void> {
+    this.requireCapability('models');
     const conversationId = this.rawConversationId(sessionId);
     const normalized = modelId.trim();
     if (normalized.length === 0 || normalized.length > 200) {
@@ -1211,7 +1205,7 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (conversation.modelId !== null && conversation.modelId !== normalized) {
       throw new RemoteHostError(
         'INVALID_RESPONSE',
-        '烤派返回了与所选不一致的模型，请重新打开会话确认。',
+        '云端应用返回了与所选不一致的模型，请重新打开会话确认。',
       );
     }
   }
@@ -1221,18 +1215,23 @@ export class CloudPiRuntime implements ConversationRuntime {
     attachment: ChatAttachment,
     options: RuntimeAttachmentUploadOptions = {},
   ): Promise<CloudPiUploadedAttachment> {
+    this.requireCapability('attachments');
     const conversationId = this.rawConversationId(sessionId);
     validateAttachmentForUpload(attachment);
     const part = uploadPartFor(attachment);
-    const controller = options.signal ? null : new AbortController();
-    const signal = options.signal ?? controller?.signal;
-    if (controller) this.uploadControllers.add(controller);
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    if (options.signal?.aborted) cancel();
+    else options.signal?.addEventListener('abort', cancel);
+    this.uploadControllers.add(controller);
     try {
       if (signal?.aborted) {
         throw new RemoteHostError('REQUEST_ABORTED', '附件上传已取消');
       }
       const credential = await this.acquireCredential(signal);
       options.onProgress?.(0);
+      this.assertLive(signal);
       let response: CloudPiUploadResponse;
       try {
         response = await this.uploadTransport({
@@ -1242,7 +1241,7 @@ export class CloudPiRuntime implements ConversationRuntime {
           token: credential.token,
           part,
           ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-          ...(signal ? { signal } : {}),
+          signal,
         });
       } catch (error) {
         if (
@@ -1261,6 +1260,7 @@ export class CloudPiRuntime implements ConversationRuntime {
           error,
         );
       }
+      this.assertLive(signal);
       if (response.status < 200 || response.status >= 300) {
         let payload: unknown = null;
         try {
@@ -1286,7 +1286,7 @@ export class CloudPiRuntime implements ConversationRuntime {
         } catch {
           throw new RemoteHostError(
             'INVALID_RESPONSE',
-            '烤派返回了无法解析的附件响应。',
+            '云端应用返回了无法解析的附件响应。',
             response.status,
           );
         }
@@ -1295,7 +1295,8 @@ export class CloudPiRuntime implements ConversationRuntime {
       options.onProgress?.(1);
       return uploaded;
     } finally {
-      if (controller) this.uploadControllers.delete(controller);
+      options.signal?.removeEventListener('abort', cancel);
+      this.uploadControllers.delete(controller);
     }
   }
 
@@ -1321,6 +1322,7 @@ export class CloudPiRuntime implements ConversationRuntime {
   }
 
   async listMemory(limit = 200): Promise<CloudPiMemoryEntry[]> {
+    this.requireCapability('memory');
     const credential = await this.acquireCredential();
     const capped = Math.max(1, Math.min(200, Math.floor(limit)));
     return this.requestJson(
@@ -1331,10 +1333,11 @@ export class CloudPiRuntime implements ConversationRuntime {
   }
 
   async deleteMemory(memoryId: string): Promise<void> {
+    this.requireCapability('memory');
     if (!MEMORY_ID_PATTERN.test(memoryId)) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_MEMORY',
-        '烤派记忆编号无效。',
+        '云端应用记忆编号无效。',
       );
     }
     const credential = await this.acquireCredential();
@@ -1359,15 +1362,28 @@ export class CloudPiRuntime implements ConversationRuntime {
     if (input.trim().length === 0) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_REQUEST',
-        '请输入要发给烤派的内容。',
+        '请输入要发给云端应用的内容。',
       );
     }
+    const attachments = options?.attachments ?? [];
+    if (attachments.length) {
+      this.requireCapability('attachments');
+      const images = attachments.filter(item => item.kind === 'image');
+      if (
+        images.length > this.mobileAdapter.maxImages ||
+        images.reduce((sum, image) => sum + image.size, 0) > this.mobileAdapter.maxFileBytes
+      ) {
+        throw new RemoteHostError('CLOUD_PI_INVALID_REQUEST', '图片数量或总大小超过限制。');
+      }
+      for (const attachment of attachments) validateAttachmentForUpload(attachment);
+    }
     this.cancelActiveRun();
-    const credential = await this.acquireCredential();
+    // Register before the first await so a switch or stop can also abort the
+    // initial ticket request and prevent a late message from being committed.
     const controller = new AbortController();
     const active: ActiveRun = {
       controller,
-      token: credential.token,
+      token: '',
       runId: null,
       sse: null,
       cancelled: false,
@@ -1377,7 +1393,8 @@ export class CloudPiRuntime implements ConversationRuntime {
 
     let runId: string;
     try {
-      const attachments = options?.attachments ?? [];
+      active.token = (await this.acquireCredential(controller.signal)).token;
+      this.assertLive(controller.signal);
       const uploadedAttachments: ChatAttachment[] = [];
       for (const attachment of attachments) {
         const existingId =
@@ -1401,7 +1418,7 @@ export class CloudPiRuntime implements ConversationRuntime {
         `/conversations/${encodeURIComponent(conversationId)}/messages`,
         {
           method: 'POST',
-          token: credential.token,
+          token: active.token,
           signal: controller.signal,
           body: {
             content: input,
@@ -1421,6 +1438,7 @@ export class CloudPiRuntime implements ConversationRuntime {
         },
         parseAppendMessage,
       );
+      this.assertLive();
       runId = created.runId;
       active.runId = runId;
       this.rememberTransientAttachments(
@@ -1441,7 +1459,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       throw new RemoteHostError('REQUEST_ABORTED', '云端回答请求已取消');
     }
 
-    return this.streamRun(runId, credential.token, active);
+    return this.streamRun(runId, active.token, active);
   }
 
   private async *streamRun(
@@ -1464,6 +1482,7 @@ export class CloudPiRuntime implements ConversationRuntime {
             token = (await this.acquireCredential(controller.signal)).token;
             active.token = token;
           }
+          this.assertLive(controller.signal);
           sse = this.openSse<CloudPiSseEvent>({
             hostUrl: this.baseUrl,
             path: `/ask/${encodeURIComponent(runId)}/events`,
@@ -1559,7 +1578,7 @@ export class CloudPiRuntime implements ConversationRuntime {
             this.credentials.invalidate?.();
             throw new RemoteHostError(
               'CLOUD_PI_AUTHORIZATION_REVOKED',
-              '烤派授权已失效，请重新授权。',
+              '云端应用授权已失效，请重新授权。',
               error.status,
             );
           }
@@ -1585,6 +1604,13 @@ export class CloudPiRuntime implements ConversationRuntime {
     }
   }
 
+  dispose(): void {
+    this.lifetime.abort();
+    this.cancelActiveRun();
+    this.active = null;
+    this.transientAttachments.clear();
+  }
+
   cancelActiveRun(): void {
     for (const controller of this.uploadControllers) {
       controller.abort();
@@ -1600,7 +1626,7 @@ export class CloudPiRuntime implements ConversationRuntime {
 
   private sendCancel(active: ActiveRun): void {
     const runId = active.runId;
-    if (!runId || active.cancelSent) return;
+    if (!runId || active.cancelSent || this.lifetime.signal.aborted) return;
     active.cancelSent = true;
     this.cancelRemoteRun(runId, active).catch(() => undefined);
   }
@@ -1735,52 +1761,64 @@ export class CloudPiRuntime implements ConversationRuntime {
   }
 
   private toSession(conversation: CloudPiConversation): Session {
-    return toSession(
-      conversation,
-      encodeCloudPiSessionId(
-        this.agentAppId,
-        this.baseUrl,
-        conversation.conversationId,
-      ),
-    );
+    return toSession(conversation, encodeCloudPiSessionId({
+      ...this.binding, baseUrl: this.baseUrl, conversationId: conversation.conversationId,
+    }));
+  }
+
+  private ownedConversation(sessionId: string): string | null {
+    const scope = parseCloudPiSessionId(sessionId);
+    if (!scope || this.lifetime.signal.aborted ||
+        scope.accountId !== this.binding.accountId ||
+        scope.appId !== this.binding.appId ||
+        scope.serviceId !== this.binding.serviceId ||
+        scope.baseUrl !== this.baseUrl) return null;
+    return scope.conversationId;
+  }
+
+  ownsSession(sessionId: string): boolean {
+    return this.ownedConversation(sessionId) !== null;
   }
 
   private rawConversationId(sessionId: string): string {
-    const parsed = parseCloudPiSessionId(sessionId);
-    if (parsed) {
-      if (
-        (this.agentAppId !== null && parsed.appId !== this.agentAppId) ||
-        normalizeBaseUrl(parsed.baseUrl) !== this.baseUrl
-      ) {
-        throw new RemoteHostError(
-          'CLOUD_PI_INVALID_CONVERSATION',
-          '烤派会话不属于当前烤派服务，请返回烤派会话列表重新选择。',
-        );
-      }
-      return parsed.conversationId;
-    }
-    if (!CONVERSATION_ID_PATTERN.test(sessionId)) {
+    const id = this.ownedConversation(sessionId);
+    if (!id) {
       throw new RemoteHostError(
         'CLOUD_PI_INVALID_CONVERSATION',
-        '烤派会话编号无效，请返回烤派会话列表重新选择。',
+        '会话与当前账号或服务不匹配，请返回会话列表重新选择。',
       );
     }
-    return sessionId;
+    return id;
+  }
+
+  private requireCapability(feature: 'models' | 'memory' | 'attachments'): void {
+    if (!this.mobileAdapter[feature]) {
+      throw new RemoteHostError('CLOUD_PI_UNSUPPORTED', '当前应用不支持此操作。');
+    }
+  }
+
+  private assertLive(signal?: AbortSignal): void {
+    if (this.lifetime.signal.aborted || signal?.aborted) {
+      throw new RemoteHostError('REQUEST_ABORTED', '云端请求已取消');
+    }
   }
 
   private async acquireCredential(
     signal?: AbortSignal,
   ): Promise<CloudPiRunCredential> {
     try {
-      const credential = await this.credentials.acquire(signal);
+      this.assertLive(signal);
+      const credential = await this.credentials.acquire(signal ?? this.lifetime.signal);
+      this.assertLive(signal);
       if (
-        credential.token.length === 0 ||
+        credential.accountId !== this.binding.accountId ||
+        credential.token.trim().length === 0 ||
         credential.resource !== this.baseUrl ||
         !(Date.parse(credential.expiresAt) > this.now())
       ) {
         throw new RemoteHostError(
           'CLOUD_PI_CREDENTIAL_INVALID',
-          '烤派授权凭证无效，请重新授权。',
+          '云端应用授权凭证无效，请重新授权。',
         );
       }
       return credential;
@@ -1795,7 +1833,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       }
       throw new RemoteHostError(
         'CLOUD_PI_AUTHORIZATION_UNAVAILABLE',
-        '暂时无法获取烤派授权，请稍后重试。',
+        '暂时无法获取云端应用授权，请稍后重试。',
       );
     }
   }
@@ -1810,6 +1848,8 @@ export class CloudPiRuntime implements ConversationRuntime {
     },
     parse: (value: unknown) => T,
   ): Promise<T> {
+    const signal = init.signal ?? this.lifetime.signal;
+    this.assertLive(signal);
     const headers: Record<string, string> = {
       Accept: 'application/json',
       Authorization: `Bearer ${init.token}`,
@@ -1826,15 +1866,15 @@ export class CloudPiRuntime implements ConversationRuntime {
         ...(init.body === undefined
           ? {}
           : { body: JSON.stringify(init.body) }),
-        ...(init.signal ? { signal: init.signal } : {}),
+        signal,
       });
     } catch (error) {
-      if (init.signal?.aborted) {
+      if (signal.aborted) {
         throw new RemoteHostError('REQUEST_ABORTED', '云端请求已取消');
       }
       throw new RemoteHostError(
         'NETWORK_ERROR',
-        '无法连接烤派，请检查网络后重试。',
+        '无法连接云端应用，请检查网络后重试。',
         undefined,
         error,
       );
@@ -1846,11 +1886,14 @@ export class CloudPiRuntime implements ConversationRuntime {
     } catch (error) {
       throw new RemoteHostError(
         'NETWORK_ERROR',
-        '无法读取烤派响应，请稍后重试。',
+        '无法读取云端应用响应，请稍后重试。',
         response.status,
         error,
       );
     }
+    // If the user stopped an already-committed message, retain the returned
+    // run ID for best-effort cancellation, except after the binding is gone.
+    this.assertLive();
     let payload: unknown = null;
     if (text.trim().length > 0) {
       try {
@@ -1858,7 +1901,7 @@ export class CloudPiRuntime implements ConversationRuntime {
       } catch {
         throw new RemoteHostError(
           'INVALID_RESPONSE',
-          'Mira Cloud Pi returned invalid JSON',
+          'Conversation service returned invalid JSON',
           response.status,
           text.slice(0, 512),
         );
@@ -1898,7 +1941,7 @@ export class CloudPiRuntime implements ConversationRuntime {
         'INVALID_RESPONSE',
         error instanceof Error
           ? error.message
-          : 'Mira Cloud Pi returned an invalid response',
+          : 'Conversation service returned an invalid response',
         response.status,
       );
     }
@@ -1910,7 +1953,7 @@ export class CloudPiRuntime implements ConversationRuntime {
         'INVALID_RESPONSE',
         error instanceof Error
           ? error.message
-          : 'Mira Cloud Pi returned an invalid response',
+          : 'Conversation service returned an invalid response',
         response.status,
       );
     }

@@ -87,7 +87,13 @@ export interface AccountServiceDefinition {
   resource: string;
   scopes: readonly string[];
   targets?: readonly string[];
-  capabilities?: readonly { id: string; title: string; description?: string; toolRefs: string[] }[];
+  capabilities?: readonly {
+    id: string;
+    title: string;
+    description?: string;
+    toolRefs: string[];
+    endpoints?: readonly { method: string; path: string }[];
+  }[];
   toolGovernance?: readonly AccountServiceToolGovernance[];
 }
 
@@ -266,6 +272,16 @@ const parseToolGovernance = (
   });
 };
 
+const parseCapabilityEndpoints = (value: unknown) => {
+  if (!Array.isArray(value) || value.length > 128) return undefined;
+  return value.flatMap(route => {
+    if (!isRecord(route) || !nonEmpty(route.method, 7) ||
+        !/^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/u.test(route.method) ||
+        !nonEmpty(route.path, 512)) return [];
+    return [{ method: route.method, path: route.path }];
+  });
+};
+
 const parseDefinition = (value: unknown): AccountServiceDefinition => {
   if (!isRecord(value) || !nonEmpty(value.appId, 160) || !APP_ID_PATTERN.test(value.appId) ||
       !nonEmpty(value.serviceId, 64) || !SERVICE_ID_PATTERN.test(value.serviceId) ||
@@ -282,11 +298,15 @@ const parseDefinition = (value: unknown): AccountServiceDefinition => {
   const capabilities = Array.isArray(value.capabilities)
     ? value.capabilities.slice(0, 128).flatMap(cap => {
       if (!isRecord(cap) || !nonEmpty(cap.id, 64) || !/^[a-z][a-z0-9.-]{0,63}$/u.test(cap.id) ||
-          !nonEmpty(cap.title, 100) || !Array.isArray(cap.toolRefs) || cap.toolRefs.length > 256 ||
-          !cap.toolRefs.every(name => nonEmpty(name, 200))) return [];
+          !nonEmpty(cap.title, 100)) return [];
+      const toolRefs = value.type !== 'mcp' && cap.toolRefs === undefined ? [] : cap.toolRefs;
+      if (!Array.isArray(toolRefs) || toolRefs.length > 256 ||
+          !toolRefs.every(name => nonEmpty(name, 200))) return [];
+      const endpoints = value.type !== 'mcp' ? parseCapabilityEndpoints(cap.endpoints) : undefined;
       return [{ id: cap.id, title: cap.title,
         ...(nonEmpty(cap.description, 500) ? { description: cap.description } : {}),
-        toolRefs: cap.toolRefs as string[] }];
+        ...(endpoints ? { endpoints } : {}),
+        toolRefs: toolRefs as string[] }];
     }) : undefined;
   const toolGovernance = parseToolGovernance(value.toolGovernance);
   return { appId: value.appId, serviceId: value.serviceId, projectId: value.projectId,
@@ -297,7 +317,12 @@ const parseDefinition = (value: unknown): AccountServiceDefinition => {
 
 export const parseCloudAgentCatalog = (value: unknown): AccountServiceEntry[] => {
   if (!isRecord(value) || !Array.isArray(value.agents)) throw invalidCatalog();
-  return parseAccountServiceCatalog({ services: value.agents });
+  const entries = parseAccountServiceCatalog({ services: value.agents });
+  if (value.agents.length && !entries.length) {
+    throw new McpProtocolError('unsupported', 'No usable mobile service declaration',
+      'CLOUD_AGENT_CATALOG_INCOMPATIBLE');
+  }
+  return entries;
 };
 
 export const parseAccountServiceCatalog = (value: unknown): AccountServiceEntry[] => {

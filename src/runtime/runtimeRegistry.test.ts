@@ -1,6 +1,11 @@
 import type { Session } from '../types';
 import type { ConversationRuntime, RuntimeEvent } from './conversationRuntime';
 import { RuntimeRegistry } from './runtimeRegistry';
+import type { AccountServiceEntry } from '../mcp/accountServiceRegistry';
+import { CloudPiRuntime, encodeCloudPiSessionId } from '../cloud/cloudPiRuntime';
+import { cloudPiCredentialBroker } from '../cloud/cloudPiCredentials';
+import * as selection from '../cloud/cloudAgentSelection';
+import { mobileAgentKey } from '../cloud/mobileAgentAdapter';
 import { RemoteHostError } from '../api/remoteHttp';
 import { useDesktopConnectionStore } from '../connectivity/desktopConnectionAuthority';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
@@ -111,39 +116,6 @@ describe('RuntimeRegistry', () => {
     expect(pairedList).not.toHaveBeenCalled();
   });
 
-  it('keeps the Pi source separate and routes it without Desktop authority', async () => {
-    const local = runtime('local-provider', []);
-    const paired = runtime('remote-host', []);
-    const pi = runtime('cloud-pi', [session('c-20261212T031501-a1b2c3', 'cloud-pi', '2026-12-12T03:15:01.000Z')]);
-    const piList = jest.spyOn(pi, 'listSessions');
-    const piDelete = jest.spyOn(pi, 'deleteSession');
-    const registry = new RuntimeRegistry(
-      local as never,
-      paired as never,
-      undefined,
-      async (threadId: string) => ({ kind: 'no_remote_work', threadId }),
-      pi as never,
-    );
-
-    useCloudAccountStore.setState({
-      status: 'signed_in',
-      account: { id: 'account-a', username: 'alice' },
-    });
-    useDesktopConnectionStore.setState({ mode: 'none', transitioning: false });
-
-    await expect(registry.listSessions('cloud-pi')).resolves.toMatchObject([
-      { id: 'c-20261212T031501-a1b2c3', source: 'cloud-pi' },
-    ]);
-    await expect(registry.listSessions('all')).resolves.toMatchObject([
-      { id: 'c-20261212T031501-a1b2c3', source: 'cloud-pi' },
-    ]);
-    expect(registry.runtimeForSession('c-20261212T031501-a1b2c3', 'cloud-pi')).toBe(pi);
-    await registry.deleteSession('c-20261212T031501-a1b2c3', 'cloud-pi');
-    expect(piList).toHaveBeenCalledTimes(2);
-    expect(piDelete).toHaveBeenCalledWith('c-20261212T031501-a1b2c3');
-    useCloudAccountStore.setState({ status: 'signed_out', account: null });
-  });
-
   it('routes session deletion to the matching runtime only', async () => {
     const localDeletes: string[] = [];
     const remoteDeletes: string[] = [];
@@ -242,5 +214,153 @@ describe('RuntimeRegistry', () => {
     const registry = new RuntimeRegistry(local as never, remote as never);
 
     await expect(registry.listSessions()).resolves.toMatchObject([{ id: 'local-1' }]);
+  });
+});
+
+
+describe('mobile agent slot', () => {
+  const accountId = 'account-a';
+  const appId = 'service-app';
+  const resource = 'https://agent.example/v1';
+  const agent = (serviceId: string): AccountServiceEntry => ({
+    appName: 'Name', appIconUrl: null, revision: 1, manifestRevision: 1,
+    definition: {
+      type: 'agent', appId, projectId: 'test', serviceId, displayName: serviceId,
+      protocol: { name: 'conversation', version: '1', endpoint: resource + '/conversations' },
+      resource, scopes: ['conversation'], targets: ['mobile'],
+    },
+  });
+  const first = agent('first');
+  const second = agent('second');
+  const catalog = { status: 'ready' as const, accountId, agents: [first, second] };
+  const sessionId = encodeCloudPiSessionId({
+    accountId, appId, serviceId: 'second', baseUrl: resource, conversationId: 'c-20261212T031501-a1b2c3',
+  });
+  const createRegistry = () => new RuntimeRegistry(
+    runtime('local-provider', []) as never,
+    runtime('remote-host', []) as never,
+  );
+
+  beforeEach(() => {
+    useCloudAccountStore.setState({ status: 'signed_in', account: { id: accountId, username: 'alice' } });
+    useDesktopConnectionStore.setState({ mode: 'none', transitioning: false });
+    jest.spyOn(cloudPiCredentialBroker, 'resolveAgents').mockResolvedValue(catalog);
+    jest.spyOn(selection, 'getSelectedCloudAgent').mockResolvedValue(second);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    useCloudAccountStore.setState({ status: 'signed_out', account: null });
+  });
+
+  it('keeps an active composer across display-only catalog changes', async () => {
+    const registry = createRegistry();
+    await registry.refreshCloudPiAgents(true);
+    const runtimeBefore = registry.cloudPiRuntimeFor(mobileAgentKey(second));
+    const renamed = { ...second, appName: 'Renamed', revision: 2, manifestRevision: 2 };
+    jest.mocked(cloudPiCredentialBroker.resolveAgents).mockResolvedValue({ ...catalog, agents: [renamed] });
+    jest.mocked(selection.getSelectedCloudAgent).mockResolvedValue(renamed);
+    await registry.refreshCloudPiAgents(true);
+    expect(runtimeBefore).not.toBeNull();
+    expect(registry.cloudPiRuntimeFor(mobileAgentKey(renamed))).toBe(runtimeBefore);
+  });
+
+  it('lists and deletes only the chosen service without Desktop authority', async () => {
+    const registry = createRegistry();
+    await expect(registry.refreshCloudPiAgents()).resolves.toEqual(catalog);
+    const selected = registry.cloudPiRuntimeFor(mobileAgentKey(second));
+    expect(selected).toBeInstanceOf(CloudPiRuntime);
+    expect(registry.cloudPiRuntimeFor(mobileAgentKey(first))).toBeNull();
+    expect(registry.cloudPiRuntimeFor(appId)).toBeNull();
+    expect(registry.runtimeForSession(sessionId, 'cloud-pi')).toBe(selected);
+    const sessions = [session(sessionId, 'cloud-pi', '2026-12-12T03:15:01.000Z')];
+    const list = jest.spyOn(CloudPiRuntime.prototype, 'listSessions').mockResolvedValue(sessions);
+    const remove = jest.spyOn(CloudPiRuntime.prototype, 'deleteSession').mockResolvedValue(undefined);
+    await expect(registry.listSessions('cloud-pi')).resolves.toEqual(sessions);
+    await expect(registry.listSessions('all')).resolves.toEqual(sessions);
+    await registry.deleteSession(sessionId, 'cloud-pi');
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledWith(sessionId);
+    await expect(registry.createCloudPiSession(mobileAgentKey(first)))
+      .rejects.toMatchObject({ code: 'CLOUD_PI_NOT_BOUND' });
+  });
+
+  it('keeps an unselected slot empty and never constructs a runtime from a stored route', async () => {
+    const registry = createRegistry();
+    jest.mocked(selection.getSelectedCloudAgent).mockResolvedValue(null);
+    const issue = jest.spyOn(cloudPiCredentialBroker, 'acquireForBinding');
+    await expect(registry.listSessions('all')).resolves.toEqual([]);
+    const unavailable = registry.runtimeForSession(sessionId, 'cloud-pi');
+    expect(unavailable.mobileAdapter).toBeUndefined();
+    await expect(unavailable.getMessages(sessionId)).rejects.toMatchObject({ code: 'CLOUD_PI_NOT_BOUND' });
+    await expect(registry.deleteSession(sessionId, 'cloud-pi')).rejects.toMatchObject({ code: 'CLOUD_PI_NOT_BOUND' });
+    expect(issue).not.toHaveBeenCalled();
+  });
+
+  it('disposes a replaced service and prevents same-app session or account crossover', async () => {
+    const registry = createRegistry();
+    const listener = jest.fn();
+    const stop = registry.subscribeCloudPiBinding(listener);
+    await registry.refreshCloudPiAgents();
+    const previous = registry.cloudPiRuntimeFor(mobileAgentKey(second));
+    expect(previous?.ownsSession(sessionId)).toBe(true);
+    await registry.refreshCloudPiAgents();
+    expect(listener).toHaveBeenCalledTimes(1);
+    jest.mocked(selection.getSelectedCloudAgent).mockResolvedValue(first);
+    await registry.refreshCloudPiAgents(true);
+    expect(previous?.ownsSession(sessionId)).toBe(false);
+    expect(registry.runtimeForSession(sessionId, 'cloud-pi').mobileAdapter).toBeUndefined();
+    expect(registry.cloudPiRuntimeFor(mobileAgentKey(first))).toBeInstanceOf(CloudPiRuntime);
+    useCloudAccountStore.setState({ account: { id: 'other-account', username: 'bob' } });
+    expect(registry.cloudPiRuntimeFor(mobileAgentKey(first))).toBeNull();
+    registry.clearCloudPiAgents();
+    expect(listener).toHaveBeenCalledTimes(3);
+    stop();
+  });
+
+  it('does not revive a cleared slot from an in-flight catalog response', async () => {
+    const registry = createRegistry();
+    const pending = registry.refreshCloudPiAgents();
+    registry.clearCloudPiAgents();
+    await pending;
+    expect(selection.getSelectedCloudAgent).not.toHaveBeenCalled();
+    expect(registry.cloudPiRuntimeFor(mobileAgentKey(second))).toBeNull();
+  });
+
+  it('shares the latest forced refresh with a simultaneous history load', async () => {
+    const registry = createRegistry();
+    const sessions = [session(sessionId, 'cloud-pi', '2026-12-12T03:15:01.000Z')];
+    const list = jest.spyOn(CloudPiRuntime.prototype, 'listSessions').mockResolvedValue(sessions);
+    const history = registry.listSessions('cloud-pi');
+    await registry.refreshCloudPiAgents(true);
+    await expect(history).resolves.toEqual(sessions);
+    expect(selection.getSelectedCloudAgent).toHaveBeenCalledTimes(1);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes a revoked binding even if the local preference write fails', async () => {
+    const registry = createRegistry();
+    await registry.refreshCloudPiAgents();
+    const previous = registry.cloudPiRuntimeFor(mobileAgentKey(second));
+    jest.mocked(cloudPiCredentialBroker.resolveAgents).mockResolvedValue({ status: 'empty' });
+    jest.mocked(selection.getSelectedCloudAgent).mockRejectedValue(new Error('storage offline'));
+    await expect(registry.refreshCloudPiAgents(true)).rejects.toThrow('storage offline');
+    expect(registry.cloudPiRuntimeFor(mobileAgentKey(second))).toBeNull();
+    expect(previous?.ownsSession(sessionId)).toBe(false);
+  });
+
+  it('discards late list results and marks revoked choices for reselection', async () => {
+    const registry = createRegistry();
+    await registry.refreshCloudPiAgents();
+    jest.spyOn(CloudPiRuntime.prototype, 'listSessions').mockImplementation(async () => {
+      registry.clearCloudPiAgents();
+      return [session(sessionId, 'cloud-pi', '2026-12-12T03:15:01.000Z')];
+    });
+    await expect(registry.listSessions('cloud-pi')).resolves.toEqual([]);
+    jest.mocked(cloudPiCredentialBroker.resolveAgents).mockResolvedValue({ status: 'empty' });
+    jest.mocked(selection.getSelectedCloudAgent).mockResolvedValue(null);
+    await registry.refreshCloudPiAgents(true);
+    expect(selection.getSelectedCloudAgent).toHaveBeenLastCalledWith(accountId, []);
+    expect(registry.cloudPiRuntimeFor(mobileAgentKey(second))).toBeNull();
   });
 });

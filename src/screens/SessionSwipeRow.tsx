@@ -61,7 +61,7 @@ export function SessionSwipeRow({
   const belongsToWorkspace =
     typeof item.workspaceId === 'string' && item.workspaceId.trim().length > 0;
   const preview = item.source === 'cloud-pi'
-    ? '烤派 · 多轮记忆对话'
+    ? item.providerName || '云端应用'
     : item.source === 'cloud-host'
     ? 'Mira Cloud · 桌面会话'
     : belongsToWorkspace

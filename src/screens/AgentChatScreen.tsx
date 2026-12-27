@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
-import { useFocusEffect, useRoute, type RouteProp } from '@react-navigation/native';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect, useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import {
   applyAgentRunAction,
   getAgentRunErrorMessage,
@@ -18,6 +18,7 @@ import {
   durableHostAgentRuntime,
 } from '../runtime/durableHostAgentRuntime';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
+import { useTheme } from '../theme/ThemeContext';
 import { spacing } from '../theme/tokens';
 import type { ChatMessage } from '../types';
 import type { RootStackParamList } from '../types/navigation';
@@ -35,6 +36,7 @@ export function AgentChatScreen() {
     (Boolean(routeCloudAccountId) && routeCloudAccountId === activeCloudAccountId);
 
   useEffect(() => {
+    if (source === 'cloud-pi') return;
     void saveLastOpenedSession({
       sessionId,
       title,
@@ -44,9 +46,18 @@ export function AgentChatScreen() {
     }).catch(() => undefined);
   }, [sessionId, title, source, providerName, providerModel]);
 
+  if (source === 'cloud-pi') {
+    return (
+      <CloudAgentThread
+        key={sessionId}
+        params={route.params}
+        active={!!routeCloudAccountId && routeCloudAccountId === activeCloudAccountId}
+      />
+    );
+  }
+
   if (
     source === 'local-provider' ||
-    source === 'cloud-pi' ||
     sessionId.startsWith('local-') ||
     !cloudAuthorityActive
   ) {
@@ -60,6 +71,56 @@ export function AgentChatScreen() {
     source={source === 'cloud-host' ? 'cloud-host' : 'remote-host'}
     cloudAccountId={source === 'cloud-host' ? routeCloudAccountId ?? null : null}
   />;
+}
+
+function CloudAgentThread({ params, active }: {
+  params: RootStackParamList['Chat'];
+  active: boolean;
+}) {
+  const { sessionId, title, cloudAccountId, providerName } = params;
+  const bound = useSyncExternalStore(
+    runtimeRegistry.subscribeCloudPiBinding,
+    () => active ? runtimeRegistry.runtimeForSession(sessionId, 'cloud-pi') : null,
+  );
+  // A replacement binding must never inherit an old composer's in-flight callbacks.
+  const [owner] = useState(bound);
+  const available = !!bound?.mobileAdapter && bound === owner;
+  useFocusEffect(useCallback(() => {
+    if (!available) return;
+    let previous = AppState.currentState;
+    const subscription = AppState.addEventListener('change', next => {
+      if (previous !== 'active' && next === 'active') {
+        // A grant may be revoked while the thread is in the background.
+        runtimeRegistry.refreshCloudPiAgents(true).catch(() => {
+          if (runtimeRegistry.runtimeForSession(sessionId, 'cloud-pi') === owner) {
+            runtimeRegistry.clearCloudPiAgents();
+          }
+        });
+      }
+      previous = next;
+    });
+    return () => subscription.remove();
+  }, [available, owner, sessionId]));
+  useEffect(() => {
+    if (!available) return;
+    saveLastOpenedSession({
+      sessionId, title, cloudAccountId, providerName, source: 'cloud-pi',
+    }).catch(() => undefined);
+  }, [available, cloudAccountId, providerName, sessionId, title]);
+  return available ? <ChatScreen /> : <UnavailableCloudThread />;
+}
+
+function UnavailableCloudThread() {
+  const navigation = useNavigation();
+  const { colors } = useTheme();
+  return (
+    <View style={[styles.unavailable, { backgroundColor: colors.bg.canvas }]}>
+      <Text style={{ color: colors.text.ink }}>当前账号或应用已变更，请重新选择会话。</Text>
+      <Pressable accessibilityRole="button" onPress={() => navigation.goBack()} hitSlop={8}>
+        <Text style={{ color: colors.primary }}>返回</Text>
+      </Pressable>
+    </View>
+  );
 }
 
 function RemoteAgentChatOverlay({
@@ -352,6 +413,7 @@ function RemoteAgentChatOverlay({
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  unavailable: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: spacing.lg },
   overlay: {
     position: 'absolute',
     left: spacing.md,

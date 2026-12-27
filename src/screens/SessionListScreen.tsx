@@ -36,7 +36,7 @@ const getEmptyDescription = (source: SessionSourceFilter): string => {
   if (source === 'local-provider') return '尚未创建本地连接会话';
   if (source === 'remote-host') return '远程连接当前没有可用会话';
   if (source === 'cloud-host') return 'Mira Cloud 当前没有可用的桌面会话';
-  if (source === 'cloud-pi') return '烤派当前没有会话';
+  if (source === 'cloud-pi') return '云端应用当前没有会话';
   return '远程连接与本地连接当前都没有会话';
 };
 
@@ -256,7 +256,7 @@ export function SessionListScreen() {
       sessionId: session.id,
       title: session.title,
       source: session.source,
-      ...(session.source === 'cloud-host' ? { cloudAccountId } : {}),
+      ...(session.source === 'cloud-host' || session.source === 'cloud-pi' ? { cloudAccountId } : {}),
       providerName: session.providerName,
       providerModel: session.providerModel,
     });
