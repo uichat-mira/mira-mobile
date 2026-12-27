@@ -22,7 +22,7 @@ export const getSessionVisualKindLabel = (
 ): string => {
   switch (getSessionVisualKind(session)) {
     case 'cloud-pi':
-      return '烤派对话';
+      return '云端应用对话';
     case 'agent':
       return 'Agent 对话';
     case 'role':

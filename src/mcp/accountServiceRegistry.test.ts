@@ -15,6 +15,7 @@ import {
   AccountMcpServiceDirectory,
   AccountServiceCatalogCache,
   parseAccountServiceCatalog,
+  parseCloudAgentCatalog,
   parseIssuedAccountServiceCredential,
   requestAccountServiceCredential,
 } from './accountServiceRegistry';
@@ -341,6 +342,40 @@ describe('Mira ID service registry catalog', () => {
       scopes: ['conversation'],
       targets: ['mobile'],
     });
+  });
+
+  it('retains validated non-MCP capability routes for an installed adapter', () => {
+    const agent = {
+      ...definition({ serviceId: 'conversation' }),
+      type: 'agent',
+      protocol: { name: 'conversation', version: '1', endpoint: 'https://chat.example/v1/conversations' },
+      resource: 'https://chat.example/v1',
+      targets: ['mobile'],
+      scopes: ['conversation'],
+      revision: 2,
+      manifestRevision: 3,
+      capabilities: [{
+        id: 'features', title: 'Features',
+        endpoints: [
+          { method: 'GET', path: '/v1/memory' },
+          { method: 'DELETE', path: '/v1/memory/:memoryId' },
+          { method: 'INVALID', path: '/v1/models' },
+          { method: 'GET', path: null },
+        ],
+      }],
+    };
+    const [service] = parseCloudAgentCatalog({ agents: [agent] });
+    expect(service.definition.capabilities).toEqual([{
+      id: 'features', title: 'Features', toolRefs: [],
+      endpoints: [
+        { method: 'GET', path: '/v1/memory' },
+        { method: 'DELETE', path: '/v1/memory/:memoryId' },
+      ],
+    }]);
+    const conflicting = { ...agent, resource: 'https://other.example/v1' };
+    expect(() => parseCloudAgentCatalog({ agents: [conflicting] })).toThrow('No usable mobile');
+    expect(parseCloudAgentCatalog({ agents: [conflicting, agent] })).toEqual([service]);
+    expect(parseCloudAgentCatalog({ agents: [] })).toEqual([]);
   });
 
   it('parses approved tool governance and rejects malformed declarations', () => {

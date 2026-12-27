@@ -13,6 +13,7 @@ export interface AppBootstrapResult {
   settings: GeneralSettings;
   restoreTarget: LastOpenedSession | null;
   pendingRemoteRestore: LastOpenedSession | null;
+  pendingCloudAgentRestore?: LastOpenedSession;
 }
 
 export interface AppBootstrapDeps {
@@ -36,6 +37,9 @@ export const runAppBootstrap = async (
 
   const target = await deps.loadLastOpenedSession().catch(() => null);
   if (isCancelled() || !target) return result;
+  if (target.source === 'cloud-pi' && target.cloudAccountId) {
+    return { ...result, pendingCloudAgentRestore: target };
+  }
   if (target.source === 'remote-host') {
     // The existing Direct restore contract needs the owning transport's
     // authorization and session list. Never put those requests on the UI path.

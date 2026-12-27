@@ -42,7 +42,10 @@ import {
 import { DEFAULT_GENERAL_SETTINGS, loadGeneralSettings } from '../settings/generalSettings';
 import { SettingsChoiceModal } from '../settings/SettingsChoiceModal';
 import { useCloudAccountStore } from '../cloud/cloudAccountStore';
-import { useCloudAppEntries } from '../cloud/useCloudAppEntry';
+import { useCloudAppEntry } from '../cloud/useCloudAppEntry';
+import { chooseCloudAgent } from '../cloud/cloudAgentSelection';
+import { projectCloudAgentEntry } from '../cloud/cloudAppEntry';
+import { mobileAgentKey } from '../cloud/mobileAgentAdapter';
 import { loadPluginBrandIcon } from '../screens/pluginBrandIcon';
 import { projectDrawerAccountEntry } from './drawerAccountEntry';
 import { RemoteDiagnosticNotice } from '../connectivity/RemoteDiagnosticNotice';
@@ -132,7 +135,8 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
   const creatingChatRef = useRef(false);
   const [sourcePickerVisible, setSourcePickerVisible] = useState(false);
   const [connectionPickerVisible, setConnectionPickerVisible] = useState(false);
-  const cloudAppEntries = useCloudAppEntries();
+  const { slot, refresh: refreshCloudEntry } = useCloudAppEntry();
+  const [choosingFor, setChoosingFor] = useState<string | null>(null);
 
   const hydrateLocalState = useCallback(
     () =>
@@ -166,7 +170,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     hydrateLocalState,
     filter: 'all',
     connectionGeneration,
-    includeCloudPi: true,
+    // Each cloud application owns its thread list behind the single drawer entry.
     remoteSource: remoteDemanded ? desktopMode === 'direct' ? 'remote-host' : desktopMode === 'cloud' ? 'cloud-host' : null : null,
   });
 
@@ -208,7 +212,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
       sessionId: session.id,
       title: session.title,
       source: session.source,
-      ...(session.source === 'cloud-host' ? { cloudAccountId: useCloudAccountStore.getState().account?.id } : {}),
+      ...(session.source === 'cloud-host' || session.source === 'cloud-pi' ? { cloudAccountId: useCloudAccountStore.getState().account?.id } : {}),
       providerName: session.providerName,
       providerModel: session.providerModel,
     });
@@ -234,10 +238,26 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     navigation.navigate('Plugins');
   };
 
-  const handleOpenCloudApp = useCallback((appId: string) => {
+  const openCloudApp = (bindingKey: string) => {
+    if (!slot || slot.accountId !== useCloudAccountStore.getState().account?.id) return;
     onClose();
-    navigation.navigate('CloudPi', { appId });
-  }, [navigation, onClose]);
+    navigation.navigate('CloudPi', { accountId: slot.accountId, bindingKey });
+  };
+
+  const selectCloudApp = async (key: string) => {
+    if (!slot || choosingFor !== slot.accountId) return;
+    const matches = slot.entries.filter(entry => mobileAgentKey(entry) === key);
+    if (matches.length !== 1) return;
+    try {
+      if (!slot.selected || mobileAgentKey(slot.selected) !== key) {
+        runtimeRegistry.clearCloudPiAgents();
+        await chooseCloudAgent(slot.accountId, matches[0]);
+      }
+      openCloudApp(key);
+    } catch {
+      Alert.alert('无法保存云端应用选择', '请重新选择后再试。');
+    }
+  };
 
   const handleOpenCloudAccount = useCallback(() => {
     onClose();
@@ -281,20 +301,27 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     }
     return category;
   });
-  const cloudCategoryItems: CategoryItem[] = cloudAppEntries.map(entry => ({
-    id: `cloud-app-${entry.appId}`,
-    label: entry.title,
-    icon: Cloud,
-    interactive: true,
-    accessibilityLabel: entry.title,
-    onPress: () => handleOpenCloudApp(entry.appId),
-    iconUrl: entry.iconUrl,
-  }));
-  const categoryItems: CategoryItem[] = [
-    ...baseCategoryItems.slice(0, 3),
-    ...cloudCategoryItems,
-    ...baseCategoryItems.slice(3),
-  ];
+  const currentApp = slot?.selected ? projectCloudAgentEntry(slot.selected) : null;
+  const openSlot = () => {
+    if (!slot) return;
+    if (slot.problem) {
+      refreshCloudEntry();
+    } else if (slot.selected) {
+      openCloudApp(mobileAgentKey(slot.selected));
+    } else {
+      setChoosingFor(slot.accountId);
+    }
+  };
+  const categoryItems = [...baseCategoryItems];
+  if (slot) {
+    const label = slot.problem === 'incompatible' ? '云端应用协议不兼容，重试'
+      : slot.problem === 'unavailable' ? '云端应用加载失败，重试'
+      : currentApp?.title ?? '选择云端应用';
+    categoryItems.splice(3, 0, {
+      id: 'cloud-app', label, accessibilityLabel: label, icon: Cloud,
+      iconUrl: currentApp?.iconUrl, interactive: true, onPress: openSlot,
+    });
+  }
 
   const handleDiagnosticAction = useCallback(
     (action: RemoteConnectionDiagnosticAction) => {
@@ -463,25 +490,36 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
       <ScrollView style={styles.content} showsVerticalScrollIndicator={false}>
         <View style={styles.categories}>
           {categoryItems.map((cat) => (
-            <Pressable
-              key={cat.id}
-              style={({ pressed }) => [
-                styles.categoryItem,
-                pressed && cat.interactive && { backgroundColor: colors.bg.soft },
-              ]}
-              onPress={cat.onPress}
-              accessibilityRole={cat.interactive ? 'button' : undefined}
-              accessibilityLabel={cat.accessibilityLabel}
-            >
-              {cat.id.startsWith('cloud-app-') ? (
-                <CloudAppIcon iconUrl={cat.iconUrl ?? null} color={colors.text.muted} />
-              ) : (
-                <cat.icon size={22} color={colors.text.muted} />
-              )}
-              <Text style={[styles.categoryLabel, { color: colors.text.base }]}>
-                {cat.label}
-              </Text>
-            </Pressable>
+            <View key={cat.id} style={styles.categoryLine}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.categoryItem,
+                  pressed && cat.interactive && { backgroundColor: colors.bg.soft },
+                ]}
+                onPress={cat.onPress}
+                accessibilityRole={cat.interactive ? 'button' : undefined}
+                accessibilityLabel={cat.accessibilityLabel}
+              >
+                {cat.id === 'cloud-app' ? (
+                  <CloudAppIcon key={cat.iconUrl ?? cat.id} iconUrl={cat.iconUrl ?? null} color={colors.text.muted} />
+                ) : (
+                  <cat.icon size={22} color={colors.text.muted} />
+                )}
+                <Text numberOfLines={1} style={[styles.categoryLabel, { color: colors.text.base }]}>
+                  {cat.label}
+                </Text>
+              </Pressable>
+              {cat.id === 'cloud-app' && slot?.selected && slot.entries.length > 1 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="切换云端应用"
+                  onPress={() => setChoosingFor(slot.accountId)}
+                  style={styles.switchApp}
+                >
+                  <Text style={{ color: colors.text.soft }}>切换</Text>
+                </Pressable>
+              ) : null}
+            </View>
           ))}
         </View>
 
@@ -641,6 +679,21 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
           </View>
         </Pressable>
       </View>
+      {slot && !slot.problem && choosingFor === slot.accountId ? (
+        <SettingsChoiceModal
+          withinModal
+          title="选择云端应用"
+          visible
+          value={slot.selected ? mobileAgentKey(slot.selected) : ''}
+          options={slot.entries.map(entry => ({
+            value: mobileAgentKey(entry),
+            label: projectCloudAgentEntry(entry).title,
+            description: `${new URL(entry.definition.resource).host} · ${entry.definition.serviceId}`,
+          }))}
+          onChange={key => { selectCloudApp(key); }}
+          onClose={() => setChoosingFor(null)}
+        />
+      ) : null}
       <SettingsChoiceModal
         withinModal
         title="选择聊天方式"
@@ -723,7 +776,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 4,
   },
+  categoryLine: { flexDirection: 'row', alignItems: 'center' },
+  switchApp: { minHeight: 44, minWidth: 52, alignItems: 'center', justifyContent: 'center' },
   categoryItem: {
+    flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 12,
@@ -731,7 +787,7 @@ const styles = StyleSheet.create({
     gap: 14,
     borderRadius: 10,
   },
-  categoryLabel: { fontSize: 16, fontWeight: '500' },
+  categoryLabel: { flexShrink: 1, fontSize: 16, fontWeight: '500' },
   cloudAppAvatar: { width: 22, height: 22, borderRadius: 11 },
   diagnosticWrap: { paddingHorizontal: spacing.lg },
   emptyHint: { textAlign: 'center', marginTop: 40, fontSize: 14 },

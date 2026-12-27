@@ -1,16 +1,17 @@
-import { AccountServiceCatalogCache } from '../mcp/accountServiceRegistry';
+import { AccountServiceCatalogCache, parseCloudAgentCatalog } from '../mcp/accountServiceRegistry';
 import { McpProtocolError } from '../mcp/mcpProtocolClient';
 import type { StoredCloudSession } from './cloudSessionStore';
 import {
-  CLOUD_PI_ENDPOINT,
-  CLOUD_PI_RESOURCE,
   CloudPiCredentialBroker,
   CloudPiCredentialError,
   isCloudPiAccessError,
-  isCloudPiConversationEntry,
+  subscribeCloudAgentInvalidation,
   type CloudPiCredentialBrokerOptions,
 } from './cloudPiCredentials';
+import { mobileAgentKey } from './mobileAgentAdapter';
 
+const CLOUD_PI_RESOURCE = 'https://primary.example/v1';
+const CLOUD_PI_ENDPOINT = CLOUD_PI_RESOURCE + '/conversations';
 const AUTH_BASE = 'https://cloud-auth.test';
 const ACCOUNT_ID = 'account-a';
 const DEVICE_ID = 'device-a';
@@ -25,7 +26,7 @@ const storedSession = (): StoredCloudSession => ({
 });
 
 const catalogEntry = (overrides: Record<string, unknown> = {}) => ({
-  appId: 'app-cloud-pi-6260381',
+  appId: 'app-fixture-primary',
   serviceId: 'conversation',
   projectId: 'cloud-pi',
   name: '对话服务',
@@ -49,8 +50,9 @@ const secondEntry = () =>
     appId: 'app-cloud-pi-0002',
     name: '云端对话二号',
     appName: 'Mira Cloud Pi 2',
+    type: 'agent',
     protocol: {
-      name: 'agent',
+      name: 'conversation',
       version: '1',
       endpoint: 'https://pi2.example/v1/conversations',
     },
@@ -59,15 +61,15 @@ const secondEntry = () =>
 
 const askEntry = () =>
   catalogEntry({
-    appId: 'app-cloud-pi-6260381',
+    appId: 'app-fixture-primary',
     serviceId: 'ask',
     type: 'mcp',
     protocol: {
       name: 'mcp',
       version: '2026-07-28',
-      endpoint: 'https://pi.6260381.xyz/mcp',
+      endpoint: 'https://primary.example/mcp',
     },
-    resource: 'https://pi.6260381.xyz/mcp',
+    resource: 'https://primary.example/mcp',
     scopes: ['ask.read'],
   });
 
@@ -104,7 +106,7 @@ const issuedCredential = (
   return {
     token,
     tokenType: 'Bearer' as const,
-    appId: input.appId ?? 'app-cloud-pi-6260381',
+    appId: input.appId ?? 'app-fixture-primary',
     resource: input.resource ?? CLOUD_PI_RESOURCE,
     expiresAt,
     serviceId: input.serviceId ?? 'conversation',
@@ -158,7 +160,7 @@ const broker = (
 };
 
 describe('CloudPiCredentialBroker', () => {
-  it('discovers every connected cloud-pi server without an app authorization step', async () => {
+  it('discovers compatible account services without probing the providers', async () => {
     const subject = broker({ agents: [askEntry(), catalogEntry(), secondEntry()] });
 
     const state = await subject.resolveAgents(true);
@@ -177,7 +179,7 @@ describe('CloudPiCredentialBroker', () => {
       })),
     ).toEqual([
       {
-        appId: 'app-cloud-pi-6260381',
+        appId: 'app-fixture-primary',
         serviceId: 'conversation',
         protocol: 'http',
         resource: CLOUD_PI_RESOURCE,
@@ -185,31 +187,35 @@ describe('CloudPiCredentialBroker', () => {
       {
         appId: 'app-cloud-pi-0002',
         serviceId: 'conversation',
-        protocol: 'agent',
+        protocol: 'conversation',
         resource: 'https://pi2.example/v1',
       },
     ]);
   });
 
-  it('returns empty when no cloud-pi server has joined and never confuses MCP ask with a cloud agent', async () => {
+  it('keeps empty separate from unsupported declarations and never probes an adapter', async () => {
     await expect(broker({ agents: [] }).resolveAgents(true)).resolves.toEqual({
       status: 'empty',
     });
-    await expect(
-      broker({ agents: [askEntry()] }).resolveAgents(true),
-    ).resolves.toEqual({ status: 'empty' });
-    expect(
-      isCloudPiConversationEntry({
-        definition: {
-          serviceId: 'ask',
-          type: 'mcp',
-          protocol: { name: 'mcp', version: '2026-07-28', endpoint: 'https://pi.example/mcp' },
-          resource: 'https://pi.example/mcp',
-          scopes: [],
-          targets: ['mobile'],
-        },
-      } as never),
-    ).toBe(false);
+    const requester = jest.fn();
+    const service = secondEntry();
+    for (const unsupported of [
+      askEntry(),
+      { ...service, protocol: { ...service.protocol, name: 'dialog' } },
+      { ...service, protocol: { ...service.protocol, version: '2' } },
+      { ...service, protocol: { ...service.protocol, endpoint: 'https://pi2.example/v1/messages' } },
+      { ...service, protocol: { ...service.protocol, endpoint: 'https://other.example/v1/conversations' } },
+      { ...service, targets: undefined },
+      { ...service, scopes: ['conversation', 'admin'] },
+    ]) {
+      const subject = broker({ agents: [unsupported], credentialRequester: requester });
+      await expect(subject.resolveAgents(true)).resolves.toMatchObject({ status: 'incompatible' });
+      const [known] = parseCloudAgentCatalog({ agents: [service] });
+      await expect(subject.acquireForBinding(ACCOUNT_ID, known)).rejects.toMatchObject({
+        code: 'CLOUD_PI_AUTHORIZATION_REVOKED',
+      });
+    }
+    expect(requester).not.toHaveBeenCalled();
   });
 
   it('requests a fresh ticket for the selected server and validates its claims', async () => {
@@ -230,10 +236,11 @@ describe('CloudPiCredentialBroker', () => {
     );
     const subject = broker({
       agents: [catalogEntry(), secondEntry()],
-      credentialRequester: requester as never,
+      credentialRequester: requester,
     });
 
-    const first = await subject.acquireForAgent('app-cloud-pi-0002');
+    const [selected] = parseCloudAgentCatalog({ agents: [secondEntry()] });
+    const first = await subject.acquireForBinding(ACCOUNT_ID, selected);
     expect(first).toMatchObject({
       token: 'ticket-app-cloud-pi-0002',
       resource: 'https://pi2.example/v1',
@@ -250,18 +257,19 @@ describe('CloudPiCredentialBroker', () => {
       },
       expect.objectContaining({ baseUrl: AUTH_BASE }),
     );
-    await subject.acquireForAgent('app-cloud-pi-0002');
+    await subject.acquireForBinding(ACCOUNT_ID, selected);
     expect(requester).toHaveBeenCalledTimes(2);
   });
 
-  it('reports a missing selected server as not connected and reloads the directory', async () => {
+  it('revokes a missing selected service without attempting a fallback', async () => {
     const fetchImpl = catalogFetch([catalogEntry()]);
     const subject = broker({ fetchImpl });
 
-    await expect(subject.acquireForAgent('app-gone-0001')).rejects.toMatchObject({
-      code: 'CLOUD_PI_NOT_BOUND',
+    const [missing] = parseCloudAgentCatalog({ agents: [secondEntry()] });
+    await expect(subject.acquireForBinding(ACCOUNT_ID, missing)).rejects.toMatchObject({
+      code: 'CLOUD_PI_AUTHORIZATION_REVOKED',
     });
-    expect(fetchImpl as unknown as jest.Mock).toHaveBeenCalledTimes(2);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it('returns signed_out without touching the directory when Mira ID is absent', async () => {
@@ -292,19 +300,28 @@ describe('CloudPiCredentialBroker', () => {
 
   it('maps a denied renewal to an explicit credential error', async () => {
     const subject = broker({
-      credentialRequester: (async () => {
+      credentialRequester: async () => {
         throw new McpProtocolError(
           'rejected',
           'revoked',
           'APPLICATION_SERVICE_NOT_FOUND',
           404,
         );
-      }) as never,
+      },
     });
 
-    await expect(subject.acquireForAgent('app-cloud-pi-6260381')).rejects.toMatchObject({
-      code: 'CLOUD_PI_AUTHORIZATION_REVOKED',
-    });
+    const listener = jest.fn();
+    const unsubscribe = subscribeCloudAgentInvalidation(listener);
+    const [entry] = parseCloudAgentCatalog({ agents: [catalogEntry()] });
+    try {
+      await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+        code: 'CLOUD_PI_AUTHORIZATION_REVOKED',
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(ACCOUNT_ID, mobileAgentKey(entry));
+    } finally {
+      unsubscribe();
+    }
     expect(
       isCloudPiAccessError(
         new CloudPiCredentialError('CLOUD_PI_NOT_BOUND', 'not bound'),
@@ -314,12 +331,138 @@ describe('CloudPiCredentialBroker', () => {
 
   it('rejects a ticket for another device instead of sending it to the service', async () => {
     const subject = broker({
-      credentialRequester: (async () =>
-        issuedCredential('ticket-1', { deviceId: 'another-device' })) as never,
+      credentialRequester: async () =>
+        issuedCredential('ticket-1', { deviceId: 'another-device' }),
     });
 
-    await expect(subject.acquireForAgent('app-cloud-pi-6260381')).rejects.toMatchObject({
+    const [known] = parseCloudAgentCatalog({ agents: [catalogEntry()] });
+    await expect(subject.acquireForBinding(ACCOUNT_ID, known)).rejects.toMatchObject({
       code: 'CLOUD_PI_CREDENTIAL_INVALID',
     });
+  });
+});
+
+describe('mobile agent binding', () => {
+  const [entry] = parseCloudAgentCatalog({ agents: [catalogEntry()] });
+
+  it('selects the exact service in the same app', async () => {
+    const agents = [secondEntry(), { ...secondEntry(), serviceId: 'other' }];
+    const subject = broker({ agents });
+    const [, selected] = parseCloudAgentCatalog({ agents });
+    await expect(subject.acquireForBinding(ACCOUNT_ID, selected)).resolves.toMatchObject({
+      entry: { definition: { serviceId: 'other' } },
+    });
+  });
+
+  it('stops before requesting a ticket for a different account or a replaced resource', async () => {
+    const requester = jest.fn();
+    const fetchImpl = catalogFetch([catalogEntry({
+      resource: 'https://replacement.example/v1',
+      protocol: { name: 'http', version: '1', endpoint: 'https://replacement.example/v1/conversations' },
+    })]);
+    const subject = broker({ fetchImpl, credentialRequester: requester });
+    await expect(subject.acquireForBinding('another-account', entry)).rejects.toMatchObject({
+      code: 'CLOUD_PI_SIGNED_OUT',
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+      code: 'CLOUD_PI_AUTHORIZATION_REVOKED',
+    });
+    expect(requester).not.toHaveBeenCalled();
+  });
+
+  it('discards a ticket if the user switches account during issuance', async () => {
+    let accountId = ACCOUNT_ID;
+    const subject = broker({
+      currentCloud: () => ({ status: 'signed_in', accountId, deviceId: DEVICE_ID }),
+      credentialRequester: async () => {
+        accountId = 'another-account';
+        return issuedCredential('late');
+      },
+    });
+    await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+      code: 'CLOUD_PI_SIGNED_OUT',
+    });
+  });
+
+  it('keeps the service choice when only the Mira ID session expires', async () => {
+    const subject = broker({
+      credentialRequester: async () => {
+        throw new McpProtocolError('unauthorized', 'signed out', 'SESSION_EXPIRED', 401);
+      },
+    });
+    const listener = jest.fn();
+    const unsubscribe = subscribeCloudAgentInvalidation(listener);
+    try {
+      await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+        code: 'CLOUD_PI_SIGNED_OUT',
+      });
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('discards a late ticket after the tracked catalog was invalidated', async () => {
+    const subject = broker({
+      credentialRequester: async () => {
+        subject.invalidateCatalog();
+        return issuedCredential('late');
+      },
+    });
+    await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+      code: 'CLOUD_PI_CREDENTIAL_INVALID',
+    });
+  });
+
+  it('rejects scope escalation even if the expected scope is still present', async () => {
+    const subject = broker({
+      credentialRequester: async () => issuedCredential('wide', { scopes: ['conversation', 'other'] }),
+    });
+    await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+      code: 'CLOUD_PI_CREDENTIAL_INVALID',
+    });
+  });
+
+  it('refreshes a stale revision without issuing again until the next explicit action', async () => {
+    const agents = [catalogEntry()];
+    const fetchImpl = catalogFetch(agents);
+    const requester = jest.fn(async (_session: string, input: { expectedRevision: number }) => {
+      if (input.expectedRevision === 1) {
+        agents[0] = catalogEntry({ revision: 2, manifestRevision: 3, appName: 'Renamed' });
+        throw new McpProtocolError('unavailable', 'stale', 'APPLICATION_SERVICE_CHANGED', 409);
+      }
+      return issuedCredential('fresh', { revision: input.expectedRevision });
+    });
+    const subject = broker({ fetchImpl, credentialRequester: requester });
+    await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+      code: 'CLOUD_PI_CATALOG_UNAVAILABLE', retryable: true,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(requester).toHaveBeenCalledTimes(1);
+    await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).resolves.toMatchObject({
+      token: 'fresh', entry: { revision: 2, appName: 'Renamed' },
+    });
+    expect(requester).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates the old service if a 409 refresh only finds another instance', async () => {
+    const agents = [catalogEntry()];
+    const requester = jest.fn(async () => {
+      agents[0] = secondEntry();
+      throw new McpProtocolError('unavailable', 'stale', 'APPLICATION_SERVICE_DECLARATION_CHANGED', 409);
+    });
+    const subject = broker({ agents, credentialRequester: requester });
+    const listener = jest.fn();
+    const unsubscribe = subscribeCloudAgentInvalidation(listener);
+    try {
+      await expect(subject.acquireForBinding(ACCOUNT_ID, entry)).rejects.toMatchObject({
+        code: 'CLOUD_PI_AUTHORIZATION_REVOKED',
+      });
+      expect(requester).toHaveBeenCalledTimes(1);
+      expect(listener).toHaveBeenCalledWith(ACCOUNT_ID, mobileAgentKey(entry));
+    } finally {
+      unsubscribe();
+    }
   });
 });

@@ -11,6 +11,10 @@ import {
 import { activeDesktopConnectionKey, reconnectActiveDesktop } from '../connectivity/reconnectActiveDesktop';
 import { useHostStore } from '../store/hostStore';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
+import { useCloudAccountStore } from '../cloud/cloudAccountStore';
+import { parseCloudPiSessionId } from '../cloud/cloudPiRuntime';
+import { projectCloudAgentEntry } from '../cloud/cloudAppEntry';
+import { mobileAgentKey } from '../cloud/mobileAgentAdapter';
 import { loadGeneralSettings } from '../settings/generalSettings';
 import { loadLastOpenedSession, type LastOpenedSession } from '../session/lastOpenedSession';
 import { fetchLatestRelease } from '../update/appUpdate';
@@ -52,6 +56,42 @@ export const useAppBootstrap = (postFrameReady: boolean): LastOpenedSession | nu
     // Restore the authorization and intent without opening a transport.
     void restoreDesktopConnection().catch(() => undefined);
   }, [postFrameReady]);
+
+  const pendingCloud = bootstrap?.pendingCloudAgentRestore;
+  const [cloudRestore, setCloudRestore] = useState<LastOpenedSession | null>(null);
+  useEffect(() => {
+    if (!postFrameReady || !pendingCloud?.cloudAccountId) return;
+    const { sessionId, cloudAccountId } = pendingCloud;
+    if (parseCloudPiSessionId(sessionId)?.accountId !== cloudAccountId) return;
+    let cancelled = false;
+    const current = () => {
+      const { account, status } = useCloudAccountStore.getState();
+      return !cancelled && status === 'signed_in' && account?.id === cloudAccountId;
+    };
+    // Resolve the stored account, selection and thread, in that order. Never
+    // replace a missing old binding with another service's same-named thread.
+    (async () => {
+      await useCloudAccountStore.getState().initialize();
+      if (!current()) return;
+      const directory = await runtimeRegistry.refreshCloudPiAgents(true);
+      if (!current() || directory.status !== 'ready' || directory.accountId !== cloudAccountId) return;
+      const runtime = runtimeRegistry.runtimeForSession(sessionId, 'cloud-pi');
+      if (!runtime.mobileAdapter || !runtime.getSession) return;
+      const entry = directory.agents.find(item =>
+        runtimeRegistry.cloudPiRuntimeFor(mobileAgentKey(item)) === runtime,
+      );
+      if (!entry) return;
+      const thread = await runtime.getSession(sessionId);
+      if (!current() || thread.id !== sessionId ||
+          runtimeRegistry.runtimeForSession(sessionId, 'cloud-pi') !== runtime) return;
+      setCloudRestore({
+        ...pendingCloud, title: thread.title, providerName: projectCloudAgentEntry(entry).title,
+      });
+    })().catch(() => {
+      // Keep the session list usable. The application slot offers manual retry.
+    });
+    return () => { cancelled = true; };
+  }, [pendingCloud, postFrameReady]);
 
   const pendingRemoteRestore = bootstrap?.pendingRemoteRestore ?? null;
   const mode = useDesktopConnectionStore(state => state.mode);
@@ -104,5 +144,5 @@ export const useAppBootstrap = (postFrameReady: boolean): LastOpenedSession | nu
     return () => { cancelled = true; };
   }, [postFrameReady, bootstrap]);
 
-  return bootstrap?.restoreTarget ?? (remoteRestore?.key === currentKey ? remoteRestore.target : null);
+  return bootstrap?.restoreTarget ?? cloudRestore ?? (remoteRestore?.key === currentKey ? remoteRestore.target : null);
 };

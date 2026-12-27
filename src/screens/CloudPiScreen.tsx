@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -29,6 +29,8 @@ import {
   CLOUD_APP_ENTRY_FALLBACK_NAME,
   projectCloudAgentEntry,
 } from '../cloud/cloudAppEntry';
+import { useCloudAccountStore } from '../cloud/cloudAccountStore';
+import { mobileAgentKey } from '../cloud/mobileAgentAdapter';
 import { runtimeRegistry } from '../runtime/runtimeRegistry';
 import { SettingsPageHeader } from '../settings/SettingsPageHeader';
 import { useTheme } from '../theme/ThemeContext';
@@ -52,15 +54,27 @@ const errorCode = (error: unknown): string | null =>
     ? (error as { code: string }).code
     : null;
 
-/**
- * Cloud-pi screen for one discovered cloud agent. Logging in with Mira ID is
- * enough: connected cloud-pi servers appear in the drawer and this screen reads
- * sessions / memory for the selected server, with no authorization step.
- */
 export function CloudPiScreen() {
+  const { params } = useRoute<CloudPiRoute>();
+  const currentAccount = useCloudAccountStore(state =>
+    state.status === 'signed_in' ? state.account?.id : undefined,
+  );
+  return (
+    <CloudAppThreads
+      key={JSON.stringify([currentAccount, params?.accountId, params?.bindingKey])}
+      bindingKey={params?.accountId === currentAccount ? params?.bindingKey : undefined}
+      accountId={currentAccount}
+    />
+  );
+}
+
+function CloudAppThreads({ bindingKey, accountId }: {
+  bindingKey?: string;
+  accountId?: string;
+}) {
   const navigation = useNavigation<Navigate>();
-  const route = useRoute<CloudPiRoute>();
-  const requestedAppId = route.params?.appId;
+  const generation = useRef(0);
+  const focused = useRef(false);
   const { colors } = useTheme();
   const [agentsState, setAgentsState] = useState<CloudPiAgentsState | null>(null);
   const [agentsLoading, setAgentsLoading] = useState(true);
@@ -74,20 +88,16 @@ export function CloudPiScreen() {
   const [busyAction, setBusyAction] = useState<'create' | 'delete' | null>(null);
   const appStateRef = useRef(AppState.currentState);
 
-  const selectedAgent =
-    agentsState?.status === 'ready'
-      ? agentsState.agents.find(
-          agent => agent.definition.appId === requestedAppId,
-        ) ??
-        (requestedAppId === undefined ? agentsState.agents[0] : undefined)
-      : undefined;
-  const selectedAppId = selectedAgent?.definition.appId;
+  const runtime = useSyncExternalStore(
+    runtimeRegistry.subscribeCloudPiBinding,
+    () => bindingKey ? runtimeRegistry.cloudPiRuntimeFor(bindingKey) : null,
+  );
+  const selectedAgent = runtime && agentsState?.status === 'ready'
+    ? agentsState.agents.find(entry => mobileAgentKey(entry) === bindingKey)
+    : undefined;
   const appTitle = selectedAgent
     ? projectCloudAgentEntry(selectedAgent).title
     : CLOUD_APP_ENTRY_FALLBACK_NAME;
-  const runtime = selectedAppId
-    ? runtimeRegistry.cloudPiRuntimeFor(selectedAppId)
-    : null;
 
   const clearAgentData = useCallback(() => {
     setSessions([]);
@@ -96,109 +106,112 @@ export function CloudPiScreen() {
     setMemoryError(null);
   }, []);
 
-  const loadAgentData = useCallback(
-    async (agentRuntime: CloudPiRuntime) => {
-      setSessionsLoading(true);
-      setMemoryLoading(true);
-      setSessionsError(null);
-      setMemoryError(null);
-      const [sessionResult, memoryResult] = await Promise.allSettled([
-        agentRuntime.listSessions(),
-        agentRuntime.listMemory(200),
-      ]);
-      const accessFailure = [sessionResult, memoryResult].find(
-        (result): result is PromiseRejectedResult =>
-          result.status === 'rejected' && isCloudPiAccessError(result.reason),
-      );
-      if (accessFailure) {
-        const message = errorMessage(
-          accessFailure.reason,
-          '无法读取烤派数据，请稍后重试。',
-        );
-        const code = errorCode(accessFailure.reason);
+  const loadMemory = useCallback(async (agentRuntime: CloudPiRuntime) => {
+    const id = generation.current;
+    if (!agentRuntime.mobileAdapter.memory) return;
+    setMemoryLoading(true);
+    setMemoryError(null);
+    try {
+      const entries = await agentRuntime.listMemory(200);
+      if (generation.current === id) setMemory(entries);
+    } catch (error) {
+      if (generation.current !== id) return;
+      setMemory([]);
+      const code = errorCode(error);
+      if (code === 'CLOUD_PI_SIGNED_OUT' || code === 'CLOUD_PI_AUTHORIZATION_REVOKED') {
         clearAgentData();
-        if (code === 'CLOUD_PI_SIGNED_OUT') {
-          setAgentsState({ status: 'signed_out', message });
-        } else {
-          setAgentsState({ status: 'unavailable', message, retryable: false });
-        }
-        setSessionsLoading(false);
-        setMemoryLoading(false);
+        setAgentsState(code === 'CLOUD_PI_SIGNED_OUT'
+          ? { status: 'signed_out', message: '请重新登录 Mira Cloud。' }
+          : { status: 'unavailable', message: '请返回侧栏重新选择应用。', retryable: false });
         return;
       }
-      if (sessionResult.status === 'fulfilled') {
-        setSessions(sessionResult.value);
-      } else {
-        setSessions([]);
-        setSessionsError(
-          errorMessage(sessionResult.reason, '无法加载会话，请稍后重试。'),
-        );
+      setMemoryError('暂时无法读取记忆，请稍后重试。');
+    } finally {
+      if (generation.current === id) setMemoryLoading(false);
+    }
+  }, [clearAgentData]);
+
+  const loadAgentData = useCallback(
+    async (agentRuntime: CloudPiRuntime, current: () => boolean) => {
+      setSessionsLoading(true);
+      setSessionsError(null);
+      try {
+        const threads = await agentRuntime.listSessions();
+        if (!current()) return;
+        setSessions(threads);
+        // Optional memory cannot delay thread navigation or invalidate a successful list.
+        if (agentRuntime.mobileAdapter.memory) loadMemory(agentRuntime);
+      } catch (error) {
+        if (!current()) return;
+        clearAgentData();
+        const message = errorMessage(error, '无法加载会话，请稍后重试。');
+        if (!isCloudPiAccessError(error)) {
+          setSessionsError(message);
+          return;
+        }
+        const code = errorCode(error);
+        setAgentsState(code === 'CLOUD_PI_SIGNED_OUT'
+          ? { status: 'signed_out', message }
+          : { status: 'unavailable', message, retryable: code === 'CLOUD_PI_CATALOG_UNAVAILABLE' });
+      } finally {
+        if (current()) setSessionsLoading(false);
       }
-      if (memoryResult.status === 'fulfilled') {
-        setMemory(memoryResult.value);
-      } else {
-        setMemory([]);
-        setMemoryError(
-          errorMessage(memoryResult.reason, '无法加载记忆，请稍后重试。'),
-        );
-      }
-      setSessionsLoading(false);
-      setMemoryLoading(false);
     },
-    [clearAgentData],
+    [clearAgentData, loadMemory],
   );
 
   const refreshAgents = useCallback(
     async (force = false) => {
+      const id = ++generation.current;
+      const current = () => generation.current === id;
+      if (!bindingKey || !accountId) {
+        setAgentsState(accountId
+          ? { status: 'unavailable', message: '请返回侧栏重新选择应用。', retryable: false }
+          : { status: 'signed_out', message: '请登录 Mira Cloud' });
+        setAgentsLoading(false);
+        return;
+      }
       setAgentsLoading(true);
       setScreenMessage(null);
       try {
         const next = await runtimeRegistry.refreshCloudPiAgents(force);
+        if (!current()) return;
         setAgentsState(next);
         if (next.status !== 'ready') {
           clearAgentData();
           return;
         }
-        const agent =
-          next.agents.find(
-            entry => entry.definition.appId === requestedAppId,
-          ) ??
-          (requestedAppId === undefined ? next.agents[0] : undefined);
-        if (!agent) {
+        const matches = next.agents.filter(entry => mobileAgentKey(entry) === bindingKey);
+        const agentRuntime = runtimeRegistry.cloudPiRuntimeFor(bindingKey);
+        if (next.accountId !== accountId || matches.length !== 1 || !agentRuntime) {
           clearAgentData();
-          setScreenMessage('未找到该烤派，可能已下线；请返回左侧栏重新选择。');
+          setScreenMessage('应用已变更，请返回侧栏重新选择。');
           return;
         }
-        const agentRuntime = runtimeRegistry.cloudPiRuntimeFor(
-          agent.definition.appId,
-        );
-        if (!agentRuntime) {
-          clearAgentData();
-          setAgentsState({
-            status: 'unavailable',
-            message: '烤派运行时尚未就绪，请稍后重试。',
-            retryable: true,
-          });
-          return;
-        }
-        await loadAgentData(agentRuntime);
+        await loadAgentData(agentRuntime, current);
       } catch (error) {
+        if (!current()) return;
         setAgentsState({
           status: 'unavailable',
-          message: errorMessage(error, '无法读取烤派列表，请稍后重试。'),
+          message: errorMessage(error, '无法读取云端应用列表，请稍后重试。'),
           retryable: true,
         });
         clearAgentData();
       } finally {
-        setAgentsLoading(false);
+        if (current()) setAgentsLoading(false);
       }
     },
-    [clearAgentData, loadAgentData, requestedAppId],
+    [accountId, bindingKey, clearAgentData, loadAgentData],
   );
 
   useFocusEffect(
     useCallback(() => {
+      focused.current = true;
       void refreshAgents(true);
+      return () => {
+        focused.current = false;
+        generation.current++;
+      };
     }, [refreshAgents]),
   );
 
@@ -206,7 +219,7 @@ export function CloudPiScreen() {
     const subscription = AppState.addEventListener('change', nextState => {
       const previous = appStateRef.current;
       appStateRef.current = nextState;
-      if (nextState === 'active' && previous !== 'active') {
+      if (focused.current && nextState === 'active' && previous !== 'active') {
         void refreshAgents(true);
       }
     });
@@ -217,37 +230,41 @@ export function CloudPiScreen() {
     navigation.navigate('CloudAccount');
   }, [navigation]);
 
-  const handleCreateConversation = useCallback(async () => {
-    if (busyAction !== null || !selectedAppId) return;
-    setBusyAction('create');
-    try {
-      const session = await runtimeRegistry.createCloudPiSession(selectedAppId);
-      setSessions(previous => [session, ...previous]);
+  const isActive = useCallback(() => Boolean(
+    focused.current && bindingKey && runtime && runtimeRegistry.cloudPiRuntimeFor(bindingKey) === runtime,
+  ), [bindingKey, runtime]);
+
+  const openConversation = useCallback(
+    (session: Session) => {
+      if (!isActive()) return;
       navigation.navigate('Chat', {
         sessionId: session.id,
         title: session.title,
         source: 'cloud-pi',
+        cloudAccountId: accountId,
+        providerName: appTitle,
       });
+    },
+    [accountId, appTitle, isActive, navigation],
+  );
+
+  const handleCreateConversation = useCallback(async () => {
+    if (busyAction !== null || !bindingKey || !isActive()) return;
+    setBusyAction('create');
+    try {
+      const session = await runtimeRegistry.createCloudPiSession(bindingKey);
+      if (!isActive()) return;
+      setSessions(previous => [session, ...previous]);
+      openConversation(session);
     } catch (error) {
-      Alert.alert(
+      if (isActive()) Alert.alert(
         '无法新建对话',
-        errorMessage(error, '请检查烤派连接和网络后重试。'),
+        errorMessage(error, '请检查网络后重试。'),
       );
     } finally {
       setBusyAction(null);
     }
-  }, [busyAction, navigation, selectedAppId]);
-
-  const openConversation = useCallback(
-    (session: Session) => {
-      navigation.navigate('Chat', {
-        sessionId: session.id,
-        title: session.title,
-        source: 'cloud-pi',
-      });
-    },
-    [navigation],
-  );
+  }, [bindingKey, busyAction, isActive, openConversation]);
 
   const deleteConversation = useCallback(
     (session: Session) => {
@@ -260,6 +277,7 @@ export function CloudPiScreen() {
             text: '删除',
             style: 'destructive',
             onPress: () => {
+              if (!isActive()) return;
               setBusyAction('delete');
               void runtimeRegistry
                 .runtimeForSession(session.id, 'cloud-pi')
@@ -281,7 +299,7 @@ export function CloudPiScreen() {
         ],
       );
     },
-    [],
+    [isActive],
   );
 
   const deleteMemory = useCallback(
@@ -295,11 +313,9 @@ export function CloudPiScreen() {
             text: '删除',
             style: 'destructive',
             onPress: () => {
-              if (!selectedAppId) return;
-              const agentRuntime = runtimeRegistry.cloudPiRuntimeFor(selectedAppId);
-              if (!agentRuntime) return;
+              if (!isActive() || !runtime?.mobileAdapter.memory) return;
               setBusyAction('delete');
-              void agentRuntime
+              runtime
                 .deleteMemory(entry.memoryId)
                 .then(() => {
                   setMemory(previous =>
@@ -318,7 +334,7 @@ export function CloudPiScreen() {
         ],
       );
     },
-    [appTitle, selectedAppId],
+    [appTitle, isActive, runtime],
   );
 
   const renderState = () => {
@@ -327,7 +343,7 @@ export function CloudPiScreen() {
         <View style={styles.stateBox}>
           <ActivityIndicator color={colors.primary} />
           <Text style={[styles.stateBody, { color: colors.text.soft }]}>
-            正在读取烤派…
+            正在读取云端应用…
           </Text>
         </View>
       );
@@ -342,7 +358,7 @@ export function CloudPiScreen() {
             </Text>
           </View>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            {appTitle} 使用 Mira ID 账号自动发现。请先登录 Mira Cloud，登录后会自动识别已接入的烤派。
+            请登录 Mira Cloud 查看已接入的应用。
           </Text>
           <PrimaryButton
             label="登录 Mira Cloud"
@@ -357,33 +373,33 @@ export function CloudPiScreen() {
       return (
         <View style={[styles.card, { backgroundColor: colors.bg.card }]}>
           <Text style={[styles.cardTitle, { color: colors.text.ink }]}>
-            尚未接入烤派
+            尚未接入云端应用
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            当前 Mira ID 账号下没有已接入的烤派。有 cloud-pi 接入 Cloud Auth 后，左侧栏会自动出现烤派入口。
+            请返回侧栏查看当前账号可用的应用。
           </Text>
           <SecondaryButton
             label="重新读取"
-            accessibilityLabel="重新读取烤派"
+            accessibilityLabel="重新读取云端应用"
             onPress={() => void refreshAgents(true)}
             colors={colors}
           />
         </View>
       );
     }
-    if (agentsState?.status === 'unavailable') {
+    if (agentsState?.status === 'unavailable' || agentsState?.status === 'incompatible') {
       return (
         <View style={[styles.card, { backgroundColor: colors.bg.card }]}>
           <Text style={[styles.cardTitle, { color: colors.status.error }]}>
-            无法读取烤派
+            无法读取云端应用
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
             {agentsState.message}
           </Text>
-          {agentsState.retryable ? (
+          {agentsState.status === 'incompatible' || agentsState.retryable ? (
             <PrimaryButton
               label="重试"
-              accessibilityLabel="重试读取烤派"
+              accessibilityLabel="重试读取云端应用"
               onPress={() => void refreshAgents(true)}
               colors={colors}
             />
@@ -392,18 +408,18 @@ export function CloudPiScreen() {
       );
     }
     if (agentsState?.status !== 'ready') return null;
-    if (!selectedAgent || !selectedAppId || !runtime) {
+    if (!selectedAgent || !runtime || screenMessage) {
       return (
         <View style={[styles.card, { backgroundColor: colors.bg.card }]}>
           <Text style={[styles.cardTitle, { color: colors.status.error }]}>
-            烤派不可用
+            云端应用不可用
           </Text>
           <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            {screenMessage ?? '未找到该烤派，可能已下线；请返回左侧栏重新选择。'}
+            {screenMessage ?? '请返回侧栏重新选择应用。'}
           </Text>
           <SecondaryButton
             label="重新读取"
-            accessibilityLabel="重新读取烤派"
+            accessibilityLabel="重新读取云端应用"
             onPress={() => void refreshAgents(true)}
             colors={colors}
           />
@@ -420,9 +436,6 @@ export function CloudPiScreen() {
               {appTitle}
             </Text>
           </View>
-          <Text style={[styles.cardBody, { color: colors.text.soft }]}>
-            已通过 Mira ID 自动接入。多轮对话保存上下文，跨会话长期记忆可在下方查看和删除。
-          </Text>
           <PrimaryButton
             label={busyAction === 'create' ? '正在新建…' : '新建对话'}
             accessibilityLabel="新建对话"
@@ -510,68 +523,72 @@ export function CloudPiScreen() {
           ))
         )}
 
-        <View style={styles.sectionHeader}>
-          <Text style={[styles.sectionTitle, { color: colors.text.ink }]}>
-            跨会话记忆
-          </Text>
-        </View>
-        <Text style={[styles.sectionHint, { color: colors.text.soft }]}>
-          {appTitle} 会在后续对话中按需召回这些记忆。删除后不再召回。
-        </Text>
-        {memoryLoading ? (
-          <View style={styles.stateBox}>
-            <ActivityIndicator color={colors.primary} />
-            <Text style={[styles.stateBody, { color: colors.text.soft }]}>
-              正在加载记忆…
+        {runtime.mobileAdapter.memory ? (
+          <>
+            <View style={styles.sectionHeader}>
+              <Text style={[styles.sectionTitle, { color: colors.text.ink }]}>
+                跨会话记忆
+              </Text>
+            </View>
+            <Text style={[styles.sectionHint, { color: colors.text.soft }]}>
+              {appTitle} 会在后续对话中按需召回这些记忆。删除后不再召回。
             </Text>
-          </View>
-        ) : memoryError ? (
-          <View style={[styles.inlineError, { backgroundColor: colors.status.errorBg }]}>
-            <Text style={[styles.cardBody, { color: colors.status.error }]}>
-              {memoryError}
-            </Text>
-            <SecondaryButton
-              label="重试"
-              accessibilityLabel="重试加载记忆"
-              onPress={() => void refreshAgents(true)}
-              colors={colors}
-            />
-          </View>
-        ) : memory.length === 0 ? (
-          <Text style={[styles.emptyText, { color: colors.text.soft }]}>
-            还没有可查看的记忆。
-          </Text>
-        ) : (
-          memory.map(entry => (
-            <View
-              key={entry.memoryId}
-              style={[styles.memoryRow, { backgroundColor: colors.bg.card }]}
-            >
-              <View style={styles.rowText}>
-                <Text style={[styles.rowTitle, { color: colors.text.base }]}>
-                  {entry.content}
-                </Text>
-                {entry.tags.length > 0 ? (
-                  <Text style={[styles.rowDetail, { color: colors.text.soft }]}>
-                    {entry.tags.join(' · ')}
-                  </Text>
-                ) : null}
-                <Text style={[styles.rowDetail, { color: colors.text.soft }]}>
-                  最近使用：{formatTimestamp(entry.lastUsedAt)}
+            {memoryLoading ? (
+              <View style={styles.stateBox}>
+                <ActivityIndicator color={colors.primary} />
+                <Text style={[styles.stateBody, { color: colors.text.soft }]}>
+                  正在加载记忆…
                 </Text>
               </View>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="删除这条记忆"
-                disabled={busyAction !== null}
-                onPress={() => deleteMemory(entry)}
-                style={styles.deleteButton}
-              >
-                <Trash2 size={18} color={colors.status.error} strokeWidth={1.9} />
-              </Pressable>
-            </View>
-          ))
-        )}
+            ) : memoryError ? (
+              <View style={[styles.inlineError, { backgroundColor: colors.status.errorBg }]}>
+                <Text style={[styles.cardBody, { color: colors.status.error }]}>
+                  {memoryError}
+                </Text>
+                <SecondaryButton
+                  label="重试"
+                  accessibilityLabel="重试加载记忆"
+                  onPress={() => loadMemory(runtime)}
+                  colors={colors}
+                />
+              </View>
+            ) : memory.length === 0 ? (
+              <Text style={[styles.emptyText, { color: colors.text.soft }]}>
+                还没有可查看的记忆。
+              </Text>
+            ) : (
+              memory.map(entry => (
+                <View
+                  key={entry.memoryId}
+                  style={[styles.memoryRow, { backgroundColor: colors.bg.card }]}
+                >
+                  <View style={styles.rowText}>
+                    <Text style={[styles.rowTitle, { color: colors.text.base }]}>
+                      {entry.content}
+                    </Text>
+                    {entry.tags.length > 0 ? (
+                      <Text style={[styles.rowDetail, { color: colors.text.soft }]}>
+                        {entry.tags.join(' · ')}
+                      </Text>
+                    ) : null}
+                    <Text style={[styles.rowDetail, { color: colors.text.soft }]}>
+                      最近使用：{formatTimestamp(entry.lastUsedAt)}
+                    </Text>
+                  </View>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="删除这条记忆"
+                    disabled={busyAction !== null}
+                    onPress={() => deleteMemory(entry)}
+                    style={styles.deleteButton}
+                  >
+                    <Trash2 size={18} color={colors.status.error} strokeWidth={1.9} />
+                  </Pressable>
+                </View>
+              ))
+            )}
+          </>
+        ) : null}
       </View>
     );
   };

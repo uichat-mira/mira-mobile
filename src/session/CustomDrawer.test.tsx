@@ -26,15 +26,20 @@ jest.mock('../cloud/cloudAuthService', () => ({
 
 const mockNavigate = jest.fn();
 const mockResolveAgents = jest.fn();
+let mockSelectedKey: string | undefined;
+const mockClearAgents = jest.fn(() => { mockSelectedKey = undefined; });
+const mockValues = new Map<string, string>();
+
+jest.mock('../cloud/secureStorage', () => ({
+  ...jest.requireActual('../cloud/secureStorage'),
+  requireNativeSecureCredentialModule: () => ({
+    get: async (key: string) => mockValues.get(key) ?? null,
+    set: async (key: string, value: string) => { mockValues.set(key, value); },
+  }),
+}));
 
 jest.mock('@react-navigation/native', () => ({
   useNavigation: () => ({ navigate: mockNavigate, goBack: jest.fn() }),
-}));
-
-jest.mock('../cloud/cloudPiCredentials', () => ({
-  cloudPiCredentialBroker: {
-    resolveAgents: (...args: unknown[]) => mockResolveAgents(...args),
-  },
 }));
 
 jest.mock('../screens/pluginBrandIcon', () => ({
@@ -68,6 +73,18 @@ jest.mock('../settings/generalSettings', () => ({
 jest.mock('../runtime/runtimeRegistry', () => ({
   runtimeRegistry: {
     listSessions: () => mockListSessions(),
+    clearCloudPiAgents: () => mockClearAgents(),
+    cloudPiRuntimeFor: (key: string) => key === mockSelectedKey ? {} : null,
+    refreshCloudPiAgents: async (force: boolean) => {
+      const state = await mockResolveAgents(force);
+      if (state?.status === 'ready') {
+        const { getSelectedCloudAgent } = require('../cloud/cloudAgentSelection');
+        const { mobileAgentKey } = require('../cloud/mobileAgentAdapter');
+        const entry = await getSelectedCloudAgent(state.accountId, state.agents);
+        mockSelectedKey = entry && mobileAgentKey(entry);
+      }
+      return state;
+    },
   },
 }));
 
@@ -393,6 +410,9 @@ describe('CustomDrawer cloud application entries', () => {
   });
 
   beforeEach(() => {
+    mockValues.clear();
+    mockSelectedKey = undefined;
+    mockClearAgents.mockClear();
     mockNavigate.mockReset();
     mockResolveAgents.mockReset();
     mockListSessions.mockReset();
@@ -430,7 +450,7 @@ describe('CustomDrawer cloud application entries', () => {
     await act(async () => tree.unmount());
   });
 
-  it('shows one 烤派 entry per connected server with catalog avatar and opens that server', async () => {
+  it('shows a single branded app with catalog avatar and opens that server', async () => {
     const iconDataUri = 'data:image/png;base64,iVBORw0KGgo=';
     jest.mocked(loadPluginBrandIcon).mockResolvedValue(iconDataUri);
     mockResolveAgents.mockResolvedValue(
@@ -445,8 +465,7 @@ describe('CustomDrawer cloud application entries', () => {
     const onClose = jest.fn();
     const tree = await renderDrawer(onClose);
 
-    expect(collectText(tree)).toContain('烤派');
-    expect(collectText(tree)).not.toContain('Mira Cloud Pi');
+    expect(collectText(tree)).toContain('Mira Cloud Pi');
     expect(collectText(tree)).not.toContain('云 Pi');
     expect(loadPluginBrandIcon).toHaveBeenCalledWith('https://app.example/icon.png');
     const avatar = tree.root.findAllByType(Image).find(
@@ -456,41 +475,58 @@ describe('CustomDrawer cloud application entries', () => {
 
     const entry = tree.root.findAll(
       node =>
-        node.props.accessibilityLabel === '烤派' &&
+        node.props.accessibilityLabel === 'Mira Cloud Pi' &&
         typeof node.props.onPress === 'function',
     )[0];
     await act(async () => entry.props.onPress());
 
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(mockNavigate).toHaveBeenCalledWith('CloudPi', {
-      appId: 'app-cloud-pi-6260381',
+      accountId: 'account-alice',
+      bindingKey: JSON.stringify(['app-cloud-pi-6260381', 'conversation', 'https://pi.example/v1']),
     });
     await act(async () => tree.unmount());
   });
 
-  it('renders two 烤派 entries when two cloud-pi servers are connected', async () => {
-    mockResolveAgents.mockResolvedValue(
-      ready([
-        agentEntry('app-cloud-pi-0001', 'Mira Cloud Pi'),
-        agentEntry('app-cloud-pi-0002', 'Mira Cloud Pi'),
-      ]),
-    );
-    const tree = await renderDrawer();
-    const entries = tree.root.findAll(
-      node =>
-        node.props.accessibilityLabel === '烤派' &&
-        typeof node.props.onPress === 'function',
-    );
-    expect(entries).toHaveLength(2);
+  const press = async (tree: ReactTestRenderer, label: string) => {
+    const button = tree.root.findAll(node =>
+      node.props.accessibilityLabel === label && typeof node.props.onPress === 'function',
+    )[0];
+    await act(async () => button.props.onPress());
+  };
 
-    await act(async () => entries[0].props.onPress());
-    await act(async () => entries[1].props.onPress());
-    expect(mockNavigate).toHaveBeenNthCalledWith(1, 'CloudPi', {
-      appId: 'app-cloud-pi-0001',
+  it('offers one chooser and changes apps in the same row', async () => {
+    mockResolveAgents.mockResolvedValue(ready([agentEntry('a', '云笺'), agentEntry('b', '松墨')]));
+    const tree = await renderDrawer();
+    expect(collectText(tree).filter(text => text === '选择云端应用')).toHaveLength(1);
+    expect(collectText(tree)).not.toContain('云笺');
+    await press(tree, '选择云端应用');
+    await press(tree, '松墨');
+    expect(mockNavigate).toHaveBeenLastCalledWith('CloudPi', {
+      accountId: 'account-alice',
+      bindingKey: JSON.stringify(['b', 'conversation', 'https://pi.example/v1']),
     });
-    expect(mockNavigate).toHaveBeenNthCalledWith(2, 'CloudPi', {
-      appId: 'app-cloud-pi-0002',
+    expect(collectText(tree)).toContain('松墨');
+    await press(tree, '切换云端应用');
+    await press(tree, '云笺');
+    expect(mockClearAgents).toHaveBeenCalledTimes(2);
+    expect(collectText(tree)).toContain('云笺');
+    expect(mockNavigate).toHaveBeenLastCalledWith('CloudPi', {
+      accountId: 'account-alice',
+      bindingKey: JSON.stringify(['a', 'conversation', 'https://pi.example/v1']),
     });
+    await act(async () => tree.unmount());
+  });
+
+  it.each([
+    ['incompatible', '云端应用协议不兼容，重试'],
+    ['unavailable', '云端应用加载失败，重试'],
+  ])('allows explicit retry after %s', async (status, label) => {
+    mockResolveAgents.mockResolvedValueOnce({ status }).mockResolvedValue(ready([agentEntry('a', '云笺')]));
+    const tree = await renderDrawer();
+    await press(tree, label);
+    expect(collectText(tree)).toContain('云笺');
+    expect(mockNavigate).not.toHaveBeenCalled();
     await act(async () => tree.unmount());
   });
 
@@ -524,7 +560,7 @@ describe('CustomDrawer cloud application entries', () => {
         ready([agentEntry('app-cloud-pi-0002', 'Mira Cloud Pi')]),
       );
     const tree = await renderDrawer();
-    expect(collectText(tree)).not.toContain('烤派');
+    expect(collectText(tree)).not.toContain('Mira Cloud Pi');
 
     await act(async () => {
       listener?.('background');
@@ -536,7 +572,7 @@ describe('CustomDrawer cloud application entries', () => {
     });
 
     expect(mockResolveAgents).toHaveBeenLastCalledWith(true);
-    expect(collectText(tree)).toContain('烤派');
+    expect(collectText(tree)).toContain('Mira Cloud Pi');
     await act(async () => tree.unmount());
   });
 });

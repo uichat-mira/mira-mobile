@@ -85,28 +85,27 @@ export const getChatHistoryErrorMessage = (error: unknown): string => {
   return '无法加载聊天记录，请稍后重试';
 };
 
-/** Pi-specific copy: a short-ticket rejection is fixed by re-authorization. */
-export const getCloudPiHistoryErrorMessage = (error: unknown): string => {
+export const getCloudAgentHistoryErrorMessage = (error: unknown): string => {
   if (error instanceof RemoteHostError) {
+    if (error.code === 'CLOUD_PI_SIGNED_OUT') {
+      return '请先登录 Mira ID 后再查看会话';
+    }
+    if (error.code === 'CLOUD_PI_NOT_BOUND' || error.code === 'CLOUD_PI_AUTHORIZATION_REVOKED') {
+      return '此应用已不可用，请返回云端应用入口重新选择';
+    }
     if (error.status === 401 || error.status === 403) {
-      return '烤派授权已失效，请重新完成授权后查看会话';
+      return '云端应用授权已失效，请在 Mira ID 检查授权';
     }
     if (error.status === 404) {
-      return '这个烤派会话已不存在或无法访问';
+      return '这个云端会话已不存在或无法访问';
     }
     if (error.code === 'NETWORK_ERROR') {
-      return '无法连接烤派，请检查网络后重试';
-    }
-    if (error.code === 'CLOUD_PI_SIGNED_OUT') {
-      return '请先登录 Mira Cloud 账号后再查看烤派会话';
-    }
-    if (error.code === 'CLOUD_PI_NOT_BOUND') {
-      return '尚未完成烤派授权，请返回烤派入口重新授权';
+      return '无法连接云端应用，请检查网络后重试';
     }
     if (error.message) return error.message;
   }
 
-  return '无法加载烤派聊天记录，请稍后重试';
+  return '无法加载云端聊天记录，请稍后重试';
 };
 
 export const getChatSendErrorMessage = (

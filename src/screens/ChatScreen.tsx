@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -52,7 +52,7 @@ import { fontSize, radius, sizing, spacing } from '../theme/tokens';
 import { ConversationMenu } from '../chat/ConversationMenu';
 import { localRetryInteraction } from '../chat/localRetryInteraction';
 import { ChatComposer, type HoldDraftSelection } from '../chat/ChatComposer';
-import type { ChatAttachment } from '../chat/chatAttachment';
+import { formatAttachmentSize, type ChatAttachment } from '../chat/chatAttachment';
 import type { ComposerAttachmentUpload } from '../chat/attachmentUpload';
 import {
   composerModelId,
@@ -84,7 +84,7 @@ import { lightImpact } from '../haptics/haptics';
 import type { ToolApprovalDecision } from '../tools/toolGatewayClient';
 import {
   getChatHistoryErrorMessage,
-  getCloudPiHistoryErrorMessage,
+  getCloudAgentHistoryErrorMessage,
   readCanonicalSessionTitle,
   localTurnMessage,
   readLocalSessionTitle,
@@ -191,6 +191,20 @@ function ChatSession({ params, hostMessages }: {
     cloudAccountStatus === 'signed_in' &&
     Boolean(cloudAccountId) && cloudAccountId === activeCloudAccountId
   );
+  // Navigation can unmount a thread while a picker, upload or stream is in flight.
+  // An old callback must never act on the next account's binding.
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const ownsCloudThread = useCallback(() => {
+    if (!isCloudPi) return true;
+    const current = useCloudAccountStore.getState();
+    return mounted.current && current.status === 'signed_in' &&
+      !!cloudAccountId && current.account?.id === cloudAccountId &&
+      runtimeRegistry.runtimeForSession(sessionId, 'cloud-pi') === runtime;
+  }, [cloudAccountId, isCloudPi, runtime, sessionId]);
   const supportsLocalAgent = isLocalProvider && runtime.supportsAgent === true;
   const controls = useComposerControls(runtime, sessionId);
   const { strength: agentStrength, setStrength: setAgentStrength, refresh: refreshComposer, mutationPending: composerMutationPending } = controls;
@@ -198,18 +212,20 @@ function ChatSession({ params, hostMessages }: {
   const selectedModel = controls.models.find(option => option.selected);
   const selectedLocalModel =
     selectedModel && !('id' in selectedModel) ? selectedModel : null;
-  const cloudPiSelectedSupportsVision =
-    composerModelSupportsVision(selectedModel);
-  const cloudPiImageAttachmentEnabled =
-    !isCloudPi ||
-    (controls.modelsReady && cloudPiSelectedSupportsVision === true);
-  const cloudPiImageAttachmentDisabledReason = !isCloudPi
+  const adapter = isCloudPi ? runtime.mobileAdapter : undefined;
+  const canUpload = adapter?.attachments === true && !!runtime.uploadAttachment;
+  const imageAttachmentEnabled =
+    !isCloudPi || (canUpload && controls.modelsReady &&
+      composerModelSupportsVision(selectedModel) === true);
+  const imageAttachmentDisabledReason = !isCloudPi
     ? null
-    : !controls.modelsReady
-      ? '暂时无法确认当前模型是否支持图片，请先刷新模型'
-      : !selectedModel
-        ? '当前会话模型不在可用列表中，请重新选择模型'
-        : '当前模型不支持图片，请切换到支持视觉的模型';
+    : !controls.supportsModels
+      ? '此应用未提供图片能力'
+      : !controls.modelsReady
+        ? '暂时无法确认当前模型是否支持图片，请先刷新模型'
+        : !selectedModel
+          ? '当前会话模型不在可用列表中，请重新选择模型'
+          : '当前模型不支持图片，请切换到支持视觉的模型';
   useFocusEffect(useCallback(() => { void refreshComposer(); }, [refreshComposer]));
 
   const clearUpload = useCallback((attachmentId: string) => {
@@ -225,7 +241,7 @@ function ChatSession({ params, hostMessages }: {
 
   const startAttachmentUpload = useCallback(
     (attachment: ChatAttachment) => {
-      if (!isCloudPi || !runtime.uploadAttachment) return;
+      if (!canUpload || !runtime.uploadAttachment || !ownsCloudThread()) return;
       uploadControllers.current.get(attachment.id)?.abort();
       const controller = new AbortController();
       uploadControllers.current.set(attachment.id, controller);
@@ -303,7 +319,7 @@ function ChatSession({ params, hostMessages }: {
           }
         });
     },
-    [isCloudPi, runtime, sessionId],
+    [canUpload, ownsCloudThread, runtime, sessionId],
   );
 
   const removeAttachment = useCallback(
@@ -399,9 +415,10 @@ function ChatSession({ params, hostMessages }: {
   }, [runtime, sessionId]);
 
   const refreshSessionTitle = useCallback(async () => {
+    if (!ownsCloudThread()) return;
     if (isLocalProvider || isCloudPi) {
       const localTitle = await readLocalSessionTitle(runtime, sessionId);
-      if (localTitle !== null) {
+      if (localTitle !== null && ownsCloudThread()) {
         setSessionTitle(localTitle);
       }
       return;
@@ -412,7 +429,7 @@ function ChatSession({ params, hostMessages }: {
     if (canonicalTitle !== null) {
       setSessionTitle(canonicalTitle);
     }
-  }, [isCloudHost, isCloudPi, isLocalProvider, runtime, sessionId]);
+  }, [isCloudHost, isCloudPi, isLocalProvider, ownsCloudThread, runtime, sessionId]);
 
   const refreshDesktopThreadBinding = useCallback(async () => {
     if (!isLocalProvider) {
@@ -432,6 +449,7 @@ function ChatSession({ params, hostMessages }: {
   }, [isLocalProvider, sessionId]);
 
   const loadMessages = useCallback(async (): Promise<ChatMessage[] | null> => {
+    if (!ownsCloudThread()) return null;
     const read = ++historyRead.current;
     setHistoryError(null);
     try {
@@ -440,7 +458,7 @@ function ChatSession({ params, hostMessages }: {
           '当前云账号已发生变化，请重新选择会话');
       }
       const canonicalMessages = await runtime.getMessages(sessionId);
-      if (isLocalProvider && read !== historyRead.current) return null;
+      if (!ownsCloudThread() || ((isLocalProvider || isCloudPi) && read !== historyRead.current)) return null;
       setMessages(canonicalMessages);
       assistantHapticsRef.current?.observe(canonicalMessages);
       try {
@@ -455,18 +473,18 @@ function ChatSession({ params, hostMessages }: {
       }
       return canonicalMessages;
     } catch (error) {
-      if (isLocalProvider && read !== historyRead.current) return null;
+      if (!ownsCloudThread() || ((isLocalProvider || isCloudPi) && read !== historyRead.current)) return null;
       if (error instanceof RemoteHostError && error.status === 404) {
         void clearThreadRead(sessionId).catch(() => undefined);
       }
       setHistoryError(
         isCloudPi
-          ? getCloudPiHistoryErrorMessage(error)
+          ? getCloudAgentHistoryErrorMessage(error)
           : getChatHistoryErrorMessage(error),
       );
       return null;
     }
-  }, [clearThreadRead, cloudAuthorityActive, isCloudPi, isLocalProvider, markThreadRead, runtime, sessionId]);
+  }, [clearThreadRead, cloudAuthorityActive, isCloudPi, isLocalProvider, markThreadRead, ownsCloudThread, runtime, sessionId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -641,6 +659,7 @@ function ChatSession({ params, hostMessages }: {
         text: '删除',
         style: 'destructive',
         onPress: () => {
+          if (!ownsCloudThread()) return;
           setIsDeleting(true);
           void (async () => {
             try {
@@ -658,7 +677,7 @@ function ChatSession({ params, hostMessages }: {
                   '会话已删除，但本机置顶或未读状态清理未完成，请重新打开应用后检查。',
                 );
               }
-              navigation.goBack();
+              if (ownsCloudThread()) navigation.goBack();
             } catch (error) {
               if (error instanceof DesktopThreadWorkspaceError) {
                 Alert.alert(
@@ -686,6 +705,7 @@ function ChatSession({ params, hostMessages }: {
     isDeleting,
     isLocalProvider,
     navigation,
+    ownsCloudThread,
     removePinnedThread,
     sessionId,
     sessionTitle,
@@ -753,6 +773,7 @@ function ChatSession({ params, hostMessages }: {
 
   const handleLifecycleEvent = useCallback(
     (event: ConversationLifecycleEvent) => {
+      if (!ownsCloudThread()) return;
       switch (event.type) {
         case 'turn-started':
           setFailedMessages((prev) => {
@@ -882,6 +903,7 @@ function ChatSession({ params, hostMessages }: {
       agentEnabled,
       isLocalProvider,
       markThreadRead,
+      ownsCloudThread,
       refreshSessionTitle,
       sessionId,
       scrollToBottom,
@@ -966,7 +988,7 @@ function ChatSession({ params, hostMessages }: {
   const sendMessage = useCallback(
     async (text?: string, existingMessage?: ChatMessage) => {
       // A retry resends the already-persisted turn and must not attach the new
-      // composer selection again. Cloud Pi reuses the attachment references
+      // composer selection again. A cloud agent reuses the attachment references
       // already uploaded for the original turn.
       const attachments = existingMessage
         ? isCloudPi
@@ -976,6 +998,7 @@ function ChatSession({ params, hostMessages }: {
       const content = (text ?? existingMessage?.content ?? inputText).trim();
       if (
         (!content && attachments.length === 0 && !(isLocalProvider && existingMessage?.localTurn)) ||
+        !ownsCloudThread() ||
         sendingRef.current ||
         isLoading ||
         (isCloudHost && (!cloudAuthorityActive || !cloudCanSend)) ||
@@ -984,17 +1007,21 @@ function ChatSession({ params, hostMessages }: {
         return;
       }
       if (isCloudPi && !content) {
-        setComposerError('请先输入消息文字，烤派附件需要随文字一起发送');
+        setComposerError('请先输入消息文字，附件需要随文字一起发送');
         return;
       }
-      // Cloud Pi uploads before sending. Never create a message bubble while an
+      // Cloud uploads finish before sending. Never create a message bubble while an
       // attachment is still missing its server reference.
+      if (isCloudPi && attachments.length > 0 && !canUpload) {
+        setComposerError('此应用不支持发送附件');
+        return;
+      }
       if (isCloudPi && attachments.some(item => !item.remoteId)) {
         return;
       }
       if (
         isCloudPi &&
-        !cloudPiImageAttachmentEnabled &&
+        !imageAttachmentEnabled &&
         attachments.some(item => item.kind === 'image')
       ) {
         setComposerError(
@@ -1092,7 +1119,9 @@ function ChatSession({ params, hostMessages }: {
       composerMutationPending,
       cloudAuthorityActive,
       cloudCanSend,
-      cloudPiImageAttachmentEnabled,
+      canUpload,
+      imageAttachmentEnabled,
+      ownsCloudThread,
       isCloudHost,
       isCloudPi,
       isLocalProvider,
@@ -1108,6 +1137,7 @@ function ChatSession({ params, hostMessages }: {
   );
 
   const handleStop = useCallback(() => {
+    if (!ownsCloudThread()) return;
     const orchestrator = isLocalProvider ? observedTurn?.orchestrator : orchestratorRef.current;
     if (isLocalProvider && !orchestrator) return;
     if (orchestrator) {
@@ -1121,7 +1151,7 @@ function ChatSession({ params, hostMessages }: {
       setAgentPauseReason('cancelled');
       setAgentPhase('paused');
     }
-  }, [agentEnabled, isLocalProvider, observedTurn, runtime, supportsLocalAgent]);
+  }, [agentEnabled, isLocalProvider, observedTurn, ownsCloudThread, runtime, supportsLocalAgent]);
 
   const showDesktopThreadWorkspace = useCallback(() => {
     if (!isLocalProvider || isLoadingThreadWorkspace) return;
@@ -1350,7 +1380,7 @@ function ChatSession({ params, hostMessages }: {
             {isLocalProvider
               ? (selectedLocalModel ? `${selectedLocalModel.providerName} · ${selectedLocalModel.model}` : controls.supportsModels ? 'Local Provider' : `${providerName || 'Local Provider'}${providerModel ? ` · ${providerModel}` : ''}`)
               : isCloudPi
-                ? (selectedModel ? `烤派 · ${composerModelLabel(selectedModel)}` : '烤派')
+                ? [providerName || '云端应用', selectedModel && composerModelLabel(selectedModel)].filter(Boolean).join(' · ')
                 : 'Remote Host'}
           </Text>
         </View>
@@ -1472,7 +1502,7 @@ function ChatSession({ params, hostMessages }: {
             setInputText(text);
             if (composerError) setComposerError(null);
           }}
-          placeholder={isCloudHost && !cloudCanSend ? '当前 Cloud Host 尚未授予消息发送权限' : '给 Mira 发消息...'}
+          placeholder={isCloudHost && !cloudCanSend ? '当前 Cloud Host 尚未授予消息发送权限' : isCloudPi ? '输入消息...' : '给 Mira 发消息...'}
           editable={cloudAuthorityActive && (!isCloudHost || cloudCanSend) &&
             (!isLoading || observedTurn?.retrying === true)}
           running={isLoading}
@@ -1489,12 +1519,12 @@ function ChatSession({ params, hostMessages }: {
           onRefresh={() => void refreshComposer()}
           onStrength={value => { if (!sendingRef.current) void controls.chooseStrength(value); }}
           onModel={modelId => {
-            if (sendingRef.current) return;
+            if (sendingRef.current || !ownsCloudThread()) return;
             const option = controls.models.find(
               item => composerModelId(item) === modelId,
             );
             void controls.chooseModel(modelId).then(selected => {
-              if (selected && option) {
+              if (selected && option && ownsCloudThread()) {
                 setModelNotice(
                   `已切换到 ${composerModelLabel(option)}，下一条消息生效`,
                 );
@@ -1510,25 +1540,26 @@ function ChatSession({ params, hostMessages }: {
             );
             if (attachment) startAttachmentUpload(attachment);
           }}
-          fileAttachmentEnabled={isLocalProvider || isCloudPi}
-          imageAttachmentEnabled={cloudPiImageAttachmentEnabled}
-          imageAttachmentDisabledReason={cloudPiImageAttachmentDisabledReason}
-          attachmentsEnabled={!isCloudHost}
+          fileAttachmentEnabled={isLocalProvider || canUpload}
+          imageAttachmentEnabled={imageAttachmentEnabled}
+          imageAttachmentDisabledReason={imageAttachmentDisabledReason}
+          attachmentsEnabled={!isCloudHost && (!isCloudPi || canUpload)}
           attachmentError={composerError}
           onAddAttachment={attachment => {
-            if (isCloudPi && attachment.kind === 'image') {
+            if (!ownsCloudThread() || (isCloudPi && !canUpload)) return;
+            if (adapter && attachment.kind === 'image') {
               const images = pendingAttachments.filter(
                 item => item.kind === 'image',
               );
-              if (images.length >= 4) {
-                setComposerError('每条烤派消息最多发送 4 张图片');
+              if (images.length >= adapter.maxImages) {
+                setComposerError(`每条消息最多发送 ${adapter.maxImages} 张图片`);
                 return;
               }
               const totalBytes =
                 images.reduce((total, item) => total + item.size, 0) +
                 attachment.size;
-              if (totalBytes > 16 * 1024 * 1024) {
-                setComposerError('图片总大小超过 16 MB，请减少图片后重试');
+              if (totalBytes > adapter.maxFileBytes) {
+                setComposerError(`图片总大小超过 ${formatAttachmentSize(adapter.maxFileBytes)}，请减少图片后重试`);
                 return;
               }
             }

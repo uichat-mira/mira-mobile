@@ -50,6 +50,18 @@ describe('lastOpenedSession', () => {
     });
   });
 
+  it('requires the owner of a cloud agent thread and ignores pre-scope pointers', async () => {
+    const store = makeStore();
+    const legacy = { sessionId: 'thread-1', source: 'cloud-pi' as const, title: 'Private' };
+    await store.set('mira.mobile.last-opened-session.v1', JSON.stringify(legacy));
+    await expect(loadLastOpenedSession(store)).resolves.toBeNull();
+    await saveLastOpenedSession({ ...legacy, cloudAccountId: 'account-a' }, store);
+    await saveLastOpenedSession({ ...legacy, sessionId: 'thread-2' }, store);
+    await expect(loadLastOpenedSession(store)).resolves.toMatchObject({
+      ...legacy, cloudAccountId: 'account-a',
+    });
+  });
+
   it('ignores empty session ids', async () => {
     const store = makeStore();
     await saveLastOpenedSession({ sessionId: '   ' }, store);
