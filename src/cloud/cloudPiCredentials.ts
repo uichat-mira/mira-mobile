@@ -14,7 +14,7 @@ import {
 } from './cloudSessionStore';
 import { mobileAgentKey, matchesMobileAgentBinding, resolveMobileAdapter } from './mobileAgentAdapter';
 
-type InvalidationListener = (accountId: string, key: string) => void;
+type InvalidationListener = (accountId: string, key: string) => void | Promise<void>;
 const invalidationListeners = new Set<InvalidationListener>();
 
 export function subscribeCloudAgentInvalidation(listener: InvalidationListener): () => void {
@@ -22,9 +22,11 @@ export function subscribeCloudAgentInvalidation(listener: InvalidationListener):
   return () => { invalidationListeners.delete(listener); };
 }
 
-function invalidateBinding(accountId: string, entry: AccountServiceEntry): never {
+async function invalidateBinding(accountId: string, entry: AccountServiceEntry): Promise<never> {
   const key = mobileAgentKey(entry);
-  for (const listener of invalidationListeners) listener(accountId, key);
+  // Finish clearing the choice before reporting revocation. A failed subscriber
+  // must not turn a definitive denial into a retryable credential error.
+  await Promise.allSettled(Array.from(invalidationListeners, async listener => listener(accountId, key)));
   throw new CloudPiCredentialError('CLOUD_PI_AUTHORIZATION_REVOKED', revokedMessage);
 }
 

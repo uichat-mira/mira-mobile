@@ -298,7 +298,7 @@ describe('CloudPiCredentialBroker', () => {
     });
   });
 
-  it('maps a denied renewal to an explicit credential error', async () => {
+  it('keeps a denied renewal explicit even if a selection subscriber fails', async () => {
     const subject = broker({
       credentialRequester: async () => {
         throw new McpProtocolError(
@@ -310,7 +310,7 @@ describe('CloudPiCredentialBroker', () => {
       },
     });
 
-    const listener = jest.fn();
+    const listener = jest.fn().mockRejectedValue(new Error('storage unavailable'));
     const unsubscribe = subscribeCloudAgentInvalidation(listener);
     const [entry] = parseCloudAgentCatalog({ agents: [catalogEntry()] });
     try {

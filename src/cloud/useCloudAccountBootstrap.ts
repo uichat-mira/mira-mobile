@@ -18,7 +18,7 @@ export const useCloudAccountBootstrap = (): void => {
           runtimeRegistry.cloudPiRuntimeFor(key)) {
         runtimeRegistry.clearCloudPiAgents();
       }
-      invalidateCloudAgentSelection(accountId, key);
+      return invalidateCloudAgentSelection(accountId, key);
     });
     void initialize();
     return () => {

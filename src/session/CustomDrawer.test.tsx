@@ -1,5 +1,5 @@
 import React from 'react';
-import { AppState, Image } from 'react-native';
+import { Alert, AppState, Image } from 'react-native';
 import type { ReactTestRenderer } from 'react-test-renderer';
 import renderer, { act } from 'react-test-renderer';
 
@@ -29,12 +29,13 @@ const mockResolveAgents = jest.fn();
 let mockSelectedKey: string | undefined;
 const mockClearAgents = jest.fn(() => { mockSelectedKey = undefined; });
 const mockValues = new Map<string, string>();
+const mockSaveChoice = jest.fn(async (key: string, value: string) => { mockValues.set(key, value); });
 
 jest.mock('../cloud/secureStorage', () => ({
   ...jest.requireActual('../cloud/secureStorage'),
   requireNativeSecureCredentialModule: () => ({
     get: async (key: string) => mockValues.get(key) ?? null,
-    set: async (key: string, value: string) => { mockValues.set(key, value); },
+    set: mockSaveChoice,
   }),
 }));
 
@@ -494,6 +495,25 @@ describe('CustomDrawer cloud application entries', () => {
     )[0];
     await act(async () => button.props.onPress());
   };
+
+  it('stays in the drawer when a choice cannot be saved and allows retry', async () => {
+    mockResolveAgents.mockResolvedValue(ready([agentEntry('a', '云笺'), agentEntry('b', '松墨')]));
+    const tree = await renderDrawer();
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    try {
+      mockSaveChoice.mockRejectedValueOnce(new Error('storage unavailable'));
+      await press(tree, '选择云端应用');
+      await press(tree, '松墨');
+      expect(alert).toHaveBeenCalledWith('无法保存云端应用选择', '请重新选择后再试。');
+      expect(mockNavigate).not.toHaveBeenCalled();
+      await press(tree, '选择云端应用');
+      await press(tree, '松墨');
+      expect(collectText(tree)).toContain('松墨');
+    } finally {
+      alert.mockRestore();
+      await act(async () => tree.unmount());
+    }
+  });
 
   it('offers one chooser and changes apps in the same row', async () => {
     mockResolveAgents.mockResolvedValue(ready([agentEntry('a', '云笺'), agentEntry('b', '松墨')]));

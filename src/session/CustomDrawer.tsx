@@ -244,19 +244,19 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
     navigation.navigate('CloudPi', { accountId: slot.accountId, bindingKey });
   };
 
-  const selectCloudApp = async (key: string) => {
+  const selectCloudApp = (key: string) => {
     if (!slot || choosingFor !== slot.accountId) return;
     const matches = slot.entries.filter(entry => mobileAgentKey(entry) === key);
     if (matches.length !== 1) return;
-    try {
-      if (!slot.selected || mobileAgentKey(slot.selected) !== key) {
-        runtimeRegistry.clearCloudPiAgents();
-        await chooseCloudAgent(slot.accountId, matches[0]);
-      }
+    if (slot.selected && mobileAgentKey(slot.selected) === key) {
       openCloudApp(key);
-    } catch {
-      Alert.alert('无法保存云端应用选择', '请重新选择后再试。');
+      return;
     }
+    runtimeRegistry.clearCloudPiAgents();
+    chooseCloudAgent(slot.accountId, matches[0]).then(
+      () => openCloudApp(key),
+      () => Alert.alert('无法保存云端应用选择', '请重新选择后再试。'),
+    );
   };
 
   const handleOpenCloudAccount = useCallback(() => {
@@ -690,7 +690,7 @@ export function CustomDrawer({ onClose }: CustomDrawerProps) {
             label: projectCloudAgentEntry(entry).title,
             description: `${new URL(entry.definition.resource).host} · ${entry.definition.serviceId}`,
           }))}
-          onChange={key => { selectCloudApp(key); }}
+          onChange={selectCloudApp}
           onClose={() => setChoosingFor(null)}
         />
       ) : null}
