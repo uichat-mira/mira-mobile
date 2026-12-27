@@ -17,7 +17,7 @@
 | `api/` | Mira Host / Desktop API 适配层（HTTP / SSE / Relay / workspace / role / thread media） | 页面状态、协议类型定义 |
 | `bootstrap/` | 应用启动、生命周期、启动恢复目标 | 页面导航栈、会话列表状态 |
 | `chat/` | 对话领域：发送编排、会话内工具、聊天错误文案、对话 UI（菜单 / 查找栏 / Markdown / 附件） | Session 集合与导航、Host 状态 |
-| `cloud/` | Mira ID / Cloud Auth 会话、设备与 Cloud Relay 接入 | 本地 Provider 密钥、业务工具规则 |
+| `cloud/` | Mira ID 会话、设备、Cloud Relay、云端应用选择与随包发布的协议适配器 | 本地 Provider 密钥、业务工具规则 |
 | `components/` | 真正跨 feature 复用的共享 UI（当前为通用空状态插画） | 单一 feature 私有组件 |
 | `connectivity/` | 网络与连接：Tailscale / 系统网络监控、远程连接诊断、连接状态 UI | 配对凭据、会话列表 |
 | `data/` | 静态数据与常量（mock 数据、公共反馈邮箱） | 运行时状态 |
@@ -32,7 +32,7 @@
 | `protocol/` | 移动端与 Host 的线协议类型与解析 | 网络调用、UI |
 | `provider/` | Local Provider 配置与 OpenAI-compatible 客户端 | Provider 凭据（见 `security/`） |
 | `push/` | Push 安装身份、Broker 客户端及 Host 绑定 | 业务会话与 Agent 执行 |
-| `runtime/` | Agent / 对话生命周期与 Pi Core 适配 | 第二套工具循环、业务工具规则、页面呈现 |
+| `runtime/` | Agent / 对话生命周期、云端应用运行时绑定与 Pi Core 适配 | 第二套工具循环、业务工具规则、页面呈现 |
 | `screens/` | 导航 Screen、screen-private presentation（如 `SessionSwipeRow`）、screen 合同测试 | settings / session / diagnostics / storage 等领域逻辑 |
 | `search/` | 全局搜索 | 会话内查找（见 `chat/`） |
 | `security/` | 设备侧凭据存储与安全状态聚合 | 业务会话状态 |
